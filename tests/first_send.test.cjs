@@ -59,6 +59,30 @@ function setup({loseAck = false, beforeResponse, formatCheck = () => ({requested
 const workbookGoal = '生成一份 XLSX 工作簿';
 const csvOffer = {requested_formats:['XLSX'], replacement_formats:['CSV'], replacement_goal:'生成一份 CSV 表格'};
 
+test('a restricted round confirms its scope and reuses it when the same submission is retried', async () => {
+  const f = setup();
+  vm.runInContext(section('$("#round-sources-only").addEventListener', '$("#logout").addEventListener'), f.context);
+  f.$('#round-sources-only').listeners.change({target: {checked: true}});
+  await f.submit();
+  assert.match(f.$('#ai-consent-text').textContent, /不联网检索/);
+  await f.confirm();
+  const sent = [];
+  let pending;
+  Object.assign(f.context, {
+    AbortController, setTimeout, clearTimeout, replyContextCurrent: () => true,
+    pendingSubmission: () => pending, renderReplyFeedback() {}, clearReplyMonitoring() {},
+    rememberSubmission(_id, value) { pending = value; return true; },
+    api: async (_url, {body}) => { sent.push(body); throw Error('模拟回执丢失'); },
+  });
+  vm.runInContext(section('async function requestReply(', 'async function checkPendingSubmission('), f.context);
+  await f.context.requestReply();
+  assert.equal(sent[0].round_sources_only, true);
+  f.state.tasks[0].status = 'waiting';
+  f.state.roundSourcesOnly = false;
+  await f.context.requestReply(true);
+  assert.deepEqual(sent[1], sent[0]);
+});
+
 test('an unavailable output requires an explicit alternative and fresh cost consent', async () => {
   const f = setup({formatCheck: content => { assert.equal(content, workbookGoal); return csvOffer; }});
   f.state.deliveryMode = 'files';

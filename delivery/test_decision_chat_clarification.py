@@ -88,7 +88,9 @@ class ChatClarificationTests(TestCase):
         run.refresh_from_db()
         self.assertEqual(run.calls_used, 2)
         self.assertEqual(run.interjections.filter(status='mention_failed').count(), 2)
-        self.assertEqual(self.answer(run, '按预算比较').status_code, 202)
+        self.assertEqual(self.answer(run, '按预算比较').status_code, 429)
+        run.refresh_from_db()
+        self.assertEqual((run.status, run.decision_state['brief']['answers']), ('awaiting_input', '按预算比较'))
 
     def test_clarification_answer_cancels_late_mention_but_preserves_user_input(self):
         run = self.start()
@@ -166,12 +168,13 @@ class ChatClarificationTests(TestCase):
             self.addCleanup(patcher.stop)
         self.url = f'/api/conversations/{self.conversation.id}/confirm-decision'
 
-    def start(self, peer_question='', on_peer=None, *, clarifier=None):
+    def start(self, peer_question='', on_peer=None, *, clarifier=None, submission=None):
         body = {'background': True, 'client_request_id': str(uuid.uuid4()), 'confirm_cost': True,
                 'expected_team': 'a' * 64, 'workflow': 'decision_v1', 'delivery_mode': 'text',
                 'expected_max_calls': 14, 'expected_task': str(self.task.id),
                 'expected_task_updated_at': self.task.updated_at.isoformat(),
                 'expected_sources': sources_revision(SourceMaterial.objects.filter(conversation=self.conversation))}
+        body.update(submission or {})
         response = self.client.post(f'/api/conversations/{self.conversation.id}/collaborate',
                                     json.dumps(body), content_type='application/json')
         self.assertEqual(response.status_code, 202)
@@ -239,11 +242,54 @@ class ChatClarificationTests(TestCase):
     @patch('delivery.public_research._get_json')
     def test_answer_can_decline_the_automatic_search(self, get_json):
         run = self.start(clarifier={'public_search_query': '公开岗位要求'})
-        body = {'run_id': str(run.id), 'answer': '不要联网，优先成本', 'confirm_continue': True,
+        body = {'run_id': str(run.id), 'answer': '只看附件，不要在网上查', 'confirm_continue': True,
                 'expected_max_calls': run.max_calls, 'auto_public_search': True}
         self.assertEqual(self.client.post(self.url, body, content_type='application/json').status_code, 202)
         self.finish_waiting_run(run)
         get_json.assert_not_called()
+
+    @patch('delivery.decision_team_engine.lookup_public_sources')
+    def test_round_sources_only_survives_confirmation_replay_and_queued_query(self, lookup):
+        run = self.start(clarifier={'public_search_query': '公开岗位要求'}, submission={'round_sources_only': True})
+        self.assertTrue(run.decision_state['round_sources_only'])
+        self.assertNotIn('public_search_query', run.decision_state['brief_draft'])
+        body = {'run_id': str(run.id), 'answer': '比较岗位要求', 'confirm_continue': True,
+                'expected_max_calls': run.max_calls, 'auto_public_search': True}
+        self.assertEqual(self.client.post(self.url, body, content_type='application/json').status_code, 202)
+        self.assertTrue(self.client.post(self.url, body, content_type='application/json').json()['replayed'])
+        # A queued round may contain old search fields. The worker enforces the saved scope.
+        run.refresh_from_db()
+        run.decision_state.update(public_search_query='公开岗位要求', public_search_provider='维基百科')
+        run.save(update_fields=['decision_state'])
+        self.finish_waiting_run(run)
+        lookup.assert_not_called()
+        self.assertNotIn('public_search_query', run.decision_state)
+
+    @patch('delivery.decision_team_engine.lookup_public_sources')
+    def test_initial_text_declines_lookup_without_a_scope_field_or_followup_question(self, lookup):
+        question = '请比较岗位，只看附件，不要在网上查'
+        Message.objects.filter(conversation=self.conversation, role='user').update(content=question)
+        Task.objects.filter(pk=self.task.pk).update(goal=question)
+        run = self.start(clarifier={'questions': [], 'public_search_query': '公开岗位要求'})
+        self.assertEqual(run.status, 'completed')
+        self.assertTrue(run.decision_state['round_sources_only'])
+        lookup.assert_not_called()
+
+    @patch('delivery.decision_team_engine.lookup_public_sources')
+    def test_later_answer_cannot_widen_the_scope_set_by_the_initial_question(self, lookup):
+        question = '只看附件，不要在网上查，给两个候选岗位排个序。'
+        Message.objects.filter(conversation=self.conversation, role='user').update(content=question)
+        Task.objects.filter(pk=self.task.pk).update(goal=question)
+        run = self.start(clarifier={'public_search_query': '公开岗位要求'})
+        self.assertTrue(run.decision_state['round_sources_only'])
+        self.assertNotIn('public_search_query', run.decision_state['brief_draft'])
+        body = {'run_id': str(run.id), 'answer': '再查一下最新岗位要求', 'confirm_continue': True,
+                'expected_max_calls': run.max_calls, 'auto_public_search': True}
+        self.assertEqual(self.client.post(self.url, body, content_type='application/json').status_code, 202)
+        self.assertTrue(self.client.post(self.url, body, content_type='application/json').json()['replayed'])
+        self.finish_waiting_run(run)
+        self.assertTrue(run.decision_state['round_sources_only'])
+        lookup.assert_not_called()
 
     def finish_waiting_run(self, run):
         with patch('delivery.decision_team_engine.generate_reply',

@@ -53,6 +53,34 @@ function fixture({ sharedStorage = storage(), rows = new Map(), deferred = false
   return {context, state, nodes, rows, pending, sharedStorage};
 }
 
+test('starting from a project sets the project before materials and the new draft initialize', async () => {
+  const {context, nodes, rows} = fixture();
+  for (const key of ['#conversation-menu', '#team-record', '#work-log']) nodes[key] = {};
+  let startConversation, firstMaterialsProject;
+  const noop = () => {};
+  Object.assign(context, {
+    el: noop, heading: noop, dateText: noop, exportLink: noop,
+    document: {createTextNode: noop}, isMfaBlocked: () => false, closeAiConsent: noop,
+    resetSources: noop, stopReplyWaiting: noop, rememberConversation: noop,
+    setDeliveryMode: noop, renderConversationList: noop,
+    button(label, handler) { if (label === '开始对话') startConversation = handler; },
+    switchView() {
+      context.rememberDraft();
+      firstMaterialsProject = nodes['#composer-project'].value;
+    },
+  });
+  const draftApi = context.api;
+  context.api = (url, options) => url === '/api/projects'
+    ? {projects: [{id: 'selected-project', title: '预算'}]} : draftApi(url, options);
+  vm.runInContext(source.slice(source.indexOf('function newConversation('), source.indexOf('function hideArtifacts(')), context);
+  vm.runInContext(source.slice(source.indexOf('async function projectsPage('), source.indexOf('async function memoriesPage(')), context);
+  await context.projectsPage();
+  startConversation();
+  assert.equal(firstMaterialsProject, 'selected-project');
+  await context.flushDraft('new');
+  assert.equal(rows.get('new').project_id, 'selected-project');
+});
+
 test('typing while a save is in flight records the latest draft against the acknowledged revision', async () => {
   const f = fixture({deferred: true});
   f.nodes['#message-input'].value = '第一个'; f.context.rememberDraft();

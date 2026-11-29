@@ -146,6 +146,19 @@ test('opening an old lookup-only wait resumes once and leaves an unsent answer u
   ack();
 });
 
+test('a saved confirmation waits for an explicit retry after hitting the hourly limit', async () => {
+  const {ctx, run, input, calls, ack} = setup();
+  run.status = 'awaiting_input';
+  run.max_calls = 14;
+  run.decision = {waiting_for_budget: true, brief_draft: {public_search_query: '公开岗位要求', questions: []}};
+  ctx.resumeReplyMonitoring();
+  assert.equal(calls.length, 0);
+  const retry = ctx.submitClarification('');
+  assert.equal(calls[0].body.resume_saved_brief, true);
+  assert.equal(input.value, '补充条件');
+  ack(); await retry;
+});
+
 test('a real question, a pending team message, or an unacknowledged answer prevents automatic resume', () => {
   const {ctx, run, calls} = setup();
   run.status = 'awaiting_input';

@@ -13,13 +13,13 @@
   <link rel="stylesheet" href="{% static 'report-followup.css' %}?v=compact-report-2">
   <script src="{% static 'report-followup.js' %}?v=1" defer></script>
   <script src="{% static 'message-format.js' %}?v=compact-report-2" defer></script>
-  <script src="{% static 'sources.js' %}?v=0.20-first-message" defer></script>
+  <script src="{% static 'sources.js' %}?v=0.25.2" defer></script>
   <link rel="stylesheet" href="{% static 'discussion-status.css' %}?v=auto-lookup-1">
   <script src="{% static 'discussion-timing.js' %}?v=2" defer></script>
   <script src="{% static 'discussion-presentation.js' %}?v=chat-ui-1" defer></script>
   <script src="{% static 'delivery-intent.js' %}?v=0.25.1" defer></script>
   <script src="{% static 'conversation-outline.js' %}?v=1" defer></script>
-  <script src="{% static 'app.js' %}?v=0.25.1" defer></script>
+  <script src="{% static 'app.js' %}?v=0.25.2" defer></script>
 </head>
 <body>
   <div class="csrf-holder" hidden>{% csrf_token %}</div>
@@ -128,6 +128,7 @@
                     <div id="participant-options" class="participant-options"></div>
                     <p id="participant-count-note" class="setting-description">至少选择两位成员。</p>
                   </fieldset>
+                  <label class="participant-option"><input id="round-sources-only" type="checkbox">仅使用本轮资料（不联网检索）</label>
                   <div id="team-chat-target-row" class="delivery-options" hidden><label for="team-chat-target">这条补充发给</label><select id="team-chat-target"><option value="">全体成员</option></select></div>
                   <label class="project-selector"><span>所属项目</span><select id="composer-project"><option value="">未归入项目</option></select></label>
                   <div id="acceptance-controls" class="acceptance-controls" hidden><button type="button" id="acceptance-open" class="text-button" aria-haspopup="dialog" aria-describedby="acceptance-summary">程序验收</button><p id="acceptance-summary">保存需求后可设置验收用例。</p></div>

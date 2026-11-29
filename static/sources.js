@@ -93,6 +93,9 @@
           let origin = item.kind === "web" ? "网页" : "文件";
           if (url) origin = new URL(url).hostname;
           body.append(name, make("span", "source-row-meta", `${origin} · ${number(item.char_count)} 字符${item.included ? "" : " · 本轮未选"}`));
+          if (item.metadata?.incomplete_ocr_pages?.length) {
+            body.append(make("span", "source-row-meta", `第 ${item.metadata.incomplete_ocr_pages.join("、")} 页图片文字未识别，请核对原件。`));
+          }
           row.append(selectedBox, body);
           if (deletingId === item.id) {
             const confirm = make("div", "source-delete-confirm");

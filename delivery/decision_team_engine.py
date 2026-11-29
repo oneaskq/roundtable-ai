@@ -262,6 +262,8 @@ def _with_report(packet, state):
 def prepare_brief(context, connections, state, before_step, after_step):
     from .report_followups import is_report_explanation, preceding_public_reply, prior_question
     public = _decision_conversation(context)
+    latest = public[-1]['content'].strip()
+    declined_lookup = state.get('round_sources_only') or declines_public_search(latest)
     prompt = '''先判断用户最后一条消息是否适合直接简短回答：普通问候、感谢、简单交流和不需要
 多方权衡或外部工具的简单问题，使用 quick 并给出自然的 quick_reply。比如 hello 只需自然打招呼，
 不需要介绍团队职责、要求交任务或套用决策模板。不要无根据声称搜索、测试或拥有实时信息。
@@ -273,7 +275,10 @@ def prepare_brief(context, connections, state, before_step, after_step):
 只输出 {"mode":"quick或discussion", "quick_reply":"", "goal":"", "metrics":"", "constraints":"",
 "preferences":"", "assumptions":"", "unknowns":"", "questions":["..."]}。
 各字段均为字符串，questions 是最多1个会实质影响判断的问题；已有信息足够时留空。discussion 的说明只是模型草稿，不代表用户已确认。'''
-    prompt += '''若需公开事实才能判断（例如最新政策或招聘要求），使用 discussion，并增加可选字符串
+    if declined_lookup:
+        prompt += '\n本轮仅使用对话和选定资料，缺少依据时说明缺口，不提出公开检索建议。'
+    else:
+        prompt += '''若需公开事实才能判断（例如最新政策或招聘要求），使用 discussion，并增加可选字符串
 public_search_query，给出最多160字、适合向搜索服务公开的精简关键词。只包含公开主题，不得照抄用户整段问题、
 姓名、账号、联系方式、私密偏好、文件原文或其他私人细节。需要查证时团队会自动检索，无需询问是否同意联网。
 用户要求只用现有资料时留空。不需要外部资料也留空。这里的建议不代表已搜索。'''
@@ -292,7 +297,6 @@ public_search_query，给出最多160字、适合向搜索服务公开的精简�
     mode = value.get('mode', 'discussion')
     if mode not in ('quick', 'discussion'):
         raise ProviderError('问题类型判断格式无效，本轮未标记完成。')
-    latest = public[-1]['content'].strip()
     report = state.get('followup_report') or {}
     if report:
         quick_allowed = (bool(report.get('message_id')) and report.get('same_selected_sources') is True
@@ -300,7 +304,6 @@ public_search_query，给出最多160字、适合向搜索服务公开的精简�
                          and is_report_explanation(latest))
     else:
         quick_allowed = not state.get('sources') and not _DISCUSSION_SIGNALS.search(latest)
-    declined_lookup = declines_public_search(latest)
     proposed_query = '' if declined_lookup else suggested_query(value)
     asks_for_lookup = not declined_lookup and re.search(
         r'联网|上网查|查一下|查一查|帮我查|查证|查找|帮我搜|搜一下|搜索|检索|最新|实时|\b(?:search|look up|latest)\b', latest, re.I)
@@ -442,7 +445,7 @@ def _sources(context, state):
 
 
 def _model_sources(source_map):
-    return [{key: source[key] for key in ('reference', 'name', 'content', 'retrieved_at') if key in source}
+    return [{key: source[key] for key in ('reference', 'name', 'content', 'retrieved_at', 'extraction_note') if key in source}
             for source in source_map.values()]
 
 
@@ -585,6 +588,65 @@ def _final_opinion(value, participant):
             'reason': _text(value.get('stance_reason', ''), '最终意见理由', 1000, required=True)}
 
 
+def _summarize_claim_reviews(claims, findings, unresolved):
+    findings_by_claim = {}
+    for finding in findings:
+        findings_by_claim.setdefault(finding['claim_id'], []).append(finding)
+
+    groups = {}
+    for claim in claims.values():
+        key = (claim['text'], claim['proposal'], claim['metric'])
+        # Without the proposal or metric, identical wording can refer to different things.
+        if not claim['proposal'] or not claim['metric']:
+            key = (claim['id'],)
+        groups.setdefault(key, []).append(claim)
+
+    conflicts = []
+    for group in groups.values():
+        sides = {'supported': [], 'refuted': []}
+        for claim in group:
+            related = findings_by_claim.get(claim['id'], [])
+            verdicts = {finding['verdict'] for finding in related}
+            claim['verification_status'] = next(iter(verdicts)) if len(verdicts) == 1 else 'unverified'
+            # Keep the actual addressee of each review in the members' histories.
+            claim['verification_ids'] = [finding['id'] for finding in related]
+            for finding in related:
+                if finding['verdict'] in sides:
+                    sides[finding['verdict']].extend(finding['evidence_ids'])
+        if all(sides.values()):
+            for claim in group:
+                claim['verification_status'] = 'unverified'
+            sides = {verdict: list(dict.fromkeys(ids)) for verdict, ids in sides.items()}
+            first = group[0]
+            conflicts.append({
+                'claim_id': first['id'], 'claim_ids': [claim['id'] for claim in group],
+                'text': first['text'], 'status': 'unverified', 'evidence_by_verdict': sides,
+                'evidence_ids': list(dict.fromkeys(sides['supported'] + sides['refuted'])),
+            })
+            unresolved.append(f'待核实主张：{first["text"]}。需核对两方依据的适用条件。')
+        elif any(claim['verification_status'] in ('unverified', 'user_decision') for claim in group):
+            unresolved.append('待核实主张：' + group[0]['text'])
+    return conflicts
+
+
+def _conflict_notice(conflicts, evidence):
+    first = conflicts[0]
+    entries = {item['id']: item for item in evidence}
+    def preview(text):
+        text = ' '.join(text.split())
+        return text if len(text) <= 80 else text[:79] + '…'
+
+    lines = [f'有 {len(conflicts)} 项主张的支持和反驳依据并存，暂无法核实。',
+             f'待核实：{preview(first["text"])}']
+    for side, label in (('supported', '支持依据'), ('refuted', '反驳依据')):
+        item = entries[first['evidence_by_verdict'][side][0]]
+        detail = (f'{item["expression"]} = {item["result"]}' if item['type'] == 'calculation'
+                  else item['excerpt'])
+        lines.append(f'{label}（{item["id"]}）：{preview(detail)}')
+    lines.append('涉及该分歧的建议需先核对依据，全部引文见完整报告。')
+    return '\n'.join(lines)
+
+
 def run_decision(context, connections, state, before_step, after_step, persist, *,
                  before_discussion=None, prepare_optional=None, skip_optional=None, skip_step=None,
                  parallel_analysis=False, allow_extra_round=None):
@@ -596,7 +658,9 @@ def run_decision(context, connections, state, before_step, after_step, persist, 
     if any(not part.get('assignment') for part in state['participants']):
         # Rounds already awaiting confirmation at upgrade have no assignments.
         assign_responsibilities(state['participants'], state['brief'].get('goal', '') + '\n' + original[-1]['content'])
-    if state.get('public_search_query') and not state.get('public_research'):
+    if state.get('round_sources_only'):
+        state.pop('public_search_query', None)
+    elif state.get('public_search_query') and not state.get('public_research'):
         state['phase'] = 'research'
         persist(state)
         info, discovered = lookup_public_sources(state['public_search_query'], state.get('public_search_provider'))
@@ -608,8 +672,8 @@ def run_decision(context, connections, state, before_step, after_step, persist, 
     analyses, claims = [], {}
     base_packet = _with_report({'conversation': original, 'brief': state['brief'],
                                 'sources': _model_sources(source_map)}, state)
-    if state.get('public_research'):
-        base_packet['research_scope'] = research_note(state['public_research'])
+    if state.get('round_sources_only') or state.get('public_research'):
+        base_packet['research_scope'] = research_note(state.get('public_research'))
     analysis_prompt = '''只依据同一份问题说明独立分析，不存在其他成员结果。像刚在群里听到用户提问那样开口。
 recommendation 用一两句直接回应用户关心的具体事：说出你倾向怎么做，再给一个贴近对方情况的理由。
 不复述题目，不介绍职责，不使用报告标题、编号或长清单，不假装听过其他人的意见。
@@ -809,26 +873,8 @@ reason 直接回答对方刚才的具体理由，一两句说清你因此会改�
             state['stop_reason'] = '剩余额度已留给最终建议，重要新依据仍待追加核验。'
             state['unresolved'].append(state['stop_reason'])
     all_findings = findings + ((state.get('extra_round') or {}).get('reviews') or [])
-    conflicting_basis = {}
-    for claim in claims.values():
-        related = [finding for finding in all_findings if finding['claim_id'] == claim['id']]
-        verdicts = {finding['verdict'] for finding in related}
-        claim['verification_status'] = (next(iter(verdicts)) if len(verdicts) == 1 else 'unverified')
-        claim['verification_ids'] = [finding['id'] for finding in related]
-        if {'supported', 'refuted'} <= verdicts:
-            sides = {'supported': [], 'refuted': []}
-            for finding in related:
-                if finding['verdict'] in sides:
-                    sides[finding['verdict']].extend(finding['evidence_ids'])
-            sides = {verdict: list(dict.fromkeys(ids)) for verdict, ids in sides.items()}
-            conflicting_basis[claim['id']] = {
-                'claim_id': claim['id'], 'text': claim['text'], 'status': 'unverified',
-                'evidence_by_verdict': sides,
-                'evidence_ids': list(dict.fromkeys(sides['supported'] + sides['refuted'])),
-            }
-            state['unresolved'].append(f'待核实主张：{claim["text"]}。需核对两方依据的适用条件。')
-        elif claim['verification_status'] in ('unverified', 'user_decision'):
-            state['unresolved'].append('待核实主张：' + claim['text'])
+    conflicting_basis = _summarize_claim_reviews(claims, all_findings, state['unresolved'])
+    conflicting_ids = {claim_id for basis in conflicting_basis for claim_id in basis['claim_ids']}
     state['phase'] = 'synthesis'
     persist(state)
     new_messages = discussion_step('synthesizer')
@@ -836,7 +882,8 @@ reason 直接回答对方刚才的具体理由，一两句说清你因此会改�
 recommendation 会单独显示在聊天里。日常选择通常用一两句话。第一句直接给建议，第二句只说最能改变选择的条件或一个具体的下一步。
 像当面对用户说话，省去复述题目、介绍讨论过程和逐一转述成员意见的铺垫。观念问题直接给判断和理由。
 复杂问题在这段建议里交代会改变结论的重要分歧、限制或不确定性。详细推导和用户要求的比较放在展开后的报告里。
-同一主张同时有支持和反驳证据时保留为待核实，在 unknowns 写清还需确认的原文、适用条件或数据。
+conflicting_claim_groups 每组编号指向同一项有正反依据的主张。将该主张保留为待核实，
+建议须说明依赖它的条件，在 unknowns 写清还需确认的原文、适用条件或数据。
 conditions、next_steps、unknowns 各写确有补充的内容，没有就留空。同一提醒只说一次。大家认同的提醒或共同缺少的事实不算意见对立。
 unknowns 只列仍待确认的问题，部分回答时保留尚未解决的部分。未核实或偏好未定时提供条件建议，
 不得把模型投票当事实，不得遗漏重要少数意见。analyses 是各成员独立分析时的原始意见；
@@ -856,6 +903,7 @@ status 和 evidence_ids 必须与该主张的核验记录相符，系统将展�
     value = call('synthesizer', '整理讨论结果', 'synthesizer',
                  {'conversation': public, 'brief': state['brief'], 'analyses': analyses, 'reviews': findings,
                   'responses': responses, 'final_opinions': state['final_opinions'],
+                  'conflicting_claim_groups': [basis['claim_ids'] for basis in conflicting_basis],
                   'unlinked_review_counts': state.get('unlinked_review_counts', {}),
                   'extra_round': state['extra_round'], 'evidence': state['evidence'],
                   'discussion': discussion}, summary_prompt, new_messages)
@@ -863,8 +911,8 @@ status 和 evidence_ids 必须与该主张的核验记录相符，系统将展�
         state['unresolved'].append(f'讨论结束时，还有 {len(pending_user_messages)} 条用户插话未收到直接答复。')
     state['summary'] = {'recommendation': _text(value.get('recommendation', ''), '最终建议', 3000, required=True)}
     if conflicting_basis:
-        state['summary']['recommendation'] += (f'\n\n有 {len(conflicting_basis)} 项主张的支持和反驳依据并存，'
-                                                '详见完整报告的「主要依据」。')
+        warning = _conflict_notice(conflicting_basis, state['evidence'])
+        state['summary']['recommendation'] = warning + '\n\n' + state['summary']['recommendation']
     for key in ('conditions', 'next_steps', 'unknowns'):
         entries = (_text(x, key, 1000, required=True) for x in _items(value.get(key, []), key, 12))
         state['summary'][key] = list(dict.fromkeys(entries))
@@ -877,12 +925,14 @@ status 和 evidence_ids 必须与该主张的核验记录相符，系统将展�
             'tradeoffs': _text(item.get('tradeoffs', ''), '方案权衡', 1000, required=True),
             'conditions': _text(item.get('conditions', ''), '方案条件', 1000),
         })
-    state['summary']['basis'] = list(conflicting_basis.values())
+    state['summary']['basis'] = list(conflicting_basis)
     for item in _items(value.get('basis', []), '依据摘要', 12):
         if isinstance(item, str):
             # Legacy-style plain text is always shown as an unverified model
             # inference, even if the wording itself sounds certain.
             basis = {'text': _text(item, '依据摘要', 1000, required=True), 'status': 'unverified', 'evidence_ids': []}
+            if any(conflict['text'] == basis['text'] for conflict in conflicting_basis):
+                continue
         elif isinstance(item, dict):
             basis = {'text': _text(item.get('text', ''), '依据摘要', 1000, required=True),
                      'status': item.get('status', 'unverified'),
@@ -897,7 +947,7 @@ status 和 evidence_ids 必须与该主张的核验记录相符，系统将展�
                 candidates = {claim_id} if isinstance(claim_id, str) and claim_id in claims else set()
             else:
                 candidates = {key for key, claim in claims.items() if claim['text'] == basis['text']}
-            if conflicting_basis.keys() & candidates:
+            if candidates and candidates <= conflicting_ids:
                 continue  # Already included with the evidence for both verdicts.
             if basis['status'] in ('supported', 'refuted'):
                 matching = [f for f in all_findings if f['verdict'] == basis['status']
@@ -905,6 +955,8 @@ status 和 evidence_ids 必须与该主张的核验记录相符，系统将展�
                             and f['claim_id'] in candidates
                             and claims[f['claim_id']]['verification_status'] == basis['status']]
                 if not matching:
+                    if conflicting_ids & candidates:
+                        continue
                     basis['status'], basis['evidence_ids'] = 'unverified', []
                 else:
                     if 'claim_id' in item:

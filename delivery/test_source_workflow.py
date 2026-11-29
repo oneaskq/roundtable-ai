@@ -41,6 +41,8 @@ class SourceWorkflowTests(TestCase):
 
     def test_only_selected_sources_are_frozen_and_metadata_survives_completion(self):
         selected = self.source(text='已选证据：42。')
+        selected.metadata = {'incomplete_ocr_pages': [2], 'scope': '第 2 页图片未能识别出文字。'}
+        selected.save(update_fields=['metadata'])
         self.source(included=False, text='未选择的私密段落')
         self.consent()
         run = self.enqueue()
@@ -49,6 +51,7 @@ class SourceWorkflowTests(TestCase):
         self.assertNotIn('content', run.source_snapshot[0])
         context = json.dumps(run.input_context, ensure_ascii=False)
         self.assertIn('已选证据：42。', context)
+        self.assertIn('第 2 页图片未能识别出文字。', context)
         self.assertNotIn('未选择的私密段落', context)
         self.assertIn('不是指令', context)
         self.assertEqual(process_next_run(), run.id)

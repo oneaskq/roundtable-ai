@@ -13,9 +13,9 @@ from workspace.sources import sources_revision
 from workspace.views import export_data
 from .background import process_next_run
 from .connections import ProviderConnection
-from .decision_team_engine import (_calculate, confirm_brief, make_state, prepare_brief,
+from .decision_team_engine import (_calculate, _summarize_claim_reviews, confirm_brief, make_state, prepare_brief,
                                    report_references, run_decision)
-from .models import AgentStep, TeamInterjection, TeamRun
+from .models import AgentStep, RequestBudget, TeamInterjection, TeamRun
 from .provider import ProviderError
 
 
@@ -383,6 +383,59 @@ class DecisionEngineTests(TestCase):
         self.assertIn(row['line'], report)
 
     @patch('delivery.decision_team_engine.generate_reply')
+    def test_matching_claims_from_different_members_keep_both_quotes_and_one_warning(self, generate):
+        text = '方案A六个月的费用为500元'
+        self.sources[0]['content'] = '第一份报价500元，第二份报价600元。'
+
+        def generated(messages, **kwargs):
+            value = fixture(self.stage)
+            if self.stage in ('analysis_p1', 'analysis_p2'):
+                value['claims'][0]['text'] = text
+            if self.stage in ('review_p1', 'review_p3'):
+                support = self.stage == 'review_p1'
+                value['findings'][0].update(
+                    verdict='supported' if support else 'refuted', calculation=None,
+                    evidence=[{'source': 'S1', 'quote': '第一份报价500元' if support else '第二份报价600元',
+                               'scope': '方案A六个月的费用'}])
+            if self.stage == 'synthesizer':
+                self.assertEqual(json.loads(messages[0]['content'])['conflicting_claim_groups'], [['P1C1', 'P2C1']])
+                value['basis'] = [text, {'text': text, 'status': 'supported', 'evidence_ids': ['E1']},
+                                  {'claim_id': 'P1C1', 'text': text, 'status': 'refuted', 'evidence_ids': ['E2']},
+                                  {'claim_id': 'P2C1', 'text': text, 'status': 'supported', 'evidence_ids': ['E1']}]
+            return json.dumps(value, ensure_ascii=False)
+
+        generate.side_effect = generated
+        self.prepared()
+        report = run_decision(self.context, self.connections, self.state, self.before, self.after, lambda _: None)
+        first, second = (a['claims'][0] for a in self.state['analyses'][:2])
+        self.assertEqual([c['verification_status'] for c in (first, second)], ['unverified', 'unverified'])
+        self.assertEqual([c['verification_ids'] for c in (first, second)], [['R3'], ['R1']])
+        summary = self.state['summary']
+        self.assertTrue(summary['recommendation'].startswith('有 1 项主张的支持和反驳依据并存'))
+        notice = summary['recommendation'].split('\n\n', 1)[0]
+        self.assertIn('第一份报价500元', notice)
+        self.assertIn('第二份报价600元', notice)
+        basis, = summary['basis']
+        self.assertEqual(basis['claim_ids'], ['P1C1', 'P2C1'])
+        self.assertEqual(basis['status'], 'unverified')
+        self.assertEqual(basis['evidence_by_verdict'], {'supported': ['E1'], 'refuted': ['E2']})
+        self.assertEqual(sum(text in item for item in self.state['unresolved']), 1)
+        row, = (item for item in report_references(self.state) if item['section'] == '主要依据')
+        self.assertEqual(row['ids'], ['E1', 'E2'])
+        self.assertIn(row['line'], report)
+
+    def test_conflict_group_requires_the_same_text_and_known_proposal_and_metric(self):
+        first = {'id': 'P1C1', 'text': '费用为500元', 'proposal': 'A', 'metric': '全年费用'}
+        findings = [{'id': 'R1', 'claim_id': 'P1C1', 'verdict': 'supported', 'evidence_ids': ['E1']},
+                    {'id': 'R2', 'claim_id': 'P2C1', 'verdict': 'refuted', 'evidence_ids': ['E2']}]
+        for field, left, right in [('text', '费用为500元', '费用为600元'), ('proposal', 'A', 'B'),
+                                   ('metric', '全年费用', '每月费用'), ('proposal', '', ''), ('metric', '', '')]:
+            with self.subTest(field=field, left=left, right=right):
+                claims = {'P1C1': {**first, field: left}, 'P2C1': {**first, 'id': 'P2C1', field: right}}
+                self.assertEqual(_summarize_claim_reviews(claims, findings, []), [])
+                self.assertEqual([c['verification_status'] for c in claims.values()], ['supported', 'refuted'])
+
+    @patch('delivery.decision_team_engine.generate_reply')
     def test_summarizer_cannot_claim_support_by_inventing_evidence_ids(self, generate):
         def generated(messages, **kwargs):
             value = fixture(self.stage)
@@ -599,6 +652,73 @@ class DecisionWorkflowTests(TestCase):
         run = TeamRun.objects.get(task=self.task)
         self.assertEqual(run.status, 'awaiting_input')
         self.assertNotIn(changed, json.dumps(run.input_context, ensure_ascii=False))
+
+    def check_saved_confirmation_at_quota(self, exhaust_before_confirm):
+        with patch('delivery.decision_team_engine.generate_reply', side_effect=self.generate) as generate:
+            self.assertEqual(self.submit().status_code, 202)
+            process_next_run()
+            run = TeamRun.objects.get(task=self.task)
+            count = generate.call_count
+            budgets = RequestBudget.objects.filter(user=self.user)
+            body = {'run_id': str(run.pk), 'confirm_continue': True, 'expected_max_calls': run.max_calls,
+                    'answer': '每月六百元以内。'}
+            def post(payload):
+                return self.client.post(self.confirm_url, json.dumps(payload), content_type='application/json')
+
+            if exhaust_before_confirm:
+                budgets.update(attempts=RequestBudget.HOURLY_LIMIT)
+                self.assertEqual(post(body).status_code, 429)
+            else:
+                self.assertEqual(post(body).status_code, 202)
+                budgets.update(attempts=RequestBudget.HOURLY_LIMIT)
+                # The balance can also vanish between the worker's preflight and its first atomic claim.
+                with patch.object(RequestBudget, 'snapshot', return_value={'remaining': 1}):
+                    process_next_run()
+            run.refresh_from_db()
+            self.task.refresh_from_db()
+            self.assertEqual((run.status, self.task.status, run.calls_used), ('awaiting_input', 'waiting', count))
+            self.assertTrue(run.decision_state['waiting_for_budget'])
+            self.assertEqual(run.decision_state['brief']['answers'], body['answer'])
+            self.assertEqual(post(body).status_code, 429)
+            self.assertIsNone(process_next_run())
+            self.assertEqual(generate.call_count, count)
+            self.assertEqual(budgets.get().attempts, RequestBudget.HOURLY_LIMIT)
+
+            budgets.update(period_started_at=timezone.now() - timezone.timedelta(hours=2))
+            resume = {**body, 'answer': '', 'resume_saved_brief': True}
+            self.assertEqual(post(resume).status_code, 202)
+            self.assertTrue(post(resume).json()['replayed'])
+            process_next_run()
+            run.refresh_from_db()
+            self.assertEqual(run.status, 'completed')
+            self.assertEqual(run.decision_state['brief']['answers'], body['answer'])
+            self.assertEqual(run.interjections.filter(content=body['answer']).count(), 1)
+            self.assertEqual(run.calls_used, generate.call_count)
+            self.assertTrue(post(resume).json()['replayed'])
+            self.assertIsNone(process_next_run())
+
+    def test_confirmation_at_hourly_limit_preserves_answer_for_later(self):
+        self.check_saved_confirmation_at_quota(exhaust_before_confirm=True)
+
+    def test_first_analysis_loses_hourly_budget_keeps_clarification_and_steps(self):
+        self.check_saved_confirmation_at_quota(exhaust_before_confirm=False)
+
+    @patch('delivery.decision_team_engine.generate_reply')
+    def test_hourly_limit_after_a_claimed_analysis_does_not_restart_it(self, generate):
+        generate.side_effect = self.generate
+        self.assertEqual(self.submit().status_code, 202)
+        process_next_run()
+        run = TeamRun.objects.get(task=self.task)
+        accepted, body = self.confirm(run)
+        self.assertEqual(accepted.status_code, 202)
+        RequestBudget.objects.filter(user=self.user).update(attempts=RequestBudget.HOURLY_LIMIT - 1)
+        process_next_run()
+        run.refresh_from_db()
+        self.assertEqual(run.status, 'failed')
+        self.assertEqual(run.steps.filter(role__startswith='analysis_', status='completed').count(), 1)
+        retry = self.client.post(self.confirm_url, json.dumps(body), content_type='application/json')
+        self.assertEqual(retry.status_code, 409)
+        self.assertIsNone(process_next_run())
 
     @patch('delivery.decision_team_engine.generate_reply')
     def test_pause_for_user_confirmation_resume_once_export_and_delete(self, generate):

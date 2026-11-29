@@ -7,11 +7,18 @@ from django.test import SimpleTestCase
 
 from workspace.web_sources import SourceFetchError
 from .decision_team_engine import peer_clarification, prepare_brief
-from .public_research import approved_query, lookup_public_sources, research_note
+from .public_research import approved_query, declines_public_search, lookup_public_sources, research_note
 from .test_decision_team import connections
 
 
 class PublicResearchTests(SimpleTestCase):
+    def test_explicit_attachment_only_or_no_web_request(self):
+        for text in ('只看附件', '仅使用本轮资料', '只用我给你的材料', '不要在网上查', '不用去网上搜索', '不联网'):
+            with self.subTest(text=text):
+                self.assertTrue(declines_public_search(text))
+        for text in ('先看附件，再在网上查最新要求', '不只看附件，也查一下最新要求'):
+            self.assertFalse(declines_public_search(text))
+
     @patch('delivery.decision_team_engine._call')
     def test_suggesting_public_keywords_does_not_send_them_to_the_second_member(self, call):
         conns = connections()
