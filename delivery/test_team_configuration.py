@@ -60,6 +60,25 @@ class TeamConfigurationTests(TestCase):
         self.assertEqual(set(connections), {role for role, _ in ROLES})
         self.assertTrue(all(connection == self.deepseek for connection in connections.values()))
 
+    def test_wizard_forms_team_only_from_distinct_approved_connections(self):
+        save_named_connection(self.deepseek)  # Also the active connection.
+        self.approve(self.deepseek)
+        with self.assertRaisesMessage(CommandError, '还差 1 位'):
+            call_command('configure_team', interactive=True, stdout=StringIO())
+        self.approve(self.kimi)
+        with patch('builtins.input', return_value='1 2'):
+            call_command('configure_team', interactive=True, stdout=StringIO())
+        self.assertTrue(team_summary()['decision_ready'])
+        self.assertEqual(set(load_routes().values()), {'kimi', 'deepseek'})
+        for entry in ('', '1 1', '0 9'):
+            with self.subTest(entry=entry), patch('builtins.input', return_value=entry):
+                if entry:
+                    with self.assertRaises(CommandError):
+                        call_command('configure_team', interactive=True, stdout=StringIO())
+                else:
+                    call_command('configure_team', interactive=True, stdout=StringIO())
+                self.assertEqual(set(load_routes().values()), {'kimi', 'deepseek'})
+
     def test_configured_named_roles_never_change_active_connection(self):
         save_routes({'challenger': 'kimi', 'reviewer': 'kimi'})
         connections = resolve_team()

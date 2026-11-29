@@ -172,3 +172,33 @@ test('a real question, a pending team message, or an unacknowledged answer preve
   ctx.resumeReplyMonitoring();
   assert.deepEqual(calls, []);
 });
+
+test('the heading and composer agree about whose turn it is and show both questions', () => {
+  const {ctx, run, state} = setup();
+  const nodes = new Map();
+  ctx.$ = selector => {
+    if (!nodes.has(selector)) nodes.set(selector, {value: '', setAttribute(name, value) { this[name] = value; }});
+    return nodes.get(selector);
+  };
+  vm.runInContext(script.slice(script.indexOf('function renderClarificationPrompt('), script.indexOf('function renderReplyFeedback(')) +
+    script.slice(script.indexOf('function taskLabel('), script.indexOf('function currentTask(')), ctx);
+  const task = {status: 'waiting', runs: [run]};
+  run.status = 'awaiting_input';
+  run.decision = {brief_draft: {questions: ['你最看重什么？', '周几必须决定？']}};
+  assert.equal(ctx.taskLabel(task), '等你补充');
+  ctx.renderClarificationPrompt(true, run);
+  assert.equal(ctx.$('#clarification-heading').textContent, '等你补充');
+  assert.equal(ctx.$('#clarification-questions').textContent, '你最看重什么？\n周几必须决定？');
+  assert.match(ctx.$('#message-input')['aria-describedby'], /clarification-questions/);
+  run.decision.waiting_for_budget = true;
+  assert.equal(ctx.taskLabel(task), '等待额度恢复');
+  ctx.renderClarificationPrompt(true, run);
+  assert.match(ctx.$('#clarification-questions').textContent, /已保存的回答/);
+  run.decision = {brief_draft: {public_search_requested: true, questions: []}};
+  assert.equal(ctx.taskLabel(task), '协作中');
+  ctx.renderClarificationPrompt(false, run);
+  assert.equal(ctx.$('#clarification-prompt').hidden, true);
+  assert.doesNotMatch(ctx.$('#message-input')['aria-describedby'], /clarification-questions/);
+  state.replyFeedback.chat = {briefStale: true};
+  assert.equal(ctx.taskLabel(task), '已保存');
+});

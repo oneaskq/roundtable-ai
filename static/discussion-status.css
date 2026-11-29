@@ -1,1 +1,44 @@
 #discussion-time { color: var(--muted, #666); font-size: .8rem; font-variant-numeric: tabular-nums; }
+
+#clarification-prompt {
+  grid-area: 1 / 1 / 2 / -1;
+  min-width: 0;
+  padding: 6px 8px 8px;
+  border-bottom: 1px solid var(--line);
+}
+#clarification-heading { font-size: 13px; }
+#clarification-questions {
+  margin: 4px 0 0;
+  max-height: 21dvh;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+  font-size: 14px;
+  line-height: 1.55;
+}
+.composer:has(#clarification-prompt:not([hidden])) .source-chips { grid-row: 2; }
+.composer:has(#clarification-prompt:not([hidden])) .member-reply-context { grid-row: 3; }
+.composer:has(#clarification-prompt:not([hidden])) :is(.sources-open, #message-input, .composer-options) { grid-row: 4; }
+.composer:has(#clarification-prompt:not([hidden])) #message-input { grid-column: 2 / 4; }
+.composer:has(#clarification-prompt:not([hidden])) .composer-options { grid-column: 4; }
+.composer:has(#clarification-prompt:not([hidden])) .send-wrap {
+  grid-area: 5 / 1 / 6 / -1;
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 2px 4px 4px;
+}
+.composer:has(#clarification-prompt:not([hidden])) .composer-count { grid-row: 6; }
+.composer:has(#clarification-prompt:not([hidden])) .send-button {
+  width: auto;
+  padding-inline: 14px;
+  border-radius: 18px;
+}
+.composer:has(#clarification-prompt:not([hidden])) #send-label {
+  position: static;
+  width: auto;
+  height: auto;
+  clip: auto;
+}
+.composer:has(#clarification-prompt:not([hidden])) .send-button svg { display: none; }

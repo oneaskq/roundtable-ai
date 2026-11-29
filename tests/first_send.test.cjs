@@ -12,13 +12,13 @@ function section(start, end) {
   return app.slice(from, to);
 }
 function setup({loseAck = false, beforeResponse, formatCheck = () => ({requested_formats: []})} = {}) {
-  const nodes = new Map(), storage = new Map(), posts = [], runs = [], acceptedGoals = [];
+  const nodes = new Map(), storage = new Map(), posts = [], runs = [], acceptedGoals = [], choices = [];
   const state = {user:{id:'user1'}, view:'roundtable', viewVersion:1, authVersion:1, messages:[], tasks:[],
     messageSaveIds:new Map(), drafts:new Map(), replyFeedback:{}, conversation:null, aiConsentFor:null};
   state.capabilities = {team:{revision:'team', default_member_ids:['a','b'],
-    members:[{id:'a',ready:true},{id:'b',ready:true}]}};
+    members:[{id:'a',provider:'kimi',model:'K1',ready:true},{id:'b',provider:'qwen',model:'Q1',ready:true}]}};
   function $(key) {
-    if (!nodes.has(key)) nodes.set(key, {value:'', listeners:{}, focus(){},
+    if (!nodes.has(key)) nodes.set(key, {value:'', listeners:{}, focus(){}, replaceChildren(...children){this.children = children;},
       addEventListener(type, callback) { this.listeners[type] = callback; },
       requestSubmit() { return submit(); }});
     return nodes.get(key);
@@ -29,10 +29,10 @@ function setup({loseAck = false, beforeResponse, formatCheck = () => ({requested
   const noop = () => {};
   const c = vm.createContext({state, $, crypto, TextEncoder, Uint8Array, window: {},
     sessionStorage:{getItem:k=>storage.get(k) || null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)},
-    requestReply: (_reuse, goal) => { runs.push(state.conversation?.id); acceptedGoals.push(goal); }, interjectionRun:()=>null, interjectionDraft:()=>null, pendingSubmission:()=>null,
+    requestReply: (_reuse, goal, choice) => { runs.push(state.conversation?.id); acceptedGoals.push(goal); choices.push(choice); }, interjectionRun:()=>null, interjectionDraft:()=>null, pendingSubmission:()=>null,
     currentTask:()=>state.tasks[0], allTeamRuns:()=>state.tasks.flatMap(task=>task.runs || []),
     modelIdentity:()=>[state.deliveryMode, state.conversation?.sources_revision || 'team'].join(':'),
-    sourcesUI:{getState:()=>({busy:false})}, modelName:()=>'Test A、Test B', deliveryLimit:()=>14,
+    sourcesUI:{getState:()=>({busy:false})}, modelName:()=>'Test A、Test B', providerName:name=>name, el:(_tag, attrs)=>attrs, deliveryLimit:()=>14,
     renderChat:noop,renderModelControls:noop,resizeComposer:noop,rememberConversation:noop,
     rememberDraft:noop,forgetDraft:noop,reloadConversation:async()=>{},refreshWorkspace:async()=>{},showToast:noop,
     api:async(url, opt)=>{
@@ -54,7 +54,7 @@ function setup({loseAck = false, beforeResponse, formatCheck = () => ({requested
   vm.runInContext(app.slice(app.lastIndexOf('$("#message-input").addEventListener("input"', pagehide), pagehide), c);
   const confirm = async () => { $('#ai-consent-confirm').listeners.click(); await requested; };
   $('#message-input').value = '比较两份实习说明';
-  return {state,$,posts,runs,acceptedGoals,submit,confirm,context:c};
+  return {state,$,posts,runs,acceptedGoals,choices,submit,confirm,context:c};
 }
 const workbookGoal = '生成一份 XLSX 工作簿';
 const csvOffer = {requested_formats:['XLSX'], replacement_formats:['CSV'], replacement_goal:'生成一份 CSV 表格'};
@@ -75,12 +75,38 @@ test('a restricted round confirms its scope and reuses it when the same submissi
     api: async (_url, {body}) => { sent.push(body); throw Error('模拟回执丢失'); },
   });
   vm.runInContext(section('async function requestReply(', 'async function checkPendingSubmission('), f.context);
-  await f.context.requestReply();
+  await f.context.requestReply(false, null, f.choices[0]);
   assert.equal(sent[0].round_sources_only, true);
   f.state.tasks[0].status = 'waiting';
   f.state.roundSourcesOnly = false;
   await f.context.requestReply(true);
   assert.deepEqual(sent[1], sent[0]);
+});
+
+test('choosing one model authorizes one call and shows only comparable past usage', async () => {
+  const f = setup();
+  f.state.capabilities.recent_round_usage = [{workflow:'decision_v1',mode:'text',single:true,models:[['qwen','Q1']],calls:1,seconds:74}];
+  await f.submit();
+  assert.match(f.$('#consent-usage').textContent, /还没有/);
+  const select = f.$('#consent-audience');
+  select.value = 'b';
+  select.listeners.change();
+  assert.match(f.$('#consent-usage').textContent, /1 次，用时 1 分 14 秒/);
+  assert.match(f.$('#ai-consent-text').textContent, /只调用该成员 1 次/);
+  assert.doesNotMatch(f.$('#ai-consent-text').textContent, /14 次|K1/);
+  await f.confirm();
+  assert.equal(f.posts[0].body.content, '比较两份实习说明');
+  assert.equal(f.state.aiConsentFor, null);
+  const sent = [];
+  Object.assign(f.context, {AbortController, setTimeout, clearTimeout, replyContextCurrent: () => true,
+    renderReplyFeedback() {}, clearReplyMonitoring() {}, rememberSubmission:()=>true,
+    api:async(_url, {body})=>{sent.push(body);throw Error('模拟未收到回执');}});
+  vm.runInContext(section('async function requestReply(', 'async function checkPendingSubmission('), f.context);
+  await f.context.requestReply(false, null, f.choices[0]);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].expected_max_calls, 1);
+  assert.equal(sent[0].round_audience, 'member');
+  assert.equal(sent[0].direct_member_id, 'b');
 });
 
 test('an unavailable output requires an explicit alternative and fresh cost consent', async () => {
@@ -286,6 +312,7 @@ test('one confirmation directly submits once; a lost save uses the same message 
   assert.equal(f.$('#message-input').value, '比较两份实习说明');
   assert.deepEqual(f.runs, []);
   await f.submit();
+  await f.confirm();
   assert.equal(f.posts.length, 2);
   assert.equal(f.posts[0].body.client_message_id, f.posts[1].body.client_message_id);
   assert.equal(f.posts[0].url, '/api/conversations');
@@ -311,4 +338,56 @@ test('navigating while a save is in flight leaves the next conversation untouche
   assert.deepEqual(f.runs, []);
   assert.deepEqual(f.state.messages, []);
   assert.equal(f.state.messageSaveIds.size, 1);  // Reopening the original draft can safely retry.
+});
+
+test('a saved question opens setup directly and can start in place once its members are ready', async () => {
+  const f = setup(), {state, $, context} = f;
+  const initial = state.capabilities.team;
+  state.capabilities.team = {revision:'', default_member_ids:[], members:[]};
+  $('#reply-feedback').classList = {toggle(){}};
+  vm.runInContext(section('function renderReplyFeedback()', 'function stopReplyWaiting('), context);
+  vm.runInContext(section('$("#refresh-connection").addEventListener', '$("#request-reply").addEventListener'), context);
+  context.busy = (_button, action) => action();
+  await f.submit();
+  const savedId = state.conversation.id;
+  context.renderReplyFeedback();
+  assert.match($('#reply-feedback-text').textContent, /问题已保存.*还差 2 位/);
+  assert.equal($('#setup-saved-question').hidden, false);
+  $('#setup-saved-question').listeners.click();
+  assert.equal($('#composer-options').open, true);
+  assert.equal($('#connection-help').open, true);
+  let next = {...initial, members:initial.members.slice(0, 1)};
+  context.refreshCapabilities = async () => {state.capabilities.team = next; context.renderReplyFeedback();};
+  await $('#refresh-connection').listeners.click();
+  assert.match($('#connection-refresh-result').textContent, /还差 1 位/);
+  next = initial;
+  await $('#refresh-connection').listeners.click();
+  assert.equal($('#setup-saved-question').hidden, true);
+  assert.equal($('#composer-options').open, false);
+  assert.equal($('#request-reply').disabled, false);
+  assert.equal(f.posts.length, 1);
+  assert.deepEqual(f.runs, []);
+  await $('#request-reply').listeners.click();
+  await f.confirm();
+  assert.equal(f.posts.length, 1);
+  assert.deepEqual(f.runs, [savedId]);
+});
+
+test('homepage examples go into an editable new draft and never replace existing text', () => {
+  const {state, $, context, runs, posts} = setup();
+  vm.runInContext(section('$("#starter-prompts").addEventListener', '$("#request-reply").addEventListener'), context);
+  context.Event = Event;
+  const input = $('#message-input');
+  input.value = '';
+  let edits = 0;
+  input.dispatchEvent = event => {assert.equal(event.type, 'input'); edits++;};
+  const click = text => $('#starter-prompts').listeners.click({target:{closest:() => ({dataset:{prompt:text}})}});
+  click('比较两份录用机会');
+  click('审阅方案');
+  assert.equal(input.value, '比较两份录用机会');
+  state.conversation = {id:'saved'}; input.value = '';
+  click('审阅方案');
+  assert.equal(input.value, '');
+  assert.equal(edits, 1);
+  assert.deepEqual([posts, runs], [[], []]);
 });

@@ -16,6 +16,7 @@ from workspace.sources import sources_revision, serialize_source
 from workspace.views import lock_conversation
 from .acceptance_cases import case_revision, normalize_cases
 from .check_summaries import model_validation
+from .catalog import connection_revision
 from .connections import ConnectionError
 from .delivery_formats import delivery_format_offer
 from .execution import readiness
@@ -277,7 +278,10 @@ def _member_turn_candidates(step, state, rows, review):
         claims = {c['id']: (a['participant'], c.get('text')) for a in state.get('analyses', [])
                   if isinstance(a, dict) and a.get('participant') for c in a.get('claims', [])
                   if isinstance(c, dict) and c.get('id') and c.get('author') == a['participant']}
-        checked = {(f.get('claim_id'), f.get('reason')) for f in findings if f.get('reviewer') == speaker}
+        checked = {}
+        for finding in findings:
+            if finding.get('reviewer') == speaker:
+                checked.setdefault((finding.get('claim_id'), finding.get('reason')), []).append(finding)
     else:
         challenges = {f['id']: (f.get('reviewer'), f.get('reason')) for f in findings
                       if f.get('id') and f.get('author') == speaker}
@@ -290,7 +294,8 @@ def _member_turn_candidates(step, state, rows, review):
             key = claim_id.strip().upper()
             # An extra review concerns one designated claim. Only its processed
             # record establishes that an otherwise-real claim was in scope.
-            if (extra or checked or excluded) and (key, row['reason'].strip()) not in checked:
+            matches = checked.get((key, row['reason'].strip()), [])
+            if (extra or checked or excluded) and not matches:
                 continue
             source = claims.get(key)
         else:
@@ -300,7 +305,10 @@ def _member_turn_candidates(step, state, rows, review):
             peer, source_text = source
             person = participants.get(peer, {})
             if peer != speaker and person.get('label') and isinstance(source_text, str) and source_text.strip():
-                linked.append((row, {'kind': 'member', 'label': person['label'], 'text': source_text}))
+                reference = {'kind': 'member', 'label': person['label'], 'text': source_text}
+                if review and len(matches) == 1 and matches[0].get('author') == peer and matches[0].get('evidence_ids'):
+                    reference['evidence_ids'] = matches[0]['evidence_ids']
+                linked.append((row, reference))
     if linked or (review and excluded):
         return linked
     return [(row, None) for row in rows]
@@ -397,6 +405,15 @@ def serialize_run(run):
     discussion.sort(key=lambda item: (item['order'] is not None,
         item['order'] if item['order'] is not None else item['created_at']))
     decision = {key: value for key, value in run.decision_state.items() if key not in ('sources', 'followup_report')}
+    if decision.get('direct_provider') and decision.get('selected_members'):
+        # The worker retains the frozen routing configuration. Show only the
+        # member actually addressed in this one-call round to the user.
+        if decision.get('direct_member_id'):
+            decision['selected_members'] = [member for member in decision['selected_members']
+                                            if member['id'] == decision['direct_member_id']]
+        else:
+            decision['selected_members'] = [member for member in decision['selected_members']
+                                            if member['provider'] == decision['direct_provider']]
     if run.workflow == 'decision_v1' and run.status == 'completed' and decision.get('result_message_id'):
         from .report_followups import report_receipts
         if receipts := report_receipts(decision):
@@ -512,6 +529,14 @@ def collaborate(request, conversation_id):
                  (ADAPTIVE_MODE_MAX_CALLS if workflow == 'adaptive' else MODE_MAX_CALLS)[mode])
     consented_calls = request.payload.get('expected_max_calls')
     one_call_only = workflow == 'decision_v1' and type(consented_calls) is int and consented_calls == 1
+    audience = request.payload.get('round_audience', 'auto')
+    direct_id = request.payload.get('direct_member_id')
+    if ('round_audience' in request.payload or 'direct_member_id' in request.payload) and (
+            workflow != 'decision_v1' or audience not in ('auto', 'member', 'team')
+            or (audience == 'member' and (not one_call_only or not member_ids or direct_id not in member_ids))
+            or (audience != 'member' and 'direct_member_id' in request.payload)
+            or (audience == 'team' and one_call_only)):
+        return JsonResponse({'error': '参与成员或调用额度已改变，请重新确认。'}, status=400)
     if (mode == 'files' or workflow in ('adaptive', 'decision_v1')) and (type(request.payload.get('expected_max_calls')) is not int
                             or (consented_calls != max_calls and not one_call_only)):
         return JsonResponse({'error': f'本轮包含任务规划与审查，请重新确认最多 {max_calls} 次模型调用。'}, status=400)
@@ -636,13 +661,22 @@ def collaborate(request, conversation_id):
             from .report_followups import split_report_quote
             question = split_report_quote(task.goal)[2]
             decision_state['round_sources_only'] = round_sources_only or declines_public_search(question)
-            target = addressed_provider(question)
-            if target:
-                try:
-                    member_connection(connections, target, decision_state['participants'])
-                except ProviderError as error:
-                    return JsonResponse({'error': str(error), 'code': 'member_unavailable'}, status=409)
-                decision_state['direct_provider'] = target
+            target = addressed_provider(question) if audience == 'auto' else ''
+            if target or audience == 'member':
+                if audience == 'member':
+                    member = next((p for p in decision_state['participants']
+                                   if connection_revision(connections[p['role']]) == direct_id), None)
+                    if not member:
+                        return JsonResponse({'error': '指定的模型已改变，请重新选择。', 'code': 'member_unavailable'}, status=409)
+                else:
+                    try:
+                        member_connection(connections, target, decision_state['participants'])
+                    except ProviderError as error:
+                        return JsonResponse({'error': str(error), 'code': 'member_unavailable'}, status=409)
+                    member = next(p for p in decision_state['participants'] if p['provider'] == target)
+                decision_state['direct_provider'] = member['provider']
+                decision_state['direct_participant'] = member['id']
+                decision_state['direct_member_id'] = connection_revision(connections[member['role']])
                 decision_state['response_kind'] = 'direct_member'
                 max_calls = 1
             elif one_call_only:
@@ -700,7 +734,7 @@ def collaborate(request, conversation_id):
         if workflow == 'decision_v1':
             from .decision_team_engine import planned_steps
             if decision_state.get('direct_provider'):
-                member = next(p for p in decision_state['participants'] if p['provider'] == decision_state['direct_provider'])
+                member = next(p for p in decision_state['participants'] if p['id'] == decision_state['direct_participant'])
                 decision_steps = [(f'quick_{member["id"]}', '点名回复', member['role'])]
             else:
                 decision_steps = planned_steps(decision_state)
@@ -1221,8 +1255,11 @@ def _execute_team_run(run, *, context=None):
             quick_content = None
             if state.get('direct_provider'):
                 target = state['direct_provider']
-                conn = member_connection(connections, target, state['participants'])
-                member = next(p for p in state['participants'] if p['provider'] == target)
+                if state.get('direct_participant'):
+                    member = next(p for p in state['participants'] if p['id'] == state['direct_participant'])
+                else:  # Previously queued rounds stored only the unique provider.
+                    member = next(p for p in state['participants'] if p['provider'] == target)
+                conn = connections[member['role']]
                 # Include supplemental messages received before this call. Later
                 # arrivals stay pending for the next explicitly authorized turn.
                 pending = list(run.interjections.filter(status='pending', target_provider__in=('', target)))

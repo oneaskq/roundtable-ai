@@ -8,18 +8,18 @@
   <meta name="theme-color" content="#ffffff">
   <meta name="referrer" content="no-referrer">
   <title>圆桌 · 把目标交给团队</title>
-  <link rel="stylesheet" href="{% static 'app.css' %}?v=0.25.1">
+  <link rel="stylesheet" href="{% static 'app.css' %}?v=0.26.0">
   <link rel="icon" type="image/svg+xml" href="{% static 'favicon.svg' %}">
-  <link rel="stylesheet" href="{% static 'report-followup.css' %}?v=compact-report-2">
-  <script src="{% static 'report-followup.js' %}?v=1" defer></script>
-  <script src="{% static 'message-format.js' %}?v=compact-report-2" defer></script>
+  <link rel="stylesheet" href="{% static 'report-followup.css' %}?v=0.26.0">
+  <script src="{% static 'report-followup.js' %}?v=0.26.0" defer></script>
+  <script src="{% static 'message-format.js' %}?v=0.26.0" defer></script>
   <script src="{% static 'sources.js' %}?v=0.25.2" defer></script>
-  <link rel="stylesheet" href="{% static 'discussion-status.css' %}?v=auto-lookup-1">
+  <link rel="stylesheet" href="{% static 'discussion-status.css' %}?v=0.26.0">
   <script src="{% static 'discussion-timing.js' %}?v=2" defer></script>
   <script src="{% static 'discussion-presentation.js' %}?v=chat-ui-1" defer></script>
   <script src="{% static 'delivery-intent.js' %}?v=0.25.1" defer></script>
   <script src="{% static 'conversation-outline.js' %}?v=1" defer></script>
-  <script src="{% static 'app.js' %}?v=0.25.2" defer></script>
+  <script src="{% static 'app.js' %}?v=0.26.0" defer></script>
 </head>
 <body>
   <div class="csrf-holder" hidden>{% csrf_token %}</div>
@@ -92,10 +92,14 @@
         <div id="chat-scroll" class="chat-scroll" tabindex="0" aria-label="对话内容"><div id="chat-content" class="chat-content">
         <div id="chat-empty" class="chat-empty">
           <h1>今天想聊什么？</h1>
+          <div id="starter-prompts" class="starter-prompts" role="group" aria-label="试试这些问题">
+            <button type="button" data-prompt="我在比较两个录用机会。请从成长空间、风险和我的偏好分别分析，指出哪些信息可能改变选择。">比较两个录用机会</button>
+            <button type="button" data-prompt="请从可行性、用户体验和实施风险三个角度审阅我的方案，列出最值得先修改的一点。">从三个角度审阅方案</button>
+          </div>
         </div>
         <div id="messages" class="messages" aria-live="polite"></div>
         <article id="live-draft" class="message assistant live-draft" hidden><p id="live-draft-label" class="live-draft-label"></p><div id="live-draft-content" class="message-content" aria-live="off"></div></article>
-        <div id="reply-feedback" class="reply-feedback" role="status" aria-live="polite" hidden><p id="reply-feedback-text"></p><div class="reply-actions"><button type="button" id="request-reply" class="button">开始协作</button><button type="button" id="skip-clarification" class="text-button" hidden>暂不回答，继续讨论</button><button type="button" id="retry-pending-submission" class="button" hidden>继续同一次提交</button><button type="button" id="stop-waiting" class="text-button" hidden>停止等待</button><button type="button" id="refresh-conversation" class="text-button">刷新状态</button></div></div>
+        <div id="reply-feedback" class="reply-feedback" role="status" aria-live="polite" hidden><p id="reply-feedback-text"></p><div class="reply-actions"><button type="button" id="request-reply" class="button">开始协作</button><button type="button" id="setup-saved-question" class="button" aria-controls="composer-options" hidden>去配置模型</button><button type="button" id="retry-pending-submission" class="button" hidden>继续同一次提交</button><button type="button" id="stop-waiting" class="text-button" hidden>停止等待</button><button type="button" id="refresh-conversation" class="text-button">刷新状态</button></div></div>
         <section id="team-progress" class="team-progress" aria-label="团队协作进度" hidden>
           <div class="team-wait-line">
             <span id="team-wait-mark" class="team-wait-mark" aria-hidden="true" hidden><i></i><i></i><i></i></span>
@@ -111,8 +115,19 @@
         </nav>
         <div class="composer-wrap">
           <button id="scroll-to-bottom" class="scroll-to-bottom icon-button" type="button" aria-label="查看最新消息" title="查看最新消息" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16m-6-6 6 6 6-6"/></svg></button>
-          <section id="ai-consent" class="ai-consent" aria-label="确认使用 AI 团队" hidden><p id="ai-consent-text"></p><div class="consent-actions"><button id="ai-consent-cancel" class="text-button" type="button">取消</button><button id="ai-consent-save" class="text-button" type="submit" form="composer" hidden>仅保存</button><button id="ai-consent-confirm" class="button primary" type="button">确认并开始讨论</button></div></section>
+          <section id="ai-consent" class="ai-consent" aria-label="确认本轮模型调用" hidden>
+            <label id="consent-audience-label" for="consent-audience" hidden>这轮问谁
+              <select id="consent-audience"></select>
+            </label>
+            <p id="ai-consent-text"></p>
+            <p id="consent-usage" aria-live="polite" hidden></p>
+            <div class="consent-actions"><button id="ai-consent-cancel" class="text-button" type="button">取消</button><button id="ai-consent-save" class="text-button" type="submit" form="composer" hidden>仅保存</button><button id="ai-consent-confirm" class="button primary" type="button">确认并开始讨论</button></div>
+          </section>
           <form id="composer" class="composer">
+            <section id="clarification-prompt" aria-labelledby="clarification-heading" aria-live="polite" hidden>
+              <strong id="clarification-heading">等你补充</strong>
+              <p id="clarification-questions"></p>
+            </section>
             <div id="source-chips" class="source-chips" aria-label="本轮参考材料" hidden></div>
             <div id="member-reply-context" class="member-reply-context" hidden>
               <span id="member-reply-label" aria-live="polite"></span>
@@ -136,16 +151,33 @@
                     <summary>模型连接设置</summary>
                     <div class="connection-content">
                       <p id="connection-summary">正在读取团队状态。</p>
-                      <p id="connection-instructions">在本机配置模型连接，完成验收后刷新状态。</p>
-                      <div class="connection-actions"><code>配置模型.cmd</code><button type="button" id="copy-connection-command" class="text-button">复制文件名</button><button type="button" id="refresh-connection" class="text-button">刷新状态</button></div>
+                      <p>在运行圆桌的电脑上，打开「打开圆桌.cmd」所在文件夹。</p>
+                      <ol class="connection-steps">
+                        <li>双击 <code>配置模型.cmd</code>，分别保存至少两位不同成员的模型连接。</li>
+                        <li>双击 <code>验收模型.cmd</code>，逐个选择已配置的服务商，按提示验收并启用。验收会在确认后使用服务商额度。</li>
+                        <li>双击 <code>组建圆桌.cmd</code>，选择已就绪的成员并保存，再回到此处刷新。</li>
+                      </ol>
+                      <details class="terminal-setup"><summary>macOS 或 Linux 的操作方式</summary><p>在项目文件夹打开终端，按顺序运行以下命令。前两步分别为每个服务商执行一次，将 deepseek 换成对应的服务商名称。</p>
+                        <code>.venv314/bin/python manage.py configure_model --provider deepseek</code>
+                        <code>.venv314/bin/python manage.py verify_model --provider deepseek --interactive</code>
+                        <code>.venv314/bin/python manage.py configure_team --interactive</code>
+                      </details>
+                      <div class="connection-actions"><button type="button" id="refresh-connection" class="button">刷新成员状态</button></div>
+                      <p id="connection-refresh-result" role="status"></p>
                     </div>
                   </details>
                 </div>
               </details>
               <span id="composer-count" class="composer-count" aria-live="off">0 / 12000</span>
-              <div class="send-wrap"><button id="send-message" type="submit" class="send-button" aria-label="保存需求" title="保存需求" disabled><span id="send-label" class="sr-only">保存需求</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5m-6 6 6-6 6 6"/></svg></button></div>
+              <div class="send-wrap">
+                <button type="button" id="skip-clarification" class="text-button" hidden>跳过，继续讨论</button>
+                <button id="send-message" type="submit" class="send-button" aria-label="保存需求" title="保存需求" disabled><span id="send-label" class="sr-only">保存需求</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5m-6 6 6-6 6 6"/></svg></button>
+              </div>
             </div>
           </form>
+          <div id="home-team" class="home-team" hidden>
+            <button id="home-team-settings" class="text-button" type="button" aria-controls="composer-options">查看讨论成员</button>
+          </div>
           <div class="composer-status"><span id="availability-text">正在读取模型状态；现在可以保存需求。</span><span id="draft-status" role="status" hidden></span></div>
           <section id="draft-conflict" class="draft-conflict" aria-label="草稿版本冲突" hidden>
             <p role="status">草稿有两个版本。输入框保留了此页的内容。</p>

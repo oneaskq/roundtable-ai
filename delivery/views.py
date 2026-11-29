@@ -57,6 +57,38 @@ def unsupported_format_response(offer):
                          'code': 'unsupported_delivery_format', **offer}, status=422)
 
 
+def recent_round_usage(owner):
+    """Show one actual example per comparable mode and roster, without conversation content."""
+    rows = TeamRun.objects.filter(task__owner=owner, task__conversation__owner=owner, status='completed',
+                                  finished_at__isnull=False, calls_used__gt=0).order_by('-finished_at', '-id').values(
+        'delivery_mode', 'workflow', 'created_at', 'finished_at', 'calls_used',
+        'decision_state__direct_provider', 'decision_state__direct_participant',
+        'decision_state__selected_members', 'decision_state__participants')[:40]
+    examples = {}
+    for row in rows:
+        roster = row['decision_state__selected_members'] or row['decision_state__participants'] or []
+        models = sorted((p['provider'], p['model']) for p in roster if p.get('provider') and p.get('model'))
+        single = bool(row['decision_state__direct_provider'])
+        if single:
+            people = row['decision_state__participants'] or []
+            direct = row['decision_state__direct_participant']
+            if direct:
+                people = [p for p in people if p['id'] == direct]
+            else:
+                people = [p for p in people if p['provider'] == row['decision_state__direct_provider']]
+            models = [(p['provider'], p['model']) for p in people]
+            if len(models) != 1:
+                continue
+        if not models:
+            continue
+        key = row['workflow'], row['delivery_mode'], single, tuple(models)
+        seconds = round((row['finished_at'] - row['created_at']).total_seconds())
+        if key not in examples and seconds >= 0:
+            examples[key] = {'workflow': row['workflow'], 'mode': row['delivery_mode'], 'single': single, 'models': models,
+                             'calls': row['calls_used'], 'seconds': seconds}
+    return list(examples.values())
+
+
 @api('GET')
 def capabilities(request):
     from .team_config import team_summary
@@ -64,6 +96,7 @@ def capabilities(request):
     catalog = capability_catalog(connection)
     return JsonResponse({'capabilities': catalog, 'connection': connection_summary(connection, catalog), 'team': team_summary(),
         'hourly_budget': RequestBudget.snapshot(request.user),
+        'recent_round_usage': recent_round_usage(request.user),
         'material_tools': [
             {'id': 'document_text', 'name': '文档正文提取', 'status': 'available',
              'description': '在本机读取文本、DOCX 和 PDF 正文，扫描页和 PNG/JPG 截图可使用本机文字识别。'},

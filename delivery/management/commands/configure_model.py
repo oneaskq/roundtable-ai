@@ -96,6 +96,6 @@ class Command(BaseCommand):
         self.stdout.write(self.style.SUCCESS(f'已保存 {provider} / {connection.model}。密钥没有写入命令参数或网页。'))
         if provider == 'qwen':
             self.stdout.write('千问已另存为独立连接，当前主连接不变。未发送任何请求，尚未验证密钥或模型可用性。')
-            self.stdout.write('以后需要生成验收时，使用 verify_model --provider qwen --interactive；各角色仍需单独选择该连接。')
+            self.stdout.write('双击“验收模型.cmd”选千问，或运行 verify_model --provider qwen --interactive。')
             return
-        self.stdout.write('下一步：双击“验收模型.cmd”。完成真实问答、写作、总结与上下文验收后，网页才会开放 AI 回复。')
+        self.stdout.write('下一步：双击“验收模型.cmd”，选刚保存的服务商。至少两位成员验收通过并启用后，双击“组建圆桌.cmd”选择成员。')

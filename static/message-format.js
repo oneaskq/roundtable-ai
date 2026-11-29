@@ -132,17 +132,28 @@
   const quote = (line) => /^ {0,3}> ?/.test(line);
   const startsBlock = (line) => !line.trim() || fence(line) || heading(line) || rule(line) || listItem(line) || quote(line);
 
-  function reportSources(decision) {
+  function evidenceIndex(decision) {
     const evidence = new Map();
     for (const entry of decision.evidence || []) {
       if (entry?.id) evidence.set(entry.id, evidence.has(entry.id) ? null : entry);
     }
+    return evidence;
+  }
+
+  function resolveEvidence(evidence, ids) {
+    if (!Array.isArray(ids) || !ids.length) return [];
+    const entries = ids.map(id => evidence.get(id));
+    return entries.every(entry => entry && (entry.type === "calculation"
+      ? entry.status === "executed" && entry.expression && entry.result != null : entry.excerpt)) ? entries : [];
+  }
+
+  function reportSources(decision) {
+    const evidence = evidenceIndex(decision);
     const references = new Map();
     for (const row of decision.report_references || []) {
       if (!Array.isArray(row?.ids) || typeof row.line !== "string") continue;
-      const entries = row.ids.map(id => evidence.get(id));
-      if (!entries.length || entries.some(entry => !entry ||
-        (entry.type === "calculation" ? entry.status !== "executed" || !entry.expression || entry.result == null : !entry.excerpt))) continue;
+      const entries = resolveEvidence(evidence, row.ids);
+      if (!entries.length) continue;
       const suffix = "（依据 " + row.ids.join("、") + "）";
       const keys = [row.line + suffix];
       // Older reports identified this same checked claim without printing its IDs.
@@ -173,7 +184,7 @@
     return detail;
   }
 
-  function blocks(lines, depth = 0, references = null) {
+  function blocks(lines, depth = 0, references = null, cited = null) {
     const result = document.createDocumentFragment();
     let section = "";
     for (let index = 0; index < lines.length;) {
@@ -224,7 +235,10 @@
           while (index < lines.length && /^ {2,}\S/.test(lines[index]) && !startsBlock(lines[index])) content.push(lines[index++].trimStart());
           const element = node("li");
           appendInline(element, content.join("\n"));
-          if (reference) element.append(...reference.entries.map(sourceDetail));
+          if (reference) {
+            element.append(...reference.entries.map(sourceDetail));
+            cited?.push(reference);
+          }
           list.append(element);
         }
         result.append(list); continue;
@@ -236,7 +250,76 @@
     return result;
   }
 
+  const stanceLabels = new Map([["support", "支持"], ["conditional", "有条件支持"], ["oppose", "反对"]]);
+
+  function opinionPreview(decision) {
+    const subjects = new Map();
+    const missing = [];
+    for (const member of decision.participants || []) {
+      const opinion = (decision.final_opinions || []).find(row => row?.participant === member.id);
+      if (!opinion || !stanceLabels.has(opinion.stance)) {
+        missing.push(member.label);
+        continue;
+      }
+      // Members can be speaking about different proposals. Only count votes on the same named subject.
+      const subject = opinion.subject || member;
+      if (!subjects.has(subject)) subjects.set(subject, []);
+      subjects.get(subject).push({...opinion, name: member.label});
+    }
+    const content = document.createDocumentFragment();
+    for (const [subject, opinions] of subjects) {
+      const counts = [...stanceLabels].flatMap(([stance, label]) => {
+        const count = opinions.filter(row => row.stance === stance).length;
+        return count ? [count + " 位" + label] : [];
+      });
+      const title = typeof subject === "string" ? subject : subject.label + "（未指明方案）";
+      content.append(node("div", "report-opinion-tally", title + " · " + counts.join("，")));
+      const reasons = new Map();
+      for (const opinion of opinions) {
+        if (!opinion.reason || (opinion.stance === "support" && subjects.size === 1)) continue;
+        const description = stanceLabels.get(opinion.stance) + "：" + opinion.reason;
+        if (!reasons.has(description)) reasons.set(description, []);
+        reasons.get(description).push(opinion.name);
+      }
+      for (const [description, names] of reasons) {
+        content.append(node("div", "report-opinion-reason", names.join("、") + " " + description));
+      }
+    }
+    if (missing.length) content.append(node("div", "report-opinion-note", missing.join("、") + "未作最终表态"));
+    if (decision.user_updates_during_discussion) content.append(node("div", "report-opinion-note", "部分意见基于你补充前的条件。"));
+    return content;
+  }
+
+  function reportPreview(decision, cited) {
+    const preview = node("dl", "report-preview");
+    const add = (title, content) => {
+      if (!content) return;
+      const value = node("dd");
+      value.append(content);
+      preview.append(node("dt", "", title), value);
+    };
+    if (decision.participants?.length && Array.isArray(decision.final_opinions)) add("成员意见", opinionPreview(decision));
+    const firstText = items => Array.isArray(items) && items.find(item => typeof item === "string" && item.trim());
+    const condition = firstText(decision.summary.conditions);
+    const next = firstText(decision.summary.next_steps);
+    if (condition) add("成立条件", blocks(condition.split("\n")));
+    if (next) add("下一步", blocks(next.split("\n")));
+    // Use an actual matched report citation. A member's stance alone provides no source link.
+    if (cited.length) {
+      const first = cited[0];
+      const evidence = node("div");
+      appendInline(evidence, first.line);
+      evidence.append(...first.entries.map(sourceDetail));
+      add("报告依据", evidence);
+    }
+    return preview;
+  }
+
   window.RoundtableMessage = Object.freeze({
+    sourceDetails(decision, ids) {
+      if (!decision || !ids?.length) return [];
+      return resolveEvidence(evidenceIndex(decision), ids).map(sourceDetail);
+    },
     render(text, decision = null, expanded = false) {
       const source = String(text ?? "").replace(/\r\n?/g, "\n");
       const references = decision ? reportSources(decision) : null;
@@ -247,9 +330,22 @@
         // Only fold the remainder when the saved advice matches this message.
         if (source.startsWith(lead + "\n\n") && source.slice(lead.length).trim()) {
           const result = blocks(advice.split("\n"));
+          const remainder = source.slice(lead.length);
+          // Older records can have the saved report without its structured summary fields.
+          // Keep their original conditions, steps and opinions visible.
+          if ((remainder.includes("\n成立条件：\n") && !Array.isArray(decision.summary.conditions)) ||
+              (remainder.includes("\n## 下一步\n") && !Array.isArray(decision.summary.next_steps)) ||
+              (remainder.includes("\n## 成员意见分布\n") &&
+               (!Array.isArray(decision.final_opinions) || !decision.participants?.length))) {
+            return blocks(source.split("\n"), 0, references);
+          }
+          const cited = [];
+          const full = blocks(remainder.split("\n"), 0, references, cited);
+          const preview = reportPreview(decision, cited);
+          if (preview.children.length) result.append(preview);
           const detail = node("details", "report-details");
           detail.open = expanded;
-          detail.append(node("summary", "", "查看完整报告"), blocks(source.slice(lead.length).split("\n"), 0, references));
+          detail.append(node("summary", "", "查看完整报告"), full);
           result.append(detail);
           return result;
         }

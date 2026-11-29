@@ -27,27 +27,60 @@ const state = {
   ],
 };
 
-test('a saved decision shows its exact recommendation first and keeps conditions and citations in the disclosure', () => {
+test('a decision immediately shows its conditions, action, disagreement and checked sources', () => {
   const advice = '先向供应商确认报价。\n总价在预算内，再决定是否采购。';
-  const report = '## 当前建议与条件\n' + advice + '\n\n成立条件：\n- 报价适用期\n\n## 主要依据\n- 六个月的报价（依据 E1、E2）';
-  const decision = {...state, summary:{recommendation:advice}};
+  const report = '## 当前建议与条件\n' + advice + '\n\n成立条件：\n- 报价适用期\n\n## 下一步\n- 询问税率\n\n## 主要依据\n- 六个月的报价（依据 E1、E2）';
+  const participants = ['甲','乙','丙'].map((label, i) => ({id:'p' + i,label}));
+  const final_opinions = participants.map((member, i) => ({participant:member.id, subject:'采购',
+    stance: i === 2 ? 'oppose' : 'conditional', reason: i === 2 ? '税率未核实' : '需要总价'}));
+  const decision = {...state, participants, final_opinions, summary:{recommendation:advice, conditions:['报价适用期'], next_steps:['询问税率']}};
   const textOf = element => element.textContent + element.children.map(textOf).join('');
   const rendered = render(report.replace(/\n/g, '\r\n'), decision);
   const disclosure = rendered.find('details').find(item => item.className === 'report-details');
   assert.ok(disclosure);
   assert.equal(disclosure.open, false);
-  const preview = rendered.children.filter(item => item !== disclosure).map(textOf).join('');
-  assert.equal(preview, advice.replace('\n', ''));
-  assert.ok(!preview.includes('报价适用期'));
+  const preview = rendered.find('dl')[0];
+  assert.ok(textOf(rendered.children[0]).startsWith(advice.replace('\n', '')));
+  assert.ok(textOf(preview).includes('采购 · 2 位有条件支持，1 位反对'));
+  assert.ok(textOf(preview).includes('丙 反对：税率未核实'));
+  assert.ok(textOf(preview).includes('询问税率'));
+  assert.ok(textOf(preview).includes('报价适用期'));
+  assert.deepEqual(preview.find('summary').map(item => item.textContent), ['报价单', '计算过程']);
   assert.ok(textOf(disclosure).includes('报价适用期'));
   assert.ok(!textOf(disclosure).includes('先向供应商'));
   assert.deepEqual(disclosure.find('summary').map(item => item.textContent), ['查看完整报告', '报价单', '计算过程']);
-  assert.equal(render(report, decision, true).find('details')[0].open, true);
+  assert.equal(render(report, decision, true).find('details').find(item => item.className === 'report-details').open, true);
+});
+
+test('the tally keeps distinct and unspecified proposals apart and counts only final opinions', () => {
+  const participants = ['甲','乙','丙','丁'].map(label => ({id:label, label}));
+  const final_opinions = [
+    {participant:'甲', subject:'选 A', stance:'support', reason:'预算内'},
+    {participant:'乙', subject:'选 B', stance:'support', reason:'省时'},
+    {participant:'丙', subject:'', stance:'oppose', reason:'价格未定'},
+  ];
+  const tree = render('## 当前建议与条件\n先核实。\n\n## 下一步\n查报价', {
+    summary:{recommendation:'先核实。', next_steps:['查报价']}, participants, final_opinions, user_updates_during_discussion:true,
+  });
+  const preview = tree.find('dl')[0].find('div').map(item => item.textContent);
+  assert.ok(preview.includes('选 A · 1 位支持'));
+  assert.ok(preview.includes('选 B · 1 位支持'));
+  assert.ok(preview.includes('丙（未指明方案） · 1 位反对'));
+  assert.ok(preview.includes('丁未作最终表态'));
+  assert.ok(preview.includes('部分意见基于你补充前的条件。'));
+});
+
+test('review bubbles expose only unambiguous saved evidence and can open its excerpt in one click', () => {
+  const sources = window.RoundtableMessage.sourceDetails;
+  assert.equal(sources(state, ['E1'])[0].find('blockquote')[0].textContent, '<b>仅六个月</b>');
+  assert.equal(sources(state, ['E1','X']).length, 0);
+  assert.equal(sources({...state, evidence:[...state.evidence,state.evidence[0]]}, ['E1']).length, 0);
 });
 
 test('ordinary replies, short answers and reports without a matching saved recommendation stay readable in full', () => {
   const full = '## 当前建议与条件\n先核对总价。\n\n## 下一步\n- 找到报价单。';
   for (const [text, decision] of [[full, null], [full, state], [full, {summary:{recommendation:'另一条建议。'}}],
+    [full, {summary:{recommendation:'先核对总价。'}}],
     [full.split('\n\n')[0], {summary:{recommendation:'先核对总价。'}}]]) {
     assert.equal(render(text, decision).find('details').length, 0);
     assert.equal(render(text, decision).find('h2').length, text.includes('下一步') ? 2 : 1);

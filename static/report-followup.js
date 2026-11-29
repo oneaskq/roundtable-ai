@@ -77,7 +77,7 @@
       header.append(title, cancel); dialog.append(header);
       let picked = null;
       for (const paragraph of content.querySelectorAll("p, li")) {
-        if (paragraph.closest(".report-evidence") || paragraph.querySelector("p, li")) continue;
+        if (paragraph.closest(".report-evidence, .report-preview") || paragraph.querySelector("p, li")) continue;
         const copy = paragraph.cloneNode(true);
         copy.querySelectorAll(".report-evidence").forEach(node => node.remove());
         const value = copy.textContent.trim();

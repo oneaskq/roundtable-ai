@@ -1,10 +1,12 @@
 import json
 import uuid
 from dataclasses import replace
+from datetime import timedelta
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.test import TestCase
+from django.utils import timezone
 
 from workspace.models import Conversation, Message, Task
 from .background import process_next_run
@@ -129,3 +131,61 @@ class NamedMembersTests(TestCase):
         self.assertEqual(result.status_code, 409, result.content)
         self.assertEqual(result.json()['code'], 'member_unavailable')
         self.assertFalse(TeamRun.objects.exists())
+
+    def test_single_choice_routes_to_exact_model_even_when_provider_is_shared(self):
+        alternate = replace(self.team['challenger'], model='another-kimi-model')
+        self.team['verifier'] = alternate
+        self.body['expected_team'] = team_summary(self.team)['revision']
+        selected = [self.ids[0], connection_revision(alternate)]
+        result = self.submit(participant_ids=selected, direct_member_id=selected[1], round_audience='member',
+                             expected_max_calls=1)
+        self.assertEqual(result.status_code, 202, result.content)
+        visible = result.json()['run']['decision']['selected_members']
+        self.assertEqual([p['id'] for p in visible], selected[1:])
+        with patch('delivery.decision_team_engine.generate_reply', return_value='{"reply":"先核对两个条件。"}') as send:
+            process_next_run()
+        run = TeamRun.objects.get()
+        self.assertEqual((run.status, run.max_calls, run.calls_used), ('completed', 1, 1), run.error)
+        self.assertEqual(run.steps.get().model, alternate.model)
+        self.assertEqual(send.call_args.kwargs['connection'].model, alternate.model)
+        self.assertEqual(send.call_count, 1)
+        self.assertEqual(self.task.goal, '比较两种方案')
+
+    def test_audience_and_budget_must_agree_and_team_can_override_a_written_mention(self):
+        for override in [
+            {'round_audience':'member', 'direct_member_id':self.ids[0]},
+            {'round_audience':'member', 'direct_member_id':'x' * 64, 'expected_max_calls':1},
+            {'round_audience':'team', 'expected_max_calls':1},
+            {'round_audience':'team', 'direct_member_id':self.ids[0]},
+            {'round_audience':'other'},
+        ]:
+            self.assertEqual(self.submit(**override).status_code, 400, override)
+        self.assertFalse(TeamRun.objects.exists())
+        self.task.goal = '@Kimi 你怎么看？'
+        self.task.save()
+        result = self.submit(round_audience='team', expected_task_updated_at=self.task.updated_at.isoformat())
+        self.assertEqual(result.status_code, 202, result.content)
+        run = TeamRun.objects.get()
+        self.assertFalse(run.decision_state.get('direct_provider'))
+        self.assertEqual(run.max_calls, 14)
+
+    def test_usage_examples_match_owner_completed_mode_and_actual_models(self):
+        owner = self.task.owner
+        other = get_user_model().objects.create_user(email='other@example.test')
+        other_task = Task.objects.create(owner=other, conversation=Conversation.objects.create(owner=other))
+        now = timezone.now()
+        members = [{'id':'p1','provider':'kimi','model':'test-a'}, {'id':'p2','provider':'qwen','model':'test-b'}]
+        def sample(task, calls, state):
+            run = TeamRun.objects.create(task=task, status='completed', execution_id=uuid.uuid4(), workflow='decision_v1',
+                                         calls_used=calls, finished_at=now, decision_state=state)
+            TeamRun.objects.filter(pk=run.pk).update(created_at=now-timedelta(seconds=83))
+        sample(self.task, 1, {'direct_provider':'kimi','participants':members})  # Prior-version run.
+        sample(self.task, 11, {'participants':members})
+        sample(other_task, 9, {'participants':members})
+        sample(self.task, 8, {})  # Old records without attribution cannot be matched.
+        response = self.client.get('/api/capabilities')
+        self.assertEqual(response.status_code, 200)
+        examples = response.json()['recent_round_usage']
+        self.assertEqual({item['calls'] for item in examples}, {1, 11})
+        self.assertTrue(all(item['seconds'] == 83 for item in examples))
+        self.assertEqual(next(item['models'] for item in examples if item['calls'] == 1), [['kimi','test-a']])

@@ -75,7 +75,8 @@ class DiscussionPresentationTests(TestCase):
         state['participants'] = [{'id': 'p1', 'label': 'DeepSeek', 'provider': 'deepseek', 'model': 'synthetic'},
                                  {'id': 'p2', 'label': 'Kimi', 'provider': 'kimi', 'model': 'synthetic'}]
         state['analyses'] = [{'participant': 'p2', 'claims': [{'id': 'P2C1', 'author': 'p2', 'text': '可以先试一次。'}]}]
-        state['reviews'] = [{'id': 'R1', 'reviewer': 'p1', 'author': 'p2', 'claim_id': 'P2C1', 'reason': '先确定试用成本。'}]
+        state['reviews'] = [{'id': 'R1', 'reviewer': 'p1', 'author': 'p2', 'claim_id': 'P2C1', 'reason': '先确定试用成本。',
+                             'evidence_ids': ['E1']}]
         state['unlinked_review_counts'] = {'review_p1': 1, 'extra_review': 1}
         self.step('review_p1', {'findings': [{'claim_id': 'BAD', 'reason': '错误编号', 'important': True},
                                              {'claim_id': ' p2c1 ', 'reason': '先确定试用成本。'}]}, 1)
@@ -83,13 +84,18 @@ class DiscussionPresentationTests(TestCase):
         self.step('extra_review', {'findings': [{'claim_id': 'P2C1', 'reason': '不是本次追加核验的对象。'}]}, 3)
         review, response, extra = serialize_run(self.run)['discussion']
         self.assertEqual(review['turn']['text'], '先确定试用成本。')
-        self.assertEqual(review['turn']['reply_to'], {'kind': 'member', 'label': 'Kimi', 'text': '可以先试一次。'})
+        self.assertEqual(review['turn']['reply_to'], {'kind': 'member', 'label': 'Kimi', 'text': '可以先试一次。',
+                                                      'evidence_ids': ['E1']})
         self.assertIn('错误编号', review['content'])
         self.assertEqual(response['turn']['reply_to'], {'kind': 'member', 'label': 'DeepSeek', 'text': '先确定试用成本。'})
         self.assertEqual(response['turn']['decision'], '接受质疑')
         self.assertFalse(extra['turn']['text'])
         self.assertNotIn('reply_to', extra['turn'])
         self.assertIn('不是本次追加核验的对象。', extra['content'])
+        state['reviews'].append({**state['reviews'][0], 'id': 'R2', 'evidence_ids': ['E2']})
+        ambiguous = serialize_run(self.run)['discussion'][0]['turn']
+        self.assertEqual(ambiguous['reply_to']['text'], '可以先试一次。')
+        self.assertNotIn('evidence_ids', ambiguous['reply_to'])
 
     def test_only_state_linked_user_replies_become_messages_even_for_empty_stages(self):
         note = TeamInterjection.objects.create(run=self.run, client_request_id=uuid.uuid4(),

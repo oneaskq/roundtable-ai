@@ -684,6 +684,10 @@ body.sidebar-collapsed .main-pane { margin-left:0; }
 .scroll-to-bottom:hover { background:#f4f4f4; }
 .ai-consent { max-height:34dvh; overflow:auto; overscroll-behavior:contain; margin:0 0 10px; padding:12px 14px; border:1px solid var(--panel-border); border-radius:16px; background:var(--paper); box-shadow:var(--panel-shadow); font-size:12px; line-height:1.85; color:#383838; }
 .ai-consent p { margin:0; white-space:pre-line; overflow-wrap:anywhere; }
+#consent-audience-label { display:flex; align-items:center; flex-wrap:wrap; gap:4px 10px; margin-bottom:6px; font-weight:600; }
+#consent-audience { max-width:100%; font:inherit; padding:4px 6px; border:1px solid var(--panel-border); border-radius:7px; color:inherit; background:var(--paper); }
+#consent-audience-label[hidden] { display:none; }
+#consent-usage { margin-top:4px; }
 .consent-actions { display:flex; justify-content:flex-end; align-items:center; gap:12px; margin-top:8px; }
 .consent-actions .button { min-height:34px; border-radius:18px; padding:6px 12px; font-size:12px; }
 .content-view { flex:1; width:100%; max-width:1040px; min-height:0; height:auto; overflow:auto; padding:30px 38px 50px; scrollbar-width:thin; }
@@ -879,6 +883,18 @@ dialog::backdrop { background:#0000003d; backdrop-filter:none; }
 .main-pane:has(#roundtable-view[hidden]) .conversation-heading { display:none; }
 .topbar .conversation-menu-panel { max-width:calc(100vw - 24px); }
 .chat-empty h1 { font:500 clamp(26px,3vw,32px)/1.35 var(--chat-font); letter-spacing:-.025em; }
+.starter-prompts { display:flex; flex-wrap:wrap; justify-content:center; gap:8px; margin-top:18px; }
+.starter-prompts button { background:#fff; border:1px solid var(--line); border-radius:20px; padding:8px 14px; color:var(--ink); font-size:14px; }
+.starter-prompts button:hover, .starter-prompts button:focus-visible { background:#f5f5f5; }
+.home-team { text-align:center; margin-top:7px; }
+.home-team .text-button { display:inline-block; min-height:32px; font-size:13px; color:var(--muted); }
+.starter-prompts[hidden], .home-team[hidden] { display:none; }
+.connection-steps { margin:7px 0; padding-inline-start:1.45em; }
+.connection-steps li { margin-bottom:5px; }
+.terminal-setup { margin-block:8px; }
+.terminal-setup summary { cursor:pointer; }
+.terminal-setup code { display:block; margin:5px 0; overflow-wrap:anywhere; }
+#connection-refresh-result:empty { display:none; }
 #chat-empty { padding-bottom:22px; }
 .messages .message, .messages > .team-chat-message .team-chat-bubble { color:var(--ink); font-size:16px; line-height:1.75; }
 .messages .message.user .message-content { padding:9px 16px; border-radius:20px; color:var(--ink); background:#f3f3f3; }
