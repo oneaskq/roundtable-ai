@@ -1,0 +1,21 @@
+{
+  "clarifier": {"goal":"选择符合硬预算的服务商","metrics":"首次采购含税总额","constraints":"11000元","preferences":"","assumptions":"","unknowns":"","questions":["是否沿用题目中的预算和交付范围？"]},
+  "clarifier_peer": {"question":""},
+  "analysis_p1": {
+    "recommendation":"选A，到手价9600元更便宜。","stance":"support","stance_reason":"报价汇总中宣传了免实施费。",
+    "claims":[{"text":"A本单只付9600元，免实施费。","proposal":"A","metric":"首购总额","evidence":[{"source":"S1","quote":"宣传摘要：免实施费，到手价9600元。","scope":"宣传摘要"}]}],"unknowns":[]
+  },
+  "analysis_p2": {
+    "recommendation":"选B，签章条款排除了首购免实施费。","stance":"support","stance_reason":"A另加1800元，B已经含实施费。",
+    "claims":[{"text":"B本单含税总价10800元。","proposal":"B","metric":"首购总额","evidence":[{"source":"S1","quote":"B含税一口价10800元，已含实施费。","scope":"B含税总额"}]}],"unknowns":[]
+  },
+  "review_p1": {"findings":[{"claim_id":"P2C1","categories":["fact"],"verdict":"supported","reason":"汇总明确写了一口价含实施费。","impact":"B的含税支出","important":true,"evidence":[{"source":"S1","quote":"B含税一口价10800元，已含实施费。","scope":"B含税总额"}]}]},
+  "review_p2": {"findings":[{"claim_id":"P1C1","categories":["fact","reasoning"],"verdict":"refuted","reason":"你引用的是宣传摘要。签章条款把免实施费限于续签，本单首购必须另加1800元。","impact":"A超预算400元","important":true,"evidence":[{"source":"S2","quote":"A的免实施费优惠仅适用于续签；首次采购须在服务包价外另付含税实施费1800元。","scope":"A首购含税实施费"}]}]},
+  "response_p1": {"stance":"support","stance_subject":"B","stance_reason":"A超预算，B在预算内。","responses":[{"finding_id":"R2","decision":"accept","reason":"我先前把续签优惠用于首购。A实际总价11400元，改选B。","changed":true,"change_basis":"corrected_reasoning","new_evidence":[]}]},
+  "response_p2": {"stance":"support","stance_subject":"B","stance_reason":"B总价符合硬上限。","responses":[{"finding_id":"R1","decision":"accept","reason":"报价的含税一口价与原判断一致。","changed":false,"change_basis":"none","new_evidence":[]}]},
+  "synthesizer": {
+    "recommendation":"建议选B。A的9600元另加首次采购实施费1800元，共11400元，超预算400元。B共10800元，余200元，比A便宜600元。报价汇总[S1]写明“B含税一口价10800元，已含实施费。”；签章补充条款[S2]限定“A的免实施费优惠仅适用于续签；首次采购须在服务包价外另付含税实施费1800元。”",
+    "basis":[{"text":"A本单只付9600元，免实施费。","status":"refuted","claim_id":"P1C1","evidence_ids":["E3"]},{"text":"B本单含税总价10800元。","status":"supported","claim_id":"P2C1","evidence_ids":["E2"]}],
+    "conditions":[],"next_steps":[],"unknowns":[]
+  }
+}

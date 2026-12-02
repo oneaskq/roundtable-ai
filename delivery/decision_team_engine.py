@@ -274,7 +274,7 @@ def prepare_brief(context, connections, state, before_step, after_step):
 直接称呼用户为“你”，问题紧扣对方刚说的内容。明确区分用户说过的内容、假设和未知项，不替用户选择偏好。
 只输出 {"mode":"quick或discussion", "quick_reply":"", "goal":"", "metrics":"", "constraints":"",
 "preferences":"", "assumptions":"", "unknowns":"", "questions":["..."]}。
-各字段均为字符串，questions 是最多1个会实质影响判断的问题；已有信息足够时留空。discussion 的说明只是模型草稿，不代表用户已确认。'''
+没有未知项时 unknowns 填空字符串 ""。questions 是数组，只写最多1个会实质影响判断的问题；没有补问时填 []。discussion 的说明只是模型草稿，不代表用户已确认。'''
     if declined_lookup:
         prompt += '\n本轮仅使用对话和选定资料，缺少依据时说明缺口，不提出公开检索建议。'
     else:
@@ -313,9 +313,14 @@ public_search_query，给出最多160字、适合向搜索服务公开的精简�
     # A supplied source or an explicit complex task cannot silently bypass the
     # user-confirmed discussion. If the model called it quick, preserve the
     # user's wording as a draft instead of inventing missing requirements.
+    # Some clarifiers use [] for no unknowns, as in the analysis schema. Only
+    # this empty representation is interchangeable with the brief's empty text.
+    if value.get('unknowns') == []:
+        value['unknowns'] = ''
     if mode == 'quick' and not value.get('goal'):
         value['goal'] = latest[:2000]
-        value['unknowns'] = value.get('unknowns') or '需由用户确认目标和相关条件。'
+        if value.get('unknowns', '') == '':
+            value['unknowns'] = '需由用户确认目标和相关条件。'
     draft = {key: _text(value.get(key, ''), key, 2000, required=key == 'goal')
              for key in BRIEF_FIELDS if key != 'answers'}
     draft['mode'] = 'discussion'
@@ -574,7 +579,11 @@ def _responses(value, author, findings, state, source_map):
                        'important_new_evidence': bool(item.get('important_new_evidence') is True and new_refs and impact),
                        'new_evidence_impact': impact})
         seen.add(item['finding_id'])
-    if seen != set(expected):
+    # A routine positive check is already recorded as the reviewer's finding.
+    # Its author need not echo it. Never infer agreement from an omitted reply.
+    required = {key for key, finding in expected.items()
+                if finding.get('verdict') != 'supported' or finding.get('important') is not False}
+    if required - seen:
         raise ProviderError('仍有质疑没有得到逐项回应，本轮未标记完成。')
     return result
 
@@ -795,7 +804,9 @@ reason 是直接发给那位成员的一两句：指出对应观点的具体条�
     if skip_step:
         for participant in skipped_responses:
             skip_step(f'response_{participant}')
-    response_prompt = '''逐项回应针对你主张的每个 finding_id，没有质疑时 responses 返回空数组。
+    response_prompt = '''请逐项核对针对你主张的每个 finding_id，尽量分别回应。
+仅 verdict 为 supported 且 important 为 false 的普通正向核对可以省略回应；其余各项均须逐条回应。
+无需回应时 responses 返回空数组，不必重复他人的肯定。
 finding_id 只从 response_targets 的键选，对应的值是真正向你提问的成员。
 reason 直接回答对方刚才的具体理由，一两句说清你因此会改哪一点，或为什么仍保留原判断。不要重发整份方案。
 输出 {"stance":"support|oppose|conditional","stance_subject":"表态的方案或问题","stance_reason":"最终意见理由",
@@ -819,7 +830,8 @@ reason 直接回答对方刚才的具体理由，一两句说清你因此会改�
         answers = _responses(value, part['id'], findings, state, source_map)
         responses.extend(answers)
         state['responses'] = responses.copy()
-        state['final_opinions'].append(_final_opinion(value, part['id']))
+        if answers:
+            state['final_opinions'].append(_final_opinion(value, part['id']))
         discussion.extend({'member': part['label'], 'role': '回应质疑', 'to': targets[a['finding_id']],
                            'finding_id': a['finding_id'], 'content': a['reason']} for a in answers)
         persist(state)
@@ -850,9 +862,10 @@ reason 直接回答对方刚才的具体理由，一两句说清你因此会改�
                           'response_targets': {f['id']: reviewer['label'] for f in extra},
                           'evidence': state['evidence'], 'sources': base_packet['sources']}, response_prompt, new_messages)
             extra_responses = _responses(value, author['id'], extra, state, source_map)
-            updated_opinion = _final_opinion(value, author['id'])
-            state['final_opinions'] = [updated_opinion if opinion['participant'] == author['id'] else opinion
-                                       for opinion in state['final_opinions']]
+            if extra_responses:
+                updated_opinion = _final_opinion(value, author['id'])
+                state['final_opinions'] = [updated_opinion if opinion['participant'] == author['id'] else opinion
+                                           for opinion in state['final_opinions']]
         elif skip_step:
             skip_step('extra_response')
         state['extra_round'] = {'trigger': item, 'reviews': extra, 'responses': extra_responses}
@@ -860,6 +873,8 @@ reason 直接回答对方刚才的具体理由，一两句说清你因此会改�
             state['unresolved'].append('已达到最多一轮追加讨论；其余重要新依据需在下一步核查。')
         state['stop_reason'] = ('已完成一轮追加核验与回应，达到追加轮次上限。' if extra else
                                 '已完成追加核验，未提出需回应的新质疑，达到追加轮次上限。')
+        if extra and not extra_responses:
+            state['stop_reason'] = '追加核验仅有普通正向核对，未收到逐项回应，达到追加轮次上限。'
         if not extra and state.get('unlinked_review_counts', {}).get('extra_review'):
             state['stop_reason'] = '追加核验未能对应本轮指定的主张，相关问题仍待核实。'
     else:

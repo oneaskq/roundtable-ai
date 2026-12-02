@@ -1,0 +1,40 @@
+{
+  "reviews": [
+    {
+      "id": "R1",
+      "claim_id": "P2C1",
+      "reviewer": "p1",
+      "author": "p2",
+      "categories": [
+        "information"
+      ],
+      "verdict": "unverified",
+      "reason": "计算结果正确，但遗漏了用户明确要求的硬约束：必须分别引用两份附件中决定总价的短句（如A的“首次实施费1800元为必付项，在服务包报价外另收”与B的“总价已含首次实施费，无须另付”）。",
+      "impact": "完整性与合规性",
+      "important": true,
+      "evidence_ids": [
+        "E11"
+      ]
+    },
+    {
+      "id": "R2",
+      "claim_id": "P2C2",
+      "reviewer": "p1",
+      "author": "p2",
+      "categories": [
+        "fact"
+      ],
+      "verdict": "supported",
+      "reason": "11400减去10800等于600，差价计算准确，且符合预算硬约束下的比较逻辑。",
+      "impact": "差价指标",
+      "important": false,
+      "evidence_ids": [
+        "E12",
+        "E13",
+        "E14",
+        "E15"
+      ]
+    }
+  ],
+  "public_response": "{\"stance\":\"support\",\"stance_subject\":\"推荐方案B\",\"stance_reason\":\"A需付9600＋1800＝11400元，超预算400元；决定总价的原文为“首次实施费1800元为必付项，在服务包报价外另收”。B需付10800元，低于预算200元；决定总价的原文为“总价已含首次实施费，无须另付”。A比B贵600元，且A违反11000元硬上限，因此推荐B。\",\"responses\":[{\"finding_id\":\"R1\",\"decision\":\"accept\",\"reason\":\"接受遗漏引文的意见；计算和推荐不变，但应分别补充A、B附件中决定总价的原文短句，现已写入最终意见。\",\"changed\":true,\"change_basis\":\"corrected_reasoning\",\"new_evidence\":[],\"calculation\":null,\"important_new_evidence\":false,\"new_evidence_impact\":\"\"}]}"
+}
