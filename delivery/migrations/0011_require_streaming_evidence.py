@@ -4,14 +4,15 @@ from django.db import migrations
 
 
 def disable_legacy_evidence(apps, schema_editor):
+    alias = schema_editor.connection.alias if schema_editor is not None else 'default'
     Evidence = apps.get_model('delivery', 'CapabilityEvidence')
-    for record in Evidence.objects.filter(enabled=True).only('id', 'evidence').iterator():
+    for record in Evidence.objects.using(alias).filter(enabled=True).only('id', 'evidence').iterator():
         try:
             details = json.loads(record.evidence)
         except (TypeError, ValueError, RecursionError):
             details = None
         if not isinstance(details, dict) or details.get('streaming_tested') is not True:
-            Evidence.objects.filter(pk=record.pk, enabled=True).update(enabled=False)
+            Evidence.objects.using(alias).filter(pk=record.pk, enabled=True).update(enabled=False)
 
 
 class Migration(migrations.Migration):

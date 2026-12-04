@@ -33,11 +33,16 @@ class RequestBudget(models.Model):
 
     @classmethod
     def snapshot(cls, user):
-        period = cls.objects.filter(user=user).values('attempts', 'period_started_at').first()
-        end = period['period_started_at'] + timezone.timedelta(hours=1) if period else None
-        if not end or end <= timezone.now():
-            return {'remaining': cls.HOURLY_LIMIT, 'resets_at': None}
-        return {'remaining': max(0, cls.HOURLY_LIMIT - period['attempts']), 'resets_at': end.isoformat()}
+        from .budget import budget_snapshot
+        return budget_snapshot(user)
+
+
+class GlobalRequestBudget(models.Model):
+    """Instance-wide hourly ceiling for shared server-key calls."""
+    SERVER_DEFAULT_KEY = 'server_default'
+    key = models.CharField(max_length=40, unique=True, default=SERVER_DEFAULT_KEY)
+    period_started_at = models.DateTimeField(default=timezone.now)
+    attempts = models.PositiveIntegerField(default=0)
 
 
 class TeamRun(models.Model):

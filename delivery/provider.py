@@ -172,6 +172,10 @@ def _preserves_thinking(connection):
         connection.model.startswith('kimi-k3') or connection.model.startswith('kimi-k2.7-code'))
 
 
+def _deepseek_thinking_enabled(connection):
+    return connection.provider == 'deepseek' and connection.reasoning_effort not in ('', 'none')
+
+
 def qwen_thinking_enabled(connection):
     """Only the specifically supported Beijing Bailian connection may opt in."""
     return (connection.provider == 'qwen' and connection.service_platform == 'bailian' and
@@ -342,7 +346,7 @@ def _unpack_structured_hanzi(raw, low, high):
 def _stream_reply(connection, payload, on_text, *, preserve_reasoning=False):
     """Consume provider SSE once; publish only content deltas, never reasoning."""
     payload = {**payload, 'stream': True}
-    timeout = 120 if _preserves_thinking(connection) or qwen_thinking_enabled(connection) else 50
+    timeout = 120 if _preserves_thinking(connection) or qwen_thinking_enabled(connection) or _deepseek_thinking_enabled(connection) else 50
     deadline = time.monotonic() + 180
     parts, reasoning, event_lines = [], [], []
     finish = None
@@ -404,12 +408,22 @@ def _stream_reply(connection, payload, on_text, *, preserve_reasoning=False):
             headers={'Authorization': f'Bearer {connection.api_key}', 'Content-Type': 'application/json',
                      'Accept': 'text/event-stream'}, method='POST')
         with urllib.request.build_opener(NoRedirect).open(request, timeout=timeout) as response:
+            sock = getattr(getattr(getattr(response, 'fp', None), 'raw', None), '_sock', None)
             while not done:
-                if time.monotonic() > deadline:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
                     raise ProviderError('模型回复时间过长，草稿未完成；本次没有自动重试。',
                                         diagnostic_code='deadline')
+                if sock is not None and hasattr(sock, 'settimeout'):
+                    try:
+                        sock.settimeout(min(timeout, remaining))
+                    except OSError:
+                        pass
                 line = response.readline(MAX_RESPONSE_BYTES + 1)
                 if not line:
+                    if event_lines:
+                        consume_event('\n'.join(event_lines))
+                        event_lines.clear()
                     break
                 received += len(line)
                 if received > MAX_RESPONSE_BYTES:
@@ -444,7 +458,7 @@ def _stream_reply(connection, payload, on_text, *, preserve_reasoning=False):
 
 
 def generate_reply(messages, connection=None, *, max_output_tokens=None, system_instruction=None, on_text=None,
-                   fast_reasoning=False):
+                   fast_reasoning=False, include_memories=True):
     connection = _connection(connection)
     if system_instruction is not None:
         # Role invocations are fresh exchanges; never transplant private thinking
@@ -458,7 +472,7 @@ def generate_reply(messages, connection=None, *, max_output_tokens=None, system_
     if system_instruction is not None:
         prepared[0] = {'role': 'system', 'content': system_instruction}
     from workspace.personal_memory import active_memories
-    memories = active_memories.get()
+    memories = active_memories.get() if include_memories else ()
     if memories and prepared[-1]['role'] == 'user':
         original = prepared[-1]['content']
         packet = None
@@ -493,7 +507,7 @@ def generate_reply(messages, connection=None, *, max_output_tokens=None, system_
         else:
             result = _request(connection, '/chat/completions', payload,
                               timeout=120 if _preserves_thinking(connection) or
-                              qwen_thinking_enabled(connection) else 50)
+                              qwen_thinking_enabled(connection) or _deepseek_thinking_enabled(connection) else 50)
     except ProviderError as error:
         if response_format:
             error.response_format = response_format
@@ -504,7 +518,8 @@ def generate_reply(messages, connection=None, *, max_output_tokens=None, system_
         message = choice['message']
         content = message['content']
         if choice.get('finish_reason') == 'length':
-            raise ProviderError('模型达到本次输出上限，未返回完整文本；本次未标记完成。')
+            raise ProviderError('模型达到本次输出上限，未返回完整文本；本次未标记完成。',
+                                diagnostic_code='output_limit')
         if (choice.get('finish_reason') != 'stop' or not isinstance(content, str) or not content.strip()
                 or message.get('tool_calls') or message.get('function_call')):
             raise ProviderError('模型没有返回完整文本；本次未标记完成。')

@@ -81,12 +81,43 @@ def email_value(data):
     return value
 
 
+def _trusted_proxy_networks():
+    raw = getattr(settings, "TRUSTED_PROXY_NETS", ()) or ()
+    nets = []
+    for item in raw:
+        if isinstance(item, (ipaddress.IPv4Network, ipaddress.IPv6Network)):
+            nets.append(item)
+        elif isinstance(item, str) and item.strip():
+            try:
+                nets.append(ipaddress.ip_network(item.strip(), strict=False))
+            except ValueError:
+                continue
+    return nets
+
+
 def ip(request):
-    # Only the directly connected peer is trusted; proxy headers need explicit deployment support.
+    # Only the directly connected peer is trusted unless REMOTE_ADDR is in TRUSTED_PROXY_NETS.
     try:
-        return str(ipaddress.ip_address(request.META.get("REMOTE_ADDR", "")))
+        peer = ipaddress.ip_address(request.META.get("REMOTE_ADDR", ""))
     except ValueError:
         return None
+    trusted = _trusted_proxy_networks()
+    if trusted and any(peer in net for net in trusted):
+        forwarded = request.META.get("HTTP_X_FORWARDED_FOR", "")
+        if forwarded:
+            # Strip trusted proxy hops right-to-left so client-supplied leftmost values cannot spoof IP.
+            for part in reversed(forwarded.split(",")):
+                candidate = part.strip()
+                if not candidate:
+                    continue
+                try:
+                    addr = ipaddress.ip_address(candidate)
+                except ValueError:
+                    return str(peer)
+                if any(addr in net for net in trusted):
+                    continue
+                return str(addr)
+    return str(peer)
 
 
 def event(user, kind, message):
@@ -175,11 +206,14 @@ def recovery_available(config=None):
 def me_payload(request):
     available = recovery_available()
     scope = ('this_computer' if available and urlsplit(settings.PUBLIC_BASE_URL).scheme == 'http' else 'public') if available else None
+    reg_mode = getattr(settings, "REGISTRATION_MODE", "open")
     if not request.user.is_authenticated:
-        return {"authenticated": False, "recovery_available": available, "recovery_scope": scope}
+        return {"authenticated": False, "recovery_available": available, "recovery_scope": scope,
+                "registration_mode": reg_mode}
     return {"authenticated": True, "user": {"id": request.user.pk, "email": request.user.email,
             "display_name": request.user.display_name, "role": "admin" if request.user.is_superuser else "user"},
-            "mfa": mfa_status(request), "recovery_available": available, "recovery_scope": scope}
+            "mfa": mfa_status(request), "recovery_available": available, "recovery_scope": scope,
+            "registration_mode": reg_mode}
 
 
 def start_session(request, user, verified=False):
@@ -207,10 +241,20 @@ def me(request):
 
 @api("POST")
 def register(request):
+    mode = getattr(settings, "REGISTRATION_MODE", "open")
+    if mode not in ("open", "invite"):
+        return error("当前未开放自助注册，请联系管理员开通账号。", 403, code="registration_closed")
     throttle = attempt_key("register", ip(request) or "unknown")
     if blocked(throttle, 15):
         return error("注册操作过于频繁，请 15 分钟后再试。", 429)
     count_attempt(throttle)
+    if mode == "invite":
+        expected_code = getattr(settings, "REGISTRATION_INVITE_CODE", "")
+        provided_code = request.payload.get("invite_code", "")
+        if (not expected_code or not isinstance(provided_code, str)
+                or len(provided_code) > 128
+                or not secrets.compare_digest(provided_code.strip(), expected_code)):
+            return error("邀请码无效或缺失，无法注册。", 403, code="invalid_invite")
     email = email_value(request.payload)
     password = string(request.payload, "password")
     display_name = string(request.payload, "display_name", 80, False).strip()
@@ -374,6 +418,15 @@ def mfa_setup(request):
         name=request.user.email, issuer_name="圆桌")})
 
 
+def _rotate_session_key(request, user):
+    old_key = request.session.session_key
+    request.session.cycle_key()
+    if old_key and request.session.session_key:
+        DeviceSession.objects.filter(
+            user=user, session_key=old_key, revoked_at__isnull=True
+        ).update(session_key=request.session.session_key, last_seen_at=timezone.now())
+
+
 @api("POST", protected=True, allow_pending=True)
 def mfa_enable(request):
     code = string(request.payload, "code", 64).strip()
@@ -401,6 +454,7 @@ def mfa_enable(request):
         device.last_totp_step = step
         device.recovery_hashes = [make_password(item) for item in recovery]
         device.save()
+    _rotate_session_key(request, request.user)
     request.session["mfa_verified"] = True
     LoginAttempt.objects.filter(key=key).delete()
     event(request.user, "mfa_enabled", "双重验证已启用；恢复码仅展示一次。")
@@ -416,6 +470,7 @@ def mfa_verify(request):
     code = string(request.payload, "code", 64)
     if not verify_code(request.user, code):
         return error("验证码无效、已使用或尝试次数过多。", 401, code="credential_invalid")
+    _rotate_session_key(request, request.user)
     request.session["mfa_verified"] = True
     event(request.user, "mfa_verified", "双重验证通过。")
     return JsonResponse(me_payload(request))
@@ -492,15 +547,17 @@ def password_reset_request(request):
     if not recovery_available(config):
         return error("邮件服务尚未接入，暂时无法发送账号恢复邮件。", 503)
     email = email_value(request.payload)
-    key = attempt_key("password-reset", ip(request) or "unknown")
-    if blocked(key):
+    ip_key = attempt_key("password-reset", ip(request) or "unknown")
+    email_key = attempt_key("password-reset-email", email)
+    if blocked(ip_key) or blocked(email_key):
         return error("恢复请求过于频繁，请稍后再试。", 429)
-    count_attempt(key)
+    count_attempt(ip_key)
+    count_attempt(email_key)
     user = User.objects.filter(email=email, is_active=True).first()
     if user:
         uid = urlsafe_base64_encode(force_bytes(user.pk))
         token = default_token_generator.make_token(user)
-        base = getattr(settings, "PUBLIC_BASE_URL", "http://127.0.0.1:8904").rstrip("/")
+        base = getattr(settings, "PUBLIC_BASE_URL", "http://127.0.0.1:8910").rstrip("/")
         # Fragments stay in the browser and are not sent in server access logs.
         url = f"{base}/#reset_uid={uid}&reset_token={token}"
         try:
@@ -521,13 +578,24 @@ def password_reset_request(request):
 
 @api("POST")
 def password_reset_confirm(request):
+    ip_key = attempt_key("password-reset-confirm-ip", ip(request) or "unknown")
+    if blocked(ip_key, 15):
+        return error("尝试次数过多，请 15 分钟后再试。", 429)
+    raw_uid = string(request.payload, "uid", 100)
+    uid_key = attempt_key("password-reset-confirm-uid", raw_uid)
+    if blocked(uid_key):
+        return error("尝试次数过多，请 15 分钟后再试。", 429)
     try:
-        uid = force_str(urlsafe_base64_decode(string(request.payload, "uid", 100)))
+        uid = force_str(urlsafe_base64_decode(raw_uid))
         user = User.objects.get(pk=uid, is_active=True)
     except (ValueError, TypeError, OverflowError, User.DoesNotExist):
+        count_attempt(ip_key)
+        count_attempt(uid_key)
         return error("恢复链接无效或已过期。")
     token = string(request.payload, "token", 200)
     if not default_token_generator.check_token(user, token):
+        count_attempt(ip_key)
+        count_attempt(uid_key)
         return error("恢复链接无效或已过期。")
     password = string(request.payload, "password")
     validate_password(password, user)
@@ -543,6 +611,7 @@ def password_reset_confirm(request):
             if not changed:
                 return error("恢复链接无效或已过期。")
             password_changed(password, user)
+            LoginAttempt.objects.filter(key=uid_key).delete()
             rows = DeviceSession.objects.filter(user=user, revoked_at__isnull=True)
             Session.objects.filter(session_key__in=rows.values_list("session_key", flat=True)).delete()
             rows.update(revoked_at=timezone.now())

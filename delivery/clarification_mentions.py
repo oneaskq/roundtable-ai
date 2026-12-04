@@ -82,12 +82,12 @@ def _claim(item):
     if (item.created_at < timezone.now() - timezone.timedelta(minutes=15) or not room_for_mention(run)):
         _fail(item, '点名已过期或可用调用次数不足。')
         return
-    budget, _ = RequestBudget.objects.get_or_create(user=run.task.owner)
+    from .budget import BudgetExceeded, consume_budget
     now = timezone.now()
-    RequestBudget.objects.filter(pk=budget.pk, period_started_at__lte=now - timezone.timedelta(hours=1)).update(
-        attempts=0, period_started_at=now)
-    if not RequestBudget.objects.filter(pk=budget.pk, attempts__lt=RequestBudget.HOURLY_LIMIT).update(attempts=F('attempts') + 1):
-        _fail(item, '已达到每小时模型调用上限。')
+    try:
+        consume_budget(run.task.owner, 1)
+    except BudgetExceeded as exc:
+        _fail(item, str(exc))
         return
     position = run.steps.aggregate(last=Max('position'))['last'] or 0
     AgentStep.objects.create(run=run, position=position + 1, role=_role(item), label='回应点名',

@@ -321,3 +321,26 @@ class WorkspaceIsolationTests(TestCase):
         self.assertTrue(Conversation.objects.filter(id=self.other_conversation.id).exists())
         self.assertTrue(RecordDeletionReceipt.objects.filter(kind='conversation',
             object_digest=record_fingerprint('conversation', self.conversation.id)).exists())
+
+    def test_project_delete_throttles_failed_passwords_and_bounds_password_length(self):
+        url = f"/api/projects/{self.project.id}"
+        overlong = self.client.delete(
+            url,
+            json.dumps({"confirm_title": self.project.title, "password": "x" * 1025}),
+            content_type="application/json",
+        )
+        self.assertEqual(overlong.status_code, 400)
+        for _ in range(5):
+            wrong = self.client.delete(
+                url,
+                json.dumps({"confirm_title": self.project.title, "password": "wrong-password"}),
+                content_type="application/json",
+            )
+            self.assertEqual(wrong.status_code, 400)
+        throttled = self.client.delete(
+            url,
+            json.dumps({"confirm_title": self.project.title, "password": "wrong-password"}),
+            content_type="application/json",
+        )
+        self.assertEqual(throttled.status_code, 429)
+        self.assertTrue(Project.objects.filter(id=self.project.id).exists())

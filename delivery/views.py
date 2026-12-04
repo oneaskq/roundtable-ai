@@ -304,9 +304,7 @@ def respond(request, conversation_id):
         if not isinstance(expected, str) or not constant_time_compare(expected, connection_revision(connection)):
             return JsonResponse({'error': '模型连接已改变，请刷新连接状态并重新确认后再生成回复。',
                                  'code': 'connection_changed'}, status=409)
-        budget, _ = RequestBudget.objects.get_or_create(user=request.user)
-        RequestBudget.objects.filter(pk=budget.pk, period_started_at__lte=timezone.now() - timezone.timedelta(hours=1)).update(
-            attempts=0, period_started_at=timezone.now())
+        from .budget import BudgetExceeded, consume_budget
         task = Task.objects.filter(conversation=conversation, owner=request.user,
                                    superseded_by_message__isnull=True).order_by('-created_at').first()
         if not task or task.status not in ('waiting', 'failed'):
@@ -314,8 +312,10 @@ def respond(request, conversation_id):
         offer = delivery_format_offer(task.goal)
         if offer['requested_formats']:
             return unsupported_format_response(offer)
-        if not RequestBudget.objects.filter(pk=budget.pk, attempts__lt=RequestBudget.HOURLY_LIMIT).update(attempts=F('attempts') + 1):
-            return JsonResponse({'error': '已达到内测每小时 20 次调用尝试上限。'}, status=429)
+        try:
+            consume_budget(request.user, 1)
+        except BudgetExceeded as exc:
+            return JsonResponse({'error': str(exc)}, status=429)
         execution_id = uuid.uuid4()
         changed = Task.objects.filter(id=task.id, status=task.status).update(status='running', execution_id=execution_id, updated_at=timezone.now())
         if not changed:

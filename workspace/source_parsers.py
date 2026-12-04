@@ -114,12 +114,17 @@ def _docx(raw):
                 raise SourceParseError('文件不是支持的DOCX正文格式。')
             document = None
             valid_type = False
+            actual_expanded = 0
             for item in entries:
                 if item.filename.endswith(('.xml', '.rels')):
+                    remaining = min(2 * 1024 * 1024, 8 * 1024 * 1024 - actual_expanded)
+                    if remaining < 0:
+                        raise SourceParseError('Word文件解压大小或压缩比例超过限制。')
                     with archive.open(item) as stream:
-                        member = stream.read(2 * 1024 * 1024 + 1)
-                    if len(member) > 2 * 1024 * 1024:
-                        raise SourceParseError('Word文件正文结构超过限制。')
+                        member = stream.read(remaining + 1)
+                    if len(member) > remaining or len(member) > max(item.compress_size, 1) * 200:
+                        raise SourceParseError('Word文件解压大小或压缩比例超过限制。')
+                    actual_expanded += len(member)
                     root = _xml(member)
                     if item.filename == '[Content_Types].xml':
                         valid_type = any(node.tag == content_types + 'Override'

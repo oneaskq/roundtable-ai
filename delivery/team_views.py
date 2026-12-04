@@ -1,10 +1,13 @@
 """Owner-scoped, bounded collaboration with per-call cancellation and consent checks."""
 import hashlib
 import json
+import logging
+import re
 import time
 import uuid
 from types import SimpleNamespace
 
+from django.conf import settings
 from django.db import IntegrityError, OperationalError, connection as db_connection, transaction
 from django.db.models import Case, F, When
 from django.http import Http404, JsonResponse
@@ -15,6 +18,7 @@ from workspace.models import Artifact, Conversation, Message, SourceMaterial, Ta
 from workspace.sources import sources_revision, serialize_source
 from workspace.views import lock_conversation
 from .acceptance_cases import case_revision, normalize_cases
+from .budget import BudgetExceeded, consume_budget
 from .check_summaries import model_validation
 from .catalog import connection_revision
 from .connections import ConnectionError
@@ -39,6 +43,16 @@ class RunStopped(Exception):
 
 
 BUDGET_WAIT_MESSAGE = '本小时模型调用额度已用完，问题说明和回答已保存。额度恢复后可以继续原讨论。'
+logger = logging.getLogger(__name__)
+_SEARCH_CONSENT = re.compile(r'允许|同意|可以查|继续查|查一下|确认检索|确认搜索|联网查|\b(?:allow|approve|yes)\b', re.I)
+
+
+def _auto_search_needs_confirmation(state, draft):
+    """Require explicit user review before outbound search when untrusted sources or personal memories are in context."""
+    if not draft.get('public_search_query'):
+        return False
+    from workspace.personal_memory import active_memories
+    return bool(state.get('sources')) or bool(active_memories.get())
 
 
 def run_connections(run):
@@ -497,6 +511,9 @@ def collaborate(request, conversation_id):
         return JsonResponse({'error': '本轮资料范围无效，请重新选择。'}, status=400)
     if type(background) is not bool:
         return JsonResponse({'error': '任务提交方式无效。'}, status=400)
+    if not background and getattr(settings, 'REQUIRE_BACKGROUND_TEAM_RUNS', False):
+        return JsonResponse({'error': '当前部署要求使用后台队列执行团队协作。',
+                             'code': 'background_required'}, status=400)
     request_id = None
     fingerprint = ''
     if background:
@@ -540,6 +557,25 @@ def collaborate(request, conversation_id):
     if (mode == 'files' or workflow in ('adaptive', 'decision_v1')) and (type(request.payload.get('expected_max_calls')) is not int
                             or (consented_calls != max_calls and not one_call_only)):
         return JsonResponse({'error': f'本轮包含任务规划与审查，请重新确认最多 {max_calls} 次模型调用。'}, status=400)
+    # Probe Docker readiness outside the database write lock whenever inputs already align.
+    stdio_ready = None
+    if mode == 'files' and workflow == 'adaptive' and conversation.acceptance_cases:
+        try:
+            pre_cases = normalize_cases(conversation.acceptance_cases)
+        except ProviderError:
+            pre_cases = []
+        if pre_cases:
+            pre_expected = request.payload.get('expected_acceptance')
+            pre_task = Task.objects.filter(conversation=conversation, owner=request.user,
+                                           superseded_by_message__isnull=True).order_by(
+                Case(When(status__in=['draft', 'waiting', 'running', 'paused'], then=0), default=1),
+                '-created_at', '-id').first()
+            if (isinstance(pre_expected, str)
+                    and constant_time_compare(pre_expected, case_revision(pre_cases))
+                    and pre_task is not None
+                    and request.payload.get('expected_task') == str(pre_task.id)
+                    and request.payload.get('expected_task_updated_at') == pre_task.updated_at.isoformat()):
+                stdio_ready = 'python_stdio' in readiness()['available_tools']
     with transaction.atomic():
         # Serialize queue creation with account deletion (including SQLite).
         from django.contrib.auth import get_user_model
@@ -615,7 +651,9 @@ def collaborate(request, conversation_id):
             if mode != 'files' or workflow != 'adaptive':
                 return JsonResponse({'error': '独立输入输出验收仅支持按任务分工的多文件协作。',
                                      'code': 'acceptance_mode_required'}, status=400)
-            if 'python_stdio' not in readiness()['available_tools']:
+            if stdio_ready is None:
+                stdio_ready = 'python_stdio' in readiness()['available_tools']
+            if not stdio_ready:
                 return JsonResponse({'error': '输入输出验收的执行环境尚不可用，需求和用例已保存；本轮未运行，也未调用模型。',
                                      'code': 'tools_unavailable', 'status': 'not_run'}, status=422)
         try:
@@ -871,7 +909,12 @@ def confirm_decision_brief(request, conversation_id):
             brief = confirm_brief(raw_brief, state.get('brief_draft', {}))
         except ProviderError as error:
             return JsonResponse({'error': str(error)}, status=400)
-        auto_search = not use_saved and request.payload.get('auto_public_search') is True and not search_query and bool(offered)
+        search_needs_consent = bool(state.get('public_search_requires_confirmation'))
+        explicit_answer_consent = (search_needs_consent and conversational and bool(answer)
+                                   and not declines_public_search(answer) and bool(_SEARCH_CONSENT.search(answer)))
+        auto_search = (not use_saved and request.payload.get('auto_public_search') is True
+                       and not search_query and bool(offered)
+                       and (not search_needs_consent or explicit_answer_consent))
         if state.get('round_sources_only') or declines_public_search(brief['answers']) or (
                 run.status == 'awaiting_input' and any(declines_public_search(content)
                 for content in run.interjections.values_list('content', flat=True))):
@@ -896,6 +939,7 @@ def confirm_decision_brief(request, conversation_id):
         if resuming_saved and not same_confirmation:
             return JsonResponse({'error': '本轮已保存回答，请使用已保存的回答继续。', 'code': 'confirmation_saved'}, status=409)
         if request.payload.get('resume_lookup_only') is True and (
+            search_needs_consent or
             request.payload.get('auto_public_search') is not True or not offered or draft.get('questions') != [] or
             not conversational or answer or request.payload.get('public_search_query') or
             run.interjections.filter(status__in=['pending', 'mention_queued', 'mention_running']).exists()
@@ -1036,11 +1080,10 @@ def _execute_team_run(run, *, context=None):
             # A conditional write serializes this claim against pause/recovery.
             if not Task.objects.filter(id=task.id, status='running', execution_id=execution_id).update(updated_at=timezone.now()):
                 raise RunStopped('任务已暂停或结束，已停止后续调用。')
-            budget, _ = RequestBudget.objects.get_or_create(user=request.user)
-            RequestBudget.objects.filter(pk=budget.pk, period_started_at__lte=timezone.now() - timezone.timedelta(hours=1)).update(
-                attempts=0, period_started_at=timezone.now())
-            if not RequestBudget.objects.filter(pk=budget.pk, attempts__lt=RequestBudget.HOURLY_LIMIT).update(attempts=F('attempts') + 1):
-                raise RunStopped('已达到内测每小时 20 次模型调用尝试上限，后续步骤已停止。', 429)
+            try:
+                consume_budget(request.user, 1)
+            except BudgetExceeded as exc:
+                raise RunStopped(str(exc), 429) from None
             if not TeamRun.objects.filter(pk=run.pk, status='running', calls_used__lt=max_calls).update(
                     calls_used=F('calls_used') + 1, updated_at=timezone.now()):
                 raise RunStopped('本轮已达到调用上限。')
@@ -1049,6 +1092,26 @@ def _execute_team_run(run, *, context=None):
             if role == 'repair':
                 AgentStep.objects.filter(run=run, role='verifier', status='pending').update(status='skipped', updated_at=timezone.now())
             TaskEvent.objects.create(task=task, kind='agent_started', content=f'{label}开始处理。')
+
+    def before_batch(items):
+        count = len(items)
+        with transaction.atomic():
+            lock_conversation(request.user, conversation_id)
+            check_active()
+            now = timezone.now()
+            if not Task.objects.filter(id=task.id, status='running', execution_id=execution_id).update(updated_at=now):
+                raise RunStopped('任务已暂停或结束，已停止后续调用。')
+            try:
+                consume_budget(request.user, count)
+            except BudgetExceeded as exc:
+                raise RunStopped(str(exc), 429) from None
+            if not TeamRun.objects.filter(pk=run.pk, status='running', calls_used__lte=max_calls - count).update(
+                    calls_used=F('calls_used') + count, updated_at=now):
+                raise RunStopped('本轮已达到调用上限。')
+            for role, label, _connection in items:
+                if AgentStep.objects.filter(run=run, role=role, status='pending').update(status='running', updated_at=now) != 1:
+                    raise RunStopped('成员步骤不存在或已执行，未发起新的模型请求。')
+                TaskEvent.objects.create(task=task, kind='agent_started', content=f'{label}开始处理。')
 
     def after_plan(plan, steps):
         with transaction.atomic():
@@ -1356,6 +1419,7 @@ def _execute_team_run(run, *, context=None):
                         TeamRun.objects.filter(pk=run.pk, status='running').update(decision_state=state, updated_at=timezone.now())
                 elif ((state.get('clarify_peer_enabled') or offered_search)
                       and not draft.get('questions')
+                      and not _auto_search_needs_confirmation(state, draft)
                       and not run.interjections.filter(status='pending').exists()):
                     with transaction.atomic():
                         lock_conversation(request.user, conversation_id)
@@ -1371,6 +1435,12 @@ def _execute_team_run(run, *, context=None):
                         TaskEvent.objects.create(task=task, kind='decision_clarification',
                             content='模型未提出必要补问，继续分析；模型整理的草稿不视为用户确认。')
                 else:
+                    if _auto_search_needs_confirmation(state, draft):
+                        state['public_search_requires_confirmation'] = True
+                        prompt_line = (f'本轮包含参考材料或个人记忆；是否允许向{draft.get("public_search_provider") or search_provider_name()}'
+                                       f'发送公开检索词「{draft["public_search_query"]}」？（回复“允许”继续联网检索，跳过则仅用本轮资料）')
+                        if prompt_line not in draft.get('questions', []):
+                            draft['questions'] = [*draft.get('questions', []), prompt_line]
                     with transaction.atomic():
                         lock_conversation(request.user, conversation_id)
                         check_active()
@@ -1435,7 +1505,8 @@ def _execute_team_run(run, *, context=None):
                                     before_discussion=before_discussion, prepare_optional=prepare_optional,
                                     skip_optional=skip_optional, skip_step=skip_step,
                                     allow_extra_round=lambda: TeamRun.objects.filter(pk=run.pk, calls_used__lte=max_calls - 3).exists(),
-                                    parallel_analysis=not db_connection.in_atomic_block))
+                                    parallel_analysis=not db_connection.in_atomic_block,
+                                    before_batch=before_batch))
         else:
             content = run_team(context, connections, before_step=before_step, after_step=after_step,
                                delivery_mode=mode, after_check=after_check, workflow=workflow,
@@ -1507,8 +1578,9 @@ def _execute_team_run(run, *, context=None):
     except ProviderError as error:
         end_run(str(error))
         return JsonResponse({'error': str(error)}, status=502)
-    except Exception:
+    except Exception as exc:
         # Never echo provider payloads, credentials or exception tracebacks to users.
+        logger.warning('Unexpected team run interruption (%s) for run=%s', type(exc).__name__, run.pk)
         end_run('团队处理意外中断，已保留完成的步骤；没有自动重试。')
         return JsonResponse({'error': '团队处理意外中断，请刷新工作记录后重试。'}, status=500)
     return JsonResponse({'message': {'id': str(message.id), 'role': 'assistant', 'content': str(content)},

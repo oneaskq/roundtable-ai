@@ -8,9 +8,15 @@ from django.core.exceptions import ImproperlyConfigured
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 DATA_DIR = BASE_DIR / 'data'
-DATA_DIR.mkdir(exist_ok=True)
 ENVIRONMENT = os.environ.get('ROUNDTABLE_ENV', 'development')
 DEBUG = ENVIRONMENT == 'development'
+if DEBUG:
+    DATA_DIR.mkdir(exist_ok=True)
+    if os.name != 'nt':
+        try:
+            os.chmod(DATA_DIR, 0o700)
+        except OSError:
+            pass
 
 
 def local_secret(name, generate):
@@ -19,10 +25,19 @@ def local_secret(name, generate):
         return value
     if not DEBUG:
         raise ImproperlyConfigured(f'{name} is required outside local development.')
+    DATA_DIR.mkdir(exist_ok=True)
     target = DATA_DIR / (name.lower() + '.key')
     try:
-        with target.open('x', encoding='utf-8') as stream:
-            stream.write(generate())
+        fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            with os.fdopen(fd, 'w', encoding='utf-8') as stream:
+                stream.write(generate())
+        except Exception:
+            try:
+                target.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
     except FileExistsError:
         pass
     return target.read_text(encoding='utf-8').strip()
@@ -30,7 +45,7 @@ def local_secret(name, generate):
 
 SECRET_KEY = local_secret('DJANGO_SECRET_KEY', lambda: secrets.token_urlsafe(64))
 MFA_ENCRYPTION_KEY = local_secret('MFA_ENCRYPTION_KEY', lambda: Fernet.generate_key().decode())
-ALLOWED_HOSTS = os.environ.get('DJANGO_ALLOWED_HOSTS', '127.0.0.1,localhost,[::1]').split(',')
+ALLOWED_HOSTS = [host.strip() for host in os.environ.get('DJANGO_ALLOWED_HOSTS', '127.0.0.1,localhost,[::1]').split(',') if host.strip()]
 INSTALLED_APPS = [
     'django.contrib.auth', 'django.contrib.contenttypes', 'django.contrib.sessions',
     'django.contrib.messages', 'django.contrib.staticfiles',
@@ -58,7 +73,22 @@ TEMPLATES = [{
     ]},
 }]
 WSGI_APPLICATION = 'config.wsgi.application'
-DATABASES = {'default': {'ENGINE': 'django.db.backends.sqlite3', 'NAME': DATA_DIR / 'roundtable.sqlite3', 'OPTIONS': {'timeout': 20}}}
+DATABASES = {
+    'default': {
+        'ENGINE': 'django.db.backends.sqlite3',
+        'NAME': DATA_DIR / 'roundtable.sqlite3',
+        'OPTIONS': {
+            'timeout': 20,
+            'transaction_mode': 'IMMEDIATE',
+            'init_command': (
+                'PRAGMA journal_mode=WAL; '
+                'PRAGMA synchronous=NORMAL; '
+                'PRAGMA foreign_keys=ON; '
+                'PRAGMA busy_timeout=20000;'
+            ),
+        },
+    }
+}
 AUTH_USER_MODEL = 'accounts.User'
 AUTH_PASSWORD_VALIDATORS = [
     {'NAME': 'django.contrib.auth.password_validation.UserAttributeSimilarityValidator'},
@@ -115,6 +145,13 @@ RELEASE_STAGE = 'internal'
 # Experimental structured-length transport stays off until its real provider
 # behavior is verified and explicitly approved for the live service.
 QWEN_STRUCTURED_HANZI_ENABLED = False
+# Multi-user access and budget boundaries. Production overrides these fail-closed.
+REGISTRATION_MODE = os.environ.get('ROUNDTABLE_REGISTRATION_MODE', 'open').strip().lower()
+REGISTRATION_INVITE_CODE = os.environ.get('ROUNDTABLE_INVITE_CODE', '')
+_global_limit = os.environ.get('ROUNDTABLE_GLOBAL_HOURLY_REQUEST_LIMIT', '').strip()
+GLOBAL_HOURLY_REQUEST_LIMIT = int(_global_limit) if _global_limit.isdigit() and int(_global_limit) > 0 else None
+TRUSTED_PROXY_NETS = ()
+REQUIRE_BACKGROUND_TEAM_RUNS = os.environ.get('ROUNDTABLE_REQUIRE_BACKGROUND_TEAM_RUNS') == '1'
 # No image is downloaded and no generated code runs without this explicit local configuration.
 EXECUTION_ENABLED = os.environ.get('ROUNDTABLE_EXECUTION_ENABLED') == '1'
 EXECUTION_IMAGES = {tool: image for tool, image in {
