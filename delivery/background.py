@@ -3,6 +3,7 @@ import threading
 from contextlib import contextmanager
 
 from django.db import OperationalError, close_old_connections, transaction
+from django.db.models import Q
 from django.http import Http404
 from django.utils import timezone
 
@@ -86,7 +87,9 @@ def stop_queued(run, reason):
 
 def expire_queued_runs(*, conversation_id=None):
     count = 0
-    queued = TeamRun.objects.filter(background=True, status='queued', created_at__lt=timezone.now() - QUEUE_MAX_AGE)
+    cutoff = timezone.now() - QUEUE_MAX_AGE
+    queued = TeamRun.objects.filter(background=True, status='queued').filter(
+        Q(calls_used=0, created_at__lt=cutoff) | Q(calls_used__gt=0, updated_at__lt=cutoff))
     if conversation_id is not None:
         queued = queued.filter(task__conversation_id=conversation_id)
     ids = list(queued.values_list('id', flat=True))

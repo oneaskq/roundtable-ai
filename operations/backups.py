@@ -48,9 +48,22 @@ def _digest(path):
 
 def _connect_readonly(path):
     with path.open('rb') as stream:
-        if stream.read(16) != b'SQLite format 3\x00':
+        header = stream.read(20)
+        if header[:16] != b'SQLite format 3\x00':
             raise BackupError('输入不是完整的 SQLite 数据库文件。')
-    connection = sqlite3.connect(path.as_uri() + '?mode=ro', uri=True, timeout=2)
+        wal_mode = len(header) >= 20 and header[18] == 2 and header[19] == 2
+    try:
+        connection = sqlite3.connect(path.as_uri() + '?mode=ro', uri=True, timeout=20)
+        connection.execute('PRAGMA trusted_schema=OFF')
+        connection.execute('PRAGMA query_only=ON')
+        connection.execute('PRAGMA schema_version').fetchone()
+        return connection
+    except sqlite3.OperationalError:
+        if not wal_mode:
+            raise
+    # A WAL database without an existing -shm sidecar cannot be opened with ?mode=ro.
+    # Open normally with query_only=ON so committed WAL frames can be read safely without writes.
+    connection = sqlite3.connect(path, timeout=20)
     connection.execute('PRAGMA trusted_schema=OFF')
     connection.execute('PRAGMA query_only=ON')
     return connection

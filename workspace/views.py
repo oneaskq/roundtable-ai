@@ -242,11 +242,25 @@ def project_detail(request, project_id):
             serialize_conversation(c) for c in project.conversations.filter(owner=request.user)]})
     data = payload(request)
     if request.method == "DELETE":
-        if data.get("confirm_title") != project.title or not isinstance(data.get("password"), str) or not request.user.check_password(data["password"]):
+        from accounts.models import LoginAttempt
+        from accounts.views import attempt_key, blocked, count_attempt
+        password = data.get("password")
+        if data.get("confirm_title") != project.title or not isinstance(password, str) or not password or len(password) > 1024:
             raise APIError("请填写当前密码和完整项目名称以确认删除。")
+        key = attempt_key("project-delete", str(request.user.pk))
+        if blocked(key):
+            raise APIError("尝试次数过多，请 15 分钟后再试。", 429)
+        User = get_user_model()
         # Removing a container retains its conversations as ungrouped work.
         with transaction.atomic():
-            project = get_object_or_404(Project.objects.select_for_update(), id=project_id, owner=request.user)
+            if not User.objects.filter(pk=request.user.pk, is_active=True).update(is_active=F("is_active")):
+                raise APIError("账号不可用。", 403)
+            user = User.objects.select_for_update().get(pk=request.user.pk, is_active=True)
+            if not user.check_password(password):
+                count_attempt(key)
+                return JsonResponse({"error": "请填写当前密码和完整项目名称以确认删除。"}, status=400)
+            project = get_object_or_404(Project.objects.select_for_update(), id=project_id, owner=user)
+            LoginAttempt.objects.filter(key=key).delete()
             record_deletion('project', project.id)
             project.delete()
         return HttpResponse(status=204)

@@ -94,6 +94,24 @@ class SourceParserTests(SimpleTestCase):
             with self.subTest(bytes=len(raw)), self.assertRaises(SourceParseError):
                 self.parse('rejected.docx', raw)
 
+    def test_docx_enforces_real_decompressed_total_even_with_forged_zip_headers(self):
+        # Craft 6 XML files totaling ~9 MiB (> 8 MiB limit) and spoof zip header file_size to 100 bytes.
+        chunk = b'<x>' + (b'a' * (1_500_000)) + b'</x>'
+        raw = word_fixture(extra={f'word/part{i}.xml': chunk for i in range(6)})
+        real_zip = ZipFile
+
+        class ForgedHeaderZip(real_zip):
+            def infolist(self):
+                entries = super().infolist()
+                for entry in entries:
+                    entry.file_size = 100
+                    entry.compress_size = 100
+                return entries
+
+        with patch('workspace.source_parsers.zipfile.ZipFile', ForgedHeaderZip):
+            with self.assertRaises(SourceParseError):
+                self.parse('spoofed.docx', raw)
+
     def test_document_hyperlinks_are_only_text_and_never_requested(self):
         body = '<w:p><w:hyperlink><w:r><w:t>公开链接文字</w:t></w:r></w:hyperlink></w:p>'
         with patch('socket.create_connection', side_effect=AssertionError('no network')):

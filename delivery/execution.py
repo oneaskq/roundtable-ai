@@ -357,19 +357,22 @@ def _execute(tool, files, policy, *, case=None, timeout=TIMEOUT_SECONDS, deadlin
     def remaining(limit):
         return max(0.05, min(limit, deadline - time.monotonic())) if deadline is not None else limit
 
+    created_ok = False
     try:
         created = _invoke(_create_arguments(docker, name, tool, policy['images'][tool]),
                           timeout=remaining(CONTROL_TIMEOUT_SECONDS))
         if created.returncode != 0 or created.timed_out or created.output_limited:
             result['detail'] = '无法创建符合限制的隔离容器；未启动成果。'
         else:
+            created_ok = True
             ran = _invoke(docker + ['start', '--attach', '--interactive', name], input_bytes=payload,
                           timeout=remaining(timeout), limit=OUTPUT_LIMIT, merge_stderr=tool != 'python_stdio')
             result['output'] = _safe_output(ran.output)
             # Docker metadata, not source-controlled stdout, establishes whether
             # the command actually exited. This says nothing about test quality.
+            inspect_timeout = max(min(2.0, CONTROL_TIMEOUT_SECONDS), remaining(CONTROL_TIMEOUT_SECONDS))
             state = _json_result(_invoke(docker + ['inspect', '--format', '{{json .State}}', name],
-                                        timeout=remaining(CONTROL_TIMEOUT_SECONDS)))
+                                        timeout=inspect_timeout))
             completed = (isinstance(state, dict) and state.get('Status') == 'exited'
                          and state.get('Running') is False and state.get('OOMKilled') is False
                          and state.get('ExitCode') == 0 and not state.get('Error'))
@@ -425,7 +428,9 @@ def _execute(tool, files, policy, *, case=None, timeout=TIMEOUT_SECONDS, deadlin
     finally:
         # Use only the locally generated name, including after partial create.
         removed = _invoke(docker + ['rm', '--force', '--volumes', name])
-        cleanup_ok = removed.returncode == 0 and not removed.timed_out and not removed.output_limited
+        rm_missing = (not created_ok and not removed.timed_out and not removed.output_limited
+                      and b'no such container' in (removed.output + removed.stderr).lower())
+        cleanup_ok = (removed.returncode == 0 and not removed.timed_out and not removed.output_limited) or rm_missing
     result['cleanup_complete'] = cleanup_ok
     if not cleanup_ok:
         result['status'] = 'failed'

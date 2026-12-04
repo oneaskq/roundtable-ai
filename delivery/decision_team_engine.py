@@ -15,7 +15,7 @@ from decimal import Decimal, DivisionByZero, InvalidOperation, localcontext
 
 from django.utils import timezone
 
-from .action_claims import unperformed_claim_in, unperformed_claim_in_output
+from .action_claims import spoken_texts, unperformed_claim_in, unperformed_claim_in_output
 from .connections import ProviderConnection
 from .decision_roles import analysis_input, assign_responsibilities, assignment_prompt
 from .provider import ProviderError, generate_reply
@@ -86,21 +86,38 @@ def _parse(output, name):
     return value
 
 
+def _require_supported_review_claims_in(value, skip=()):
+    for text in spoken_texts(value, skip):
+        _require_supported_review_claims(text)
+
+
 def reject_unperformed_action_claims(output, skip=()):
     """Reject a member's claim of an unavailable search, test or deployment.
 
     A JSON output is checked field by field, so quoted user words survive
     decoding as quotes; ``skip`` names fields that describe the user's situation.
     """
-    _require_supported_review_claims(output)
+    raw = output.strip() if isinstance(output, str) else ''
+    if raw.startswith('```') and raw.endswith('```'):
+        raw = raw.split('\n', 1)[-1].rsplit('```', 1)[0].strip()
+    parsed = None
+    if raw.startswith(('{', '[')):
+        try:
+            parsed = json.loads(raw)
+        except (ValueError, RecursionError):
+            parsed = None
+    if isinstance(parsed, (dict, list)):
+        _require_supported_review_claims_in(parsed, skip)
+    else:
+        _require_supported_review_claims(output)
     if unperformed_claim_in_output(output, skip):
         raise ProviderError(UNPERFORMED_ACTION_ERROR)
 
 
 def _member_output(output, name, skip=()):
     """Parse a member's JSON output, then check only what the member says."""
-    _require_supported_review_claims(output)
     value = _parse(output, name)
+    _require_supported_review_claims_in(value, skip)
     if unperformed_claim_in(value, skip):
         raise ProviderError(UNPERFORMED_ACTION_ERROR)
     return value
@@ -148,16 +165,18 @@ def planned_steps(state):
     return steps
 
 
-def _call(stage, label, connection, packet, instruction, before_step, after_step, *, skip=()):
+def _call(stage, label, connection, packet, instruction, before_step, after_step, *, skip=(), include_memories=True):
     encoded = _json(packet)
     if len(encoded) > MAX_PACKET_CHARS:
         raise ProviderError('本轮讨论资料超过上下文上限，请拆分任务后继续。')
     before_step(stage, label, connection)
     fast_reasoning = stage in ('clarifier', 'clarifier_peer') or stage.startswith(
         ('analysis_', 'review_', 'response_', 'quick_', 'mention_'))
-    output = _public_output(generate_reply([{'role': 'user', 'content': encoded}],
-        connection=connection, max_output_tokens=MAX_OUTPUT_TOKENS,
-        system_instruction=COMMON + '\n' + instruction, fast_reasoning=fast_reasoning))
+    call_kwargs = {'connection': connection, 'max_output_tokens': MAX_OUTPUT_TOKENS,
+                   'system_instruction': COMMON + '\n' + instruction, 'fast_reasoning': fast_reasoning}
+    if not include_memories:
+        call_kwargs['include_memories'] = False
+    output = _public_output(generate_reply([{'role': 'user', 'content': encoded}], **call_kwargs))
     # A model may still ignore the prompt. Do not publish its unsupported claim
     # that an unavailable external operation or human review was performed.
     value = _member_output(output, label, skip)
@@ -165,7 +184,7 @@ def _call(stage, label, connection, packet, instruction, before_step, after_step
     return value
 
 
-def _parallel_analyses(parts, connections, packet, instruction, before_step, check_deadline, remaining_time, on_result=None):
+def _parallel_analyses(parts, connections, packet, instruction, before_step, check_deadline, remaining_time, on_result=None, *, before_batch=None):
     """Authorize and commit on the caller thread; workers only call the provider."""
     requests = []
     for part in parts:
@@ -177,6 +196,10 @@ def _parallel_analyses(parts, connections, packet, instruction, before_step, che
     executor = ThreadPoolExecutor(max_workers=min(3, len(parts)), thread_name_prefix='roundtable-analysis')
     pending = []
     try:
+        if before_batch is not None:
+            check_deadline()
+            before_batch([(f'analysis_{part["id"]}', '独立分析 · ' + part['label'], connections[part['role']])
+                          for part, _encoded, _instruction in requests])
         for part, encoded, member_instruction in requests:
             check_deadline()
             # Do not dispatch additional paid requests once an earlier request
@@ -188,7 +211,8 @@ def _parallel_analyses(parts, connections, packet, instruction, before_step, che
             connection = connections[part['role']]
             # This claim increments the budget and checks cancellation before
             # any corresponding request can be sent.
-            before_step(stage, label, connection)
+            if before_batch is None:
+                before_step(stage, label, connection)
             future = executor.submit(copy_context().run, generate_reply, [{'role': 'user', 'content': encoded}],
                 connection=connection, max_output_tokens=MAX_OUTPUT_TOKENS,
                 system_instruction=COMMON + '\n' + member_instruction, fast_reasoning=True)
@@ -293,7 +317,8 @@ public_search_query，给出最多160字、适合向搜索服务公开的精简�
         prompt += '\npreceding_public_reply 是上一条公开答复，仅用来理解“第二个”“刚才那条”等指代或承接请求。' \
                   '若进入讨论，只在问题说明中写清用户指的对象，勿转述旧结论当作事实、约束或已核实的依据。'
     value = _call('clarifier', '整理问题与补问', connections['synthesizer'],
-                  _with_report(packet, state), prompt, before_step, after_step, skip=DRAFT_SITUATION_FIELDS)
+                  _with_report(packet, state), prompt, before_step, after_step,
+                  skip=DRAFT_SITUATION_FIELDS)
     mode = value.get('mode', 'discussion')
     if mode not in ('quick', 'discussion'):
         raise ProviderError('问题类型判断格式无效，本轮未标记完成。')
@@ -658,7 +683,7 @@ def _conflict_notice(conflicts, evidence):
 
 def run_decision(context, connections, state, before_step, after_step, persist, *,
                  before_discussion=None, prepare_optional=None, skip_optional=None, skip_step=None,
-                 parallel_analysis=False, allow_extra_round=None):
+                 parallel_analysis=False, allow_extra_round=None, before_batch=None):
     if state.get('version') != VERSION or state.get('phase') != 'confirmed':
         raise ProviderError('问题说明尚未确认，本轮不能开始独立分析。')
     started = time.monotonic()
@@ -747,7 +772,8 @@ recommendation 用一两句直接回应用户关心的具体事：说出你倾�
 
     if parallel_analysis:
         _parallel_analyses(state['participants'], connections, base_packet, analysis_prompt,
-            before_step, check_deadline, lambda: MAX_DISCUSSION_SECONDS - (time.monotonic() - started), accept_parallel)
+            before_step, check_deadline, lambda: MAX_DISCUSSION_SECONDS - (time.monotonic() - started),
+            accept_parallel, before_batch=before_batch)
     for index, part in enumerate(state['participants']):
         if parallel_analysis:
             value = validated[f'analysis_{part["id"]}']
@@ -841,7 +867,9 @@ reason 直接回答对方刚才的具体理由，一两句说清你因此会改�
         item = important_new[0]
         target = next(f for f in findings if f['id'] == item['finding_id'])
         author = next(p for p in state['participants'] if p['id'] == item['author'])
-        reviewer = next(p for p in state['participants'] if p['id'] != author['id'])
+        reviewer = (next((p for p in state['participants']
+                          if p['id'] == target['reviewer'] and p['id'] != author['id']), None)
+                    or next(p for p in state['participants'] if p['id'] != author['id']))
         state['phase'] = 'extra_review'
         persist(state)
         if prepare_optional:
@@ -852,7 +880,8 @@ reason 直接回答对方刚才的具体理由，一两句说清你因此会改�
         value = call('extra_review', '追加核验', reviewer['role'],
                      {'conversation': public, 'brief': state['brief'], 'claim': claim,
                       'review_targets': {claim['id']: author['label']}, 'response': item,
-                      'evidence': state['evidence'], 'sources': base_packet['sources']}, review_prompt, new_messages)
+                      'evidence': state['evidence'], 'sources': base_packet['sources'],
+                      'discussion': discussion}, review_prompt, new_messages)
         extra = _linked_findings(value, reviewer, {claim['id']: claim}, state, source_map, len(findings), 'extra_review')
         extra_responses = []
         if extra:
@@ -860,7 +889,8 @@ reason 直接回答对方刚才的具体理由，一两句说清你因此会改�
             value = call('extra_response', '追加回应', author['role'],
                          {'conversation': public, 'brief': state['brief'], 'findings': extra,
                           'response_targets': {f['id']: reviewer['label'] for f in extra},
-                          'evidence': state['evidence'], 'sources': base_packet['sources']}, response_prompt, new_messages)
+                          'evidence': state['evidence'], 'sources': base_packet['sources'],
+                          'discussion': discussion}, response_prompt, new_messages)
             extra_responses = _responses(value, author['id'], extra, state, source_map)
             if extra_responses:
                 updated_opinion = _final_opinion(value, author['id'])
