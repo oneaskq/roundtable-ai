@@ -1,0 +1,43 @@
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?Set POSTGRES_DB in .env.production}
+      POSTGRES_USER: ${POSTGRES_USER:?Set POSTGRES_USER in .env.production}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env.production}
+    command:
+      - sh
+      - -eu
+      - -c
+      - |
+        mkdir -p /tmp/pg-certs
+        cp /etc/postgres-certs-src/server.crt /tmp/pg-certs/server.crt
+        cp /etc/postgres-certs-src/server.key /tmp/pg-certs/server.key
+        chown postgres:postgres /tmp/pg-certs/server.crt /tmp/pg-certs/server.key
+        chmod 600 /tmp/pg-certs/server.key
+        chmod 644 /tmp/pg-certs/server.crt
+        exec docker-entrypoint.sh postgres \
+          -c ssl=on \
+          -c ssl_cert_file=/tmp/pg-certs/server.crt \
+          -c ssl_key_file=/tmp/pg-certs/server.key
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./deployment/certs/server.crt:/etc/postgres-certs-src/server.crt:ro
+      - ./deployment/certs/server.key:/etc/postgres-certs-src/server.key:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    networks:
+      - roundtable_net
+
+  web:
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  postgres_data:

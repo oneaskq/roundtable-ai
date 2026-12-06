@@ -1,0 +1,183 @@
+# 圆桌（Roundtable）服务器上线部署指南
+
+这份文档用最直白的步骤，教你把「圆桌」部署到一台 Linux 服务器上，让朋友或团队通过浏览器访问使用。
+
+整体打包好了 4 个自动配合的组件（用 Docker Compose 一键拉起）：
+
+- **Caddy**：网站大门口，自动帮你向 Let's Encrypt 免费申请并续期 HTTPS 证书，同时高效分发网页静态资源。
+- **Web（Gunicorn + Django）**：圆桌主程序，负责页面、账号登录、安全校验与数据保存。
+- **Worker（后台协作工人）**：专门在后台慢慢跑多 AI 讨论，不会卡住网页，关掉浏览器也能继续算完。
+- **PostgreSQL（带 TLS 加密）**：正式生产数据库，稳定支持多人同时使用。
+
+---
+
+## 第一步：准备三样东西
+
+1. **一台 Linux 云服务器**（推荐 Ubuntu 22.04/24.04 或 Debian 12，2 核 4G 以上，开放 `80` 和 `443` 端口），已安装 Docker 和 Docker Compose 插件。
+2. **一个域名**（例如 `roundtable.yourdomain.com`），先把域名的 `A` 记录解析到这台服务器的公网 IP。
+3. **一个能发 SMTP 邮件的邮箱**（用于忘记密码时发送找回链接），比如腾讯企业邮、QQ 邮箱授权码、163 邮箱授权码、Resend 或 Postmark。
+
+---
+
+## 第二步：下载代码并运行初始化脚本
+
+登录服务器终端，依次执行：
+
+```bash
+git clone https://github.com/oneaskq/roundtable-ai.git
+cd roundtable-ai
+bash deployment/bootstrap.sh
+```
+
+这个 `bootstrap.sh` 脚本会全自动帮你做好两件最容易踩坑的事：
+1. 生成本地数据库所需的 HTTPS 证书（存放在 `deployment/certs/`，满足生产环境强制 `PGSSLMODE=verify-full` 的要求）。
+2. 自动创建 `.env.production` 配置文件，并填好高强度随机密钥（`DJANGO_SECRET_KEY`、`MFA_ENCRYPTION_KEY`、数据库密码和默认邀请码）。
+
+> **重要提醒**：`.env.production` 里有你的核心加密密钥（尤其是 `MFA_ENCRYPTION_KEY`），**绝对不要提交到 Git**，但也**一定要抄一份保存到你自己的安全密码管理器里**——如果服务器重装且丢了这个密钥，数据库里加密存的 API 密钥和 MFA 凭证将无法解密。
+
+---
+
+## 第三步：补全 `.env.production` 里的域名和邮箱
+
+打开 `.env.production`（例如 `nano .env.production`），把下面几项改成你的真实信息：
+
+```ini
+# 1. 你的真实域名（三个地方保持一致，PUBLIC_BASE_URL 带 https://）
+ROUNDTABLE_DOMAIN=roundtable.yourdomain.com
+DJANGO_ALLOWED_HOSTS=roundtable.yourdomain.com
+PUBLIC_BASE_URL=https://roundtable.yourdomain.com
+
+# 2. 发信邮箱（以 TLS 587 端口为例；若邮箱用 SSL 465 端口，则把 EMAIL_USE_TLS=0、EMAIL_USE_SSL=1）
+EMAIL_HOST=smtp.example.com
+EMAIL_PORT=587
+EMAIL_HOST_USER=noreply@yourdomain.com
+EMAIL_HOST_PASSWORD=你的邮箱授权码或SMTP密码
+DEFAULT_FROM_EMAIL=圆桌 <noreply@yourdomain.com>
+EMAIL_USE_TLS=1
+EMAIL_USE_SSL=0
+
+# 3. 谁可以注册账号（强烈建议不要随便设为 open，防止陌生人刷光你的接口费）
+# - closed：只能由管理员在后台创建账号（最严格，默认）
+# - invite：拿到 ROUNDTABLE_INVITE_CODE 邀请码的人可以自己注册（最适合给朋友/小团队用）
+ROUNDTABLE_REGISTRATION_MODE=invite
+
+# 4. 服务器共享接口费的每小时总上限（所有使用服务器默认密钥的账号共用）
+ROUNDTABLE_GLOBAL_HOURLY_REQUEST_LIMIT=200
+```
+
+### 使用托管 PostgreSQL
+
+使用内建数据库可直接进入第四步。使用托管服务时，先在服务商处建立数据库和账号，并允许这台服务器连接。将 `POSTGRES_HOST` 设置为服务商证书覆盖的主机名，填写对应的 `POSTGRES_PORT`、`POSTGRES_DB`、`POSTGRES_USER` 和 `POSTGRES_PASSWORD`。
+
+把服务商提供的根 CA 证书以 PEM 格式保存到宿主机，例如 `/etc/roundtable/provider-ca.pem`，确保容器用户可以读取。在 `.env.production` 中设置：
+
+```ini
+COMPOSE_FILE=docker-compose.yml
+ROUNDTABLE_DB_CA_FILE=/etc/roundtable/provider-ca.pem
+PGSSLROOTCERT=/certs/ca.crt
+PGSSLMODE=verify-full
+```
+
+`COMPOSE_FILE` 让下面所有使用 `--env-file .env.production` 的命令仅加载应用服务。默认的内建部署还会自动加载 `docker-compose.override.yml`，由它启动 PostgreSQL 并等待数据库就绪。启动前运行 `docker compose --env-file .env.production config --services`，托管模式应仅列出 web、worker 和 caddy。
+
+---
+
+## 第四步：一键启动服务
+
+```bash
+docker compose --env-file .env.production up -d --build
+```
+
+第一次构建镜像大概需要 1～2 分钟（镜像内会自动安装中文/英文 OCR，方便用户上传截图和扫描版 PDF）。
+
+查看服务状态。内建数据库和 web 应为 healthy，worker 与 caddy 应为运行中。
+
+```bash
+docker compose --env-file .env.production ps
+```
+
+等约 10～30 秒 Caddy 自动拿到 HTTPS 证书后，在浏览器打开 `https://你的域名`，就能看到圆桌登录页了！
+
+---
+
+## 第五步：创建管理员账号 & 配置服务器默认 AI 模型
+
+### 1. 创建第一个管理员账号
+
+```bash
+docker compose --env-file .env.production exec web python manage.py createsuperuser
+```
+
+按提示输入邮箱和至少 12 位的密码即可。
+
+### 2. 配置并验收服务器默认模型（按顺序执行）
+
+圆桌支持同时接入 DeepSeek、千问（Qwen）、Kimi 等服务商，至少配置 **两位不同的模型** 才能组建多 AI 讨论团：
+
+```bash
+# 第一步：配置模型（把 deepseek 换成 kimi 或 qwen 分别执行）
+docker compose --env-file .env.production exec web python manage.py configure_model --provider deepseek
+docker compose --env-file .env.production exec web python manage.py configure_model --provider kimi
+
+# 第二步：真实验收模型（会按提示发少量测试请求确认接口可用）
+docker compose --env-file .env.production exec web python manage.py verify_model --provider deepseek --interactive
+docker compose --env-file .env.production exec web python manage.py verify_model --provider kimi --interactive
+
+# 第三步：把已通过验收的模型组成默认讨论团队
+docker compose --env-file .env.production exec web python manage.py configure_team --interactive
+```
+
+配置保存在共享数据卷 `roundtable_data` 里，`web` 和 `worker` 会同时生效。
+
+### 3. 运行上线前配置自检
+
+```bash
+docker compose --env-file .env.production exec web python manage.py check_release
+```
+
+确认所有环境与安全配置检查（生产环境开关、密钥来源、域名与 HTTPS、数据库证书、邮件、注册策略、全局调用上限等）均为 `[passed]`（`承诺能力接入范围` 和 `pending` 项属于全量正式公测前的产品验收清单，不影响给朋友/小团队内部使用）。
+
+---
+
+## 第六步：日常运维小抄
+
+### 查看运行日志
+
+```bash
+# 查看网站、后台工人或 Caddy 证书日志
+docker compose --env-file .env.production logs -f web worker
+docker compose --env-file .env.production logs -f caddy
+```
+
+### 更新到最新代码
+
+在已安装 Docker 的 Linux 主机上运行 `bash tests/check-production-image.sh`，可用当前提交和合成备份检查生产镜像中的文件。
+
+```bash
+git pull
+docker compose --env-file .env.production up -d --build
+```
+
+启动时 `web` 会自动执行新版本数据库迁移（`migrate`）和静态文件收集（`collectstatic`）。
+
+### 定期备份数据
+
+内建数据库可用下面的命令备份到项目目录之外。托管数据库使用服务商的备份与恢复工具。另行备份保存模型连接的 `roundtable_data` 数据卷和用于解密的 `.env.production`。
+
+```bash
+umask 077
+mkdir -p "$HOME/roundtable-backups"
+docker compose --env-file .env.production exec -T db sh -c 'pg_dump -U "$POSTGRES_USER" -Fc "$POSTGRES_DB"' > "$HOME/roundtable-backups/roundtable-$(date +%F).dump"
+```
+
+也可以查看圆桌自带的逻辑快照命令（适合定期做数据核对）：
+
+```bash
+docker compose --env-file .env.production exec web python manage.py backup_snapshot --help
+```
+
+### 常用排错
+
+- **打不开 HTTPS 网页**：确认服务器安全组/防火墙已放行 `80` 和 `443` 端口，且域名 `A` 记录已生效（可用 `docker compose --env-file .env.production logs caddy` 查看证书申请详情）。
+- **页面提示「排队超时」**：检查 `docker compose --env-file .env.production ps` 里 `worker` 是否在运行，并用 `docker compose --env-file .env.production logs worker` 查看原因。
+- **修改了 `.env.production` 没生效**：运行 `docker compose --env-file .env.production up -d` 重新创建容器加载新环境变量。

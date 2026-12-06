@@ -1,0 +1,17 @@
+# Only production source and assets enter the build context.
+**
+!requirements.lock
+!requirements-production.txt
+!manage.py
+!accounts/**/*.py
+!config/**/*.py
+!delivery/**/*.py
+!operations/**/*.py
+!workspace/**/*.py
+**/test*.py
+!templates/**/*.html
+!static/**/*.css
+!static/**/*.js
+!static/**/*.svg
+!static/**/*.html
+!deployment/entrypoint.sh
