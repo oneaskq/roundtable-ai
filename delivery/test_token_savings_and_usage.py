@@ -15,7 +15,8 @@ from .connections import ProviderConnection, get_connection
 from .decision_team_engine import make_state, run_decision
 from .file_team_engine import run_file_team
 from .models import CapabilityEvidence, TeamRun
-from .provider import ProviderReply, _parse_usage, generate_reply, merge_token_usage
+from .provider import (ProviderError, ProviderReply, _parse_usage, generate_reply, merge_token_usage,
+                       record_reply_usage, usage_tracking)
 from .team_config import ROLES, team_summary
 from .team_views import serialize_run
 
@@ -59,13 +60,15 @@ class TokenUsageParsingTests(SimpleTestCase):
             'usage': {'prompt_tokens': 300, 'completion_tokens': 45, 'total_tokens': 345,
                       'prompt_cache_hit_tokens': 120},
         }).encode('utf-8')
-        with patch('delivery.provider.urllib.request.build_opener') as opener:
+        with patch('delivery.provider.urllib.request.build_opener') as opener, usage_tracking() as tracker:
             opener.return_value.open.return_value.__enter__.return_value = BytesIO(body)
             reply = generate_reply([{'role': 'user', 'content': '测试'}], connection=connection, max_output_tokens=128)
+            record_reply_usage(reply)
             raw_sent = opener.return_value.open.call_args.args[0].data.decode('utf-8')
         self.assertEqual(str(reply), '好的')
         self.assertEqual(reply.usage, {'prompt_tokens': 300, 'completion_tokens': 45,
                                        'total_tokens': 345, 'cached_tokens': 120})
+        self.assertEqual(tracker.snapshot(), {**reply.usage, 'calls_with_usage': 1})
         self.assertNotIn(': ', raw_sent)
 
     def test_streaming_reply_requests_and_captures_usage_chunk(self):
@@ -77,14 +80,35 @@ class TokenUsageParsingTests(SimpleTestCase):
             _sse('[DONE]')
         )
         chunks = []
-        with patch('delivery.provider.urllib.request.build_opener') as opener:
+        with patch('delivery.provider.urllib.request.build_opener') as opener, usage_tracking() as tracker:
             opener.return_value.open.return_value.__enter__.return_value = BytesIO(stream)
             reply = generate_reply([{'role': 'user', 'content': '测试'}], connection=connection,
                                    max_output_tokens=128, on_text=chunks.append)
+            record_reply_usage(reply)
             sent_payload = json.loads(opener.return_value.open.call_args.args[0].data)
         self.assertEqual(chunks, ['片段'])
         self.assertEqual(sent_payload.get('stream_options'), {'include_usage': True})
         self.assertEqual(reply.usage, {'prompt_tokens': 510, 'completion_tokens': 90, 'total_tokens': 600})
+        self.assertEqual(tracker.snapshot(), {**reply.usage, 'calls_with_usage': 1})
+
+    def test_truncated_responses_record_reported_usage_once(self):
+        connection = ProviderConnection('deepseek', 'deepseek-chat', 'synthetic-key', 'cn')
+        raw_usage = {'prompt_tokens': 100, 'completion_tokens': 80, 'prompt_cache_hit_tokens': 50}
+        expected = {'prompt_tokens': 100, 'completion_tokens': 80, 'total_tokens': 180,
+                    'cached_tokens': 50, 'calls_with_usage': 1}
+        limited_choice = {'message': {'role': 'assistant', 'content': '部分输出'}, 'finish_reason': 'length'}
+        body = json.dumps({'choices': [limited_choice], 'usage': raw_usage}).encode('utf-8')
+        stream = (_sse({'choices': [{'delta': {'content': '部分输出'}, 'finish_reason': 'length'}],
+                        'usage': {'prompt_tokens': 100}}) +
+                  _sse({'choices': [], 'usage': raw_usage}) + _sse('[DONE]'))
+        for response, on_text in [(body, None), (stream, Mock())]:
+            with self.subTest(streaming=on_text is not None), usage_tracking() as tracker:
+                with patch('delivery.provider.urllib.request.build_opener') as opener:
+                    opener.return_value.open.return_value.__enter__.return_value = BytesIO(response)
+                    with self.assertRaises(ProviderError) as caught:
+                        generate_reply([{'role': 'user', 'content': '测试'}], connection=connection, on_text=on_text)
+                self.assertEqual(caught.exception.diagnostic_code, 'output_limit')
+                self.assertEqual(tracker.snapshot(), expected)
 
     def test_merge_token_usage_accumulates_without_mutating(self):
         first = {'prompt_tokens': 100, 'completion_tokens': 20, 'total_tokens': 120, 'calls_with_usage': 1}
@@ -147,7 +171,8 @@ class PacketDeduplicationTests(SimpleTestCase):
         verify_raw = generate.call_args_list[5].args[0][0]['content']
         self.assertEqual(verify_raw.count(rev), 1)
         self.assertEqual(verify_raw.count(draft), 1)
-        self.assertEqual([item['content'] for item in packets[5]['discussion']], ['别忘了成本上限', '已注意成本上限'])
+        self.assertEqual([item['content'] for item in packets[5]['discussion']],
+                         [w1, w2, '别忘了成本上限', '已注意成本上限'])
 
     @patch('delivery.file_team_engine.generate_reply')
     def test_file_engine_omits_duplicate_proposals_and_review_in_discussion(self, generate):
@@ -155,17 +180,21 @@ class PacketDeduplicationTests(SimpleTestCase):
         p2 = '文件提案乙' * 15
         rev = '文件审查结论' * 15
         bundle = json.dumps({'summary': '已生成', 'files': [{'path': 'main.py', 'content': 'print(1)'}]})
-        generate.side_effect = [p1, p2, rev, bundle, '{"approved":true,"issues":[]}']
+        generate.side_effect = [p1, p2, rev, bundle, '{"approved":false,"issues":["缺少说明"]}',
+                                bundle, '{"approved":true,"issues":[]}']
 
         run_file_team([{'role': 'user', 'content': '生成 Python 脚本'}], self.connections, Mock(), Mock())
         reviewer_raw = generate.call_args_list[2].args[0][0]['content']
         synth_raw = generate.call_args_list[3].args[0][0]['content']
-        verify_raw = generate.call_args_list[4].args[0][0]['content']
         self.assertEqual(reviewer_raw.count(p1), 1)
         self.assertEqual(reviewer_raw.count(p2), 1)
         self.assertEqual(synth_raw.count(p1), 1)
         self.assertEqual(synth_raw.count(rev), 1)
-        self.assertEqual(verify_raw.count(rev), 1)
+        for stage, call in zip(('verify', 'repair', 'recheck'), generate.call_args_list[4:], strict=True):
+            with self.subTest(stage=stage):
+                packet = json.loads(call.args[0][0]['content'])
+                self.assertEqual([item['content'] for item in packet['discussion']], [p1, p2])
+                self.assertEqual(packet['review'], rev)
 
     @patch('delivery.decision_team_engine.generate_reply')
     def test_decision_engine_deduplicates_discussion_while_preserving_user_turns(self, generate):
@@ -286,7 +315,6 @@ class RunTokenUsagePersistenceTests(TestCase):
         self.assertEqual(examples[0]['total_tokens'], 2000)
 
     def test_parallel_decision_analyses_aggregate_usage_across_worker_threads(self):
-        from .provider import usage_tracking
         connections = {
             'proposer': ProviderConnection('deepseek', 'ds-a', 'key-a', 'cn'),
             'challenger': ProviderConnection('kimi', 'kimi-b', 'key-b', 'cn'),

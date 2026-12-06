@@ -125,6 +125,6 @@ def run_adaptive_team(context, connections, before_step, after_step, *, delivery
     verdict = invoke('verifier', '最终核验成员', 'verifier',
                      {'plan': plan, 'review': review, 'final_draft': draft}, ROLE_INSTRUCTIONS['verifier'] +
                      ' 必须逐项核对plan.criteria；未完成的必需执行步骤应否决。',
-                     covered_contents=(*outputs.values(), review, draft))
+                     covered_contents=(review, draft))
     _require_approved(verdict)
     return draft
