@@ -18,7 +18,7 @@ from workspace.models import Artifact, Conversation, Message, SourceMaterial, Ta
 from workspace.sources import sources_revision, serialize_source
 from workspace.views import lock_conversation
 from .acceptance_cases import case_revision, normalize_cases
-from .budget import BudgetExceeded, budget_snapshot, consume_budget
+from .budget import BudgetExceeded, consume_budget
 from .check_summaries import model_validation
 from .catalog import connection_revision
 from .connections import ConnectionError
@@ -83,10 +83,6 @@ def run_team_context(run):
     return select_team(configured, [member['id'] for member in selected]), uses_server_key, verified_fingerprints
 
 
-def run_connections(run):
-    return run_team_context(run)[0]
-
-
 @api('POST')
 def team_message(request, conversation_id):
     return _post_team_message(request, conversation_id, request.payload)
@@ -144,7 +140,7 @@ def _post_team_message(request, conversation_id, payload):
                     not discussion_output(step).strip() and not run.decision_state.get('user_replies', {}).get(step.role)):
                 return JsonResponse({'error': '请回复本轮中该成员已发表的发言。'}, status=400)
         try:
-            connections = run_connections(run)
+            connections, uses_server_key, verified_fingerprints = run_team_context(run)
         except ConnectionError:
             return JsonResponse({'error': '团队连接不可用，请刷新后重试。'}, status=409)
         if target and target not in {connection.provider for connection in connections.values()}:
@@ -159,10 +155,12 @@ def _post_team_message(request, conversation_id, payload):
         if waiting_mention:
             from .clarification_mentions import check_mention, room_for_mention
             try:
-                check_mention(run, target, connections)
+                check_mention(run, target, connections, uses_server_key=uses_server_key,
+                              verified_fingerprints=verified_fingerprints)
             except (ProviderError, ConnectionError) as error:
                 return JsonResponse({'error': str(error)}, status=409)
-            if not room_for_mention(run, include_queued=True) or not RequestBudget.snapshot(request.user)['remaining']:
+            budget = RequestBudget.snapshot(request.user, uses_server_key=uses_server_key)
+            if not room_for_mention(run, include_queued=True) or not budget['remaining']:
                 return JsonResponse({'error': '当前额度不足以单独点名并保留后续讨论所需的调用。'}, status=429)
         TeamRun.objects.filter(pk=run.pk).update(discussion_counter=F('discussion_counter') + 1)
         order = TeamRun.objects.values_list('discussion_counter', flat=True).get(pk=run.pk)
@@ -621,8 +619,7 @@ def collaborate(request, conversation_id):
                     status=202 if previous_request.status in ('queued', 'running') else 200)
         from .user_connections import user_uses_personal_keys
         uses_server_key = not user_uses_personal_keys(request.user)
-        budget_status = (RequestBudget.snapshot(request.user) if uses_server_key
-                         else budget_snapshot(request.user, uses_server_key=False))
+        budget_status = RequestBudget.snapshot(request.user, uses_server_key=uses_server_key)
         if not budget_status['remaining']:
             return JsonResponse({'error': '本小时模型调用额度已用完，问题已保存，可在额度恢复后继续。',
                                  'code': 'hourly_budget_exhausted'}, status=429)
@@ -1038,8 +1035,7 @@ def confirm_decision_brief(request, conversation_id):
             state['clarification_wait_ms'] = max(0, round((timezone.now() - task.updated_at).total_seconds() * 1000))
         run.decision_state = state
         run.input_context = context
-        confirm_budget = (RequestBudget.snapshot(request.user) if confirm_uses_server
-                          else budget_snapshot(request.user, uses_server_key=False))
+        confirm_budget = RequestBudget.snapshot(request.user, uses_server_key=confirm_uses_server)
         if not confirm_budget['remaining']:
             state['waiting_for_budget'] = True
             run.save(update_fields=['decision_state', 'input_context', 'updated_at'])
@@ -1342,7 +1338,7 @@ def _execute_team_run(run, *, context=None):
     try:
         connections = check_active()
         if (workflow == 'decision_v1' and run.decision_state.get('phase') == 'confirmed'
-                and not RequestBudget.snapshot(request.user)['remaining']):
+                and not RequestBudget.snapshot(request.user, uses_server_key=uses_server_key)['remaining']):
             raise RunStopped(BUDGET_WAIT_MESSAGE, 429)
         if run.acceptance_cases and 'python_stdio' not in readiness()['available_tools']:
             raise PlanToolsUnavailable(['python_stdio'])

@@ -4,6 +4,7 @@ from functools import wraps
 
 from django.db import IntegrityError, OperationalError, transaction
 from django.http import JsonResponse
+from django.utils import timezone
 
 from accounts.views import attempt_key, blocked, count_attempt
 from .connections import ConnectionError, ENDPOINTS, ProviderConnection
@@ -21,7 +22,7 @@ from .user_connections import (
     serialize_user_connection,
     user_connection_verified,
     user_team_mode,
-    verify_user_connection,
+    probe_user_connection,
 )
 
 
@@ -131,38 +132,37 @@ def save_user_connection_view(request):
     service_region = service_region.strip() or ('cn-beijing' if provider == 'qwen' else 'local-development')
     reasoning_effort = reasoning_effort.strip()
 
-    existing = UserProviderConnection.objects.filter(owner=request.user, provider=provider).first()
-    if raw_key:
-        api_key = raw_key
-    elif existing is not None:
-        try:
-            api_key = build_user_connection(existing).api_key
-        except ConnectionError as exc:
-            return JsonResponse({'error': str(exc)}, status=400)
-    else:
-        return JsonResponse({'error': '请填写 API 密钥。'}, status=400)
-
-    try:
-        connection = ProviderConnection(
-            provider=provider,
-            model=model,
-            api_key=api_key,
-            service_region=service_region,
-            reasoning_effort=reasoning_effort,
-            service_platform=service_platform,
-        )
-    except ConnectionError as exc:
-        return JsonResponse({'error': str(exc)}, status=400)
-
-    if provider == 'qwen':
-        from .provider import QWEN_TEXT_MODELS
-        if connection.model not in QWEN_TEXT_MODELS:
-            return JsonResponse({'error': '当前千问仅支持列表内已适配的文字模型，请从列表中选择。'}, status=400)
-
     with transaction.atomic():
         record = UserProviderConnection.objects.select_for_update().filter(
             owner=request.user, provider=provider
         ).first()
+        if raw_key:
+            api_key = raw_key
+        elif record is not None:
+            try:
+                api_key = build_user_connection(record).api_key
+            except ConnectionError as exc:
+                return JsonResponse({'error': str(exc)}, status=400)
+        else:
+            return JsonResponse({'error': '请填写 API 密钥。'}, status=400)
+
+        try:
+            connection = ProviderConnection(
+                provider=provider,
+                model=model,
+                api_key=api_key,
+                service_region=service_region,
+                reasoning_effort=reasoning_effort,
+                service_platform=service_platform,
+            )
+        except ConnectionError as exc:
+            return JsonResponse({'error': str(exc)}, status=400)
+
+        if provider == 'qwen':
+            from .provider import QWEN_TEXT_MODELS
+            if connection.model not in QWEN_TEXT_MODELS:
+                return JsonResponse({'error': '当前千问仅支持列表内已适配的文字模型，请从列表中选择。'}, status=400)
+
         keep_verified = (
             record is not None
             and record.verified_fingerprint == connection.fingerprint
@@ -229,12 +229,31 @@ def verify_user_connection_view(request, provider):
     record = UserProviderConnection.objects.filter(owner=request.user, provider=provider).first()
     if not record:
         return JsonResponse({'error': '请先保存该服务商的密钥与模型名称。'}, status=404)
+    # The provider request can outlive a key rotation. Publish its result only
+    # while the exact connection that was tested is still selected for this row.
+    provider_error = None
     try:
-        result = verify_user_connection(record)
-    except (ConnectionError, ProviderError) as exc:
+        sample_chars = probe_user_connection(record)
+    except ConnectionError as exc:
         return JsonResponse({'error': str(exc)}, status=502)
+    except ProviderError as exc:
+        provider_error = str(exc)
 
     with transaction.atomic():
+        current = UserProviderConnection.objects.select_for_update().filter(
+            pk=record.pk, connection_fingerprint=record.connection_fingerprint,
+        ).first()
+        if current is None:
+            return JsonResponse({'error': '测试期间连接配置已改变，请重新测试。'}, status=409)
+        if provider_error is not None:
+            current.verified_fingerprint = ''
+            current.verified_at = None
+            current.save(update_fields=['verified_fingerprint', 'verified_at', 'updated_at'])
+            return JsonResponse({'error': provider_error}, status=502)
+
+        current.verified_fingerprint = current.connection_fingerprint
+        current.verified_at = timezone.now()
+        current.save(update_fields=['verified_fingerprint', 'verified_at', 'updated_at'])
         verified_providers = [
             rec.provider for rec in UserProviderConnection.objects.filter(owner=request.user).order_by('provider')
             if user_connection_verified(rec)
@@ -246,12 +265,11 @@ def verify_user_connection_view(request, provider):
                 config.routes = auto_routes_from_providers(verified_providers[:3])
                 config.save(update_fields=['routes', 'updated_at'])
 
-    record.refresh_from_db()
-    return JsonResponse({
-        **result,
-        'connection': serialize_user_connection(record),
-        'settings': _settings_payload(request.user),
-    })
+        return JsonResponse({
+            'verified': True, 'verified_at': current.verified_at.isoformat(), 'sample_chars': sample_chars,
+            'connection': serialize_user_connection(current),
+            'settings': _settings_payload(request.user),
+        })
 
 
 @_api('POST')

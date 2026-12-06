@@ -32,9 +32,9 @@ class RequestBudget(models.Model):
     attempts = models.PositiveIntegerField(default=0)
 
     @classmethod
-    def snapshot(cls, user):
+    def snapshot(cls, user, *, uses_server_key=True):
         from .budget import budget_snapshot
-        return budget_snapshot(user)
+        return budget_snapshot(user, uses_server_key=uses_server_key)
 
 
 class GlobalRequestBudget(models.Model):

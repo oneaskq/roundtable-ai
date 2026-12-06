@@ -27,7 +27,7 @@ def room_for_mention(run, *, include_queued=False):
     return run.calls_used + queued + 1 + reserved <= run.max_calls
 
 
-def check_mention(run, target, connections, *, uses_server_key=True, verified_fingerprints=None):
+def check_mention(run, target, connections, *, uses_server_key, verified_fingerprints):
     from .member_address import member_connection
     from .team_views import _summary_for_owner
     state, task = run.decision_state, run.task

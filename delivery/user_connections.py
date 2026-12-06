@@ -10,7 +10,7 @@ from django.utils import timezone
 
 from .connections import ConnectionError, ENDPOINTS, ProviderConnection, QWEN_REGIONS, _cipher
 from .models import UserProviderConnection, UserTeamConfig
-from .provider import ProviderError, QWEN_TEXT_MODELS, generate_reply
+from .provider import QWEN_TEXT_MODELS, generate_reply
 from .team_config import ROLES
 
 
@@ -203,32 +203,16 @@ def resolve_personal_primary_connection(user):
     return ProviderConnection(provider='', model='', api_key=''), False
 
 
-def verify_user_connection(record):
+def probe_user_connection(record):
     """Run one explicit, bounded streaming check against the user's saved key."""
     connection = build_user_connection(record)
     if not connection.configured:
         raise ConnectionError('请先填写完整的服务商、模型名称和密钥。')
-    try:
-        reply = generate_reply(
-            [{'role': 'user', 'content': '请只回复“已连通”三个字，不要附加其他内容。'}],
-            connection=connection,
-            max_output_tokens=64,
-            on_text=lambda _fragment: None,
-            include_memories=False,
-        )
-    except ProviderError:
-        if record.verified_fingerprint:
-            record.verified_fingerprint = ''
-            record.verified_at = None
-            record.save(update_fields=['verified_fingerprint', 'verified_at', 'updated_at'])
-        raise
-    now = timezone.now()
-    record.connection_fingerprint = connection.fingerprint
-    record.verified_fingerprint = connection.fingerprint
-    record.verified_at = now
-    record.save(update_fields=['connection_fingerprint', 'verified_fingerprint', 'verified_at', 'updated_at'])
-    return {
-        'verified': True,
-        'verified_at': now.isoformat(),
-        'sample_chars': len(str(reply).strip()),
-    }
+    reply = generate_reply(
+        [{'role': 'user', 'content': '请只回复“已连通”三个字，不要附加其他内容。'}],
+        connection=connection,
+        max_output_tokens=64,
+        on_text=lambda _fragment: None,
+        include_memories=False,
+    )
+    return len(str(reply).strip())

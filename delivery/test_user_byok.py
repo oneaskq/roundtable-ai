@@ -112,6 +112,33 @@ class UserBYOKTests(TestCase):
         row = UserProviderConnection.objects.get(owner=self.alice, provider='deepseek')
         self.assertEqual(row.verified_fingerprint, '')
 
+    def check_rotation_during_verify(self, *, old_probe_fails):
+        provider = 'deepseek'
+        model = 'deepseek-chat'
+        self.save_and_verify(provider, model, 'sk-original-test-data')
+
+        def rotate_and_verify(*args, **kwargs):
+            self.save_and_verify(provider, model, 'sk-replacement-test-data')
+            if old_probe_fails:
+                raise ProviderError('旧连接不可用。')
+            return '已连通'
+
+        with patch('delivery.user_connections.generate_reply', side_effect=rotate_and_verify):
+            response = self.post('/api/model-settings/connections/deepseek/verify', {'confirm_cost': True})
+        self.assertEqual(response.status_code, 409, response.content)
+        record = UserProviderConnection.objects.get(owner=self.alice, provider=provider)
+        from .user_connections import build_user_connection
+        current = build_user_connection(record)
+        self.assertEqual(current.api_key, 'sk-replacement-test-data')
+        self.assertEqual(record.connection_fingerprint, current.fingerprint)
+        self.assertEqual(record.verified_fingerprint, current.fingerprint)
+
+    def test_old_success_cannot_overwrite_rotated_key_verification(self):
+        self.check_rotation_during_verify(old_probe_fails=False)
+
+    def test_old_failure_cannot_clear_rotated_key_verification(self):
+        self.check_rotation_during_verify(old_probe_fails=True)
+
     def test_qwen_validation_and_model_discovery(self):
         bad_region = self.post('/api/model-settings/connections', {
             'provider': 'qwen',
@@ -144,8 +171,14 @@ class UserBYOKTests(TestCase):
         self.assertEqual(ds_models.json()['models'], ['deepseek-chat', 'deepseek-reasoner'])
         lm.assert_called_once()
 
-    @override_settings(GLOBAL_HOURLY_REQUEST_LIMIT=1)
     def test_personal_byok_team_runs_end_to_end_and_bypasses_shared_global_budget(self):
+        self.check_personal_discussion(clarification=False)
+
+    def test_personal_mention_and_confirmed_discussion_survive_exhausted_global_budget(self):
+        self.check_personal_discussion(clarification=True)
+
+    @override_settings(GLOBAL_HOURLY_REQUEST_LIMIT=1)
+    def check_personal_discussion(self, *, clarification):
         # Cannot switch to personal mode before 2 providers are verified.
         self.assertEqual(self.post('/api/model-settings/team', {'mode': 'personal'}).status_code, 400)
 
@@ -197,8 +230,11 @@ class UserBYOKTests(TestCase):
             conn = kwargs['connection']
             used_keys.add((conn.provider, conn.api_key))
             stage = AgentStep.objects.get(status='running').role
+            if stage.startswith('mention_'):
+                self.assertEqual(conn.api_key, 'sk-alice-kimi-key-0002')
+                return json.dumps({'reply': '我会先比较费用。'})
             val = fixture(stage)
-            if stage == 'clarifier':
+            if stage == 'clarifier' and not clarification:
                 val['questions'] = []
             elif stage == 'review_p1':
                 val['findings'][0]['claim_id'] = 'P2C1'
@@ -212,6 +248,22 @@ class UserBYOKTests(TestCase):
 
         with patch('delivery.decision_team_engine.generate_reply', side_effect=fake_reply):
             self.assertIsNotNone(process_next_run())
+            if clarification:
+                run = TeamRun.objects.get(task=task)
+                self.assertEqual(run.status, 'awaiting_input')
+                queued = self.post(f'/api/conversations/{chat.id}/team-messages', {
+                    'run_id': str(run.id), 'client_request_id': str(uuid.uuid4()),
+                    'content': 'Kimi 怎么看？', 'target_provider': 'kimi', 'intent': 'clarification_mention',
+                })
+                self.assertEqual(queued.status_code, 201, queued.content)
+                self.assertEqual(process_next_run(), run.id)
+                self.assertEqual(run.interjections.get().status, 'answered')
+                confirmed = self.post(f'/api/conversations/{chat.id}/confirm-decision', {
+                    'run_id': str(run.id), 'answer': '优先成本。', 'confirm_continue': True,
+                    'expected_max_calls': run.max_calls,
+                })
+                self.assertEqual(confirmed.status_code, 202, confirmed.content)
+                self.assertEqual(process_next_run(), run.id)
 
         run = TeamRun.objects.get(task=task)
         self.assertEqual(run.status, 'completed')
