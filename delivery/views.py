@@ -15,7 +15,7 @@ from workspace.models import Artifact, Conversation, Message, Task, TaskEvent
 from workspace.views import lock_conversation
 from .catalog import capability_catalog, chat_available, connection_revision, connection_summary, current_connection
 from .delivery_formats import delivery_format_offer
-from .provider import ProviderError, generate_reply
+from .provider import ProviderError, generate_reply, usage_tracking
 from .models import AgentStep, RequestBudget, TeamRun
 
 
@@ -334,6 +334,13 @@ def respond(request, conversation_id):
                 entry['_provider_context'] = item.provider_context
             context.append(entry)
 
+    usage = None
+
+    def reply_response(payload, status=200):
+        if usage:
+            payload['usage'] = usage
+        return JsonResponse(payload, status=status)
+
     def acceptance_changed():
         # Called inside a transaction holding the conversation lock. Keep a
         # paused/replaced execution intact and never preserve an untested reply.
@@ -341,7 +348,7 @@ def respond(request, conversation_id):
         if Task.objects.filter(id=task.id, status='running', execution_id=execution_id).update(
                 status='failed', execution_id=None, updated_at=timezone.now()):
             TaskEvent.objects.create(task=task, kind='error', content=reason)
-        return JsonResponse({'error': reason, 'code': 'acceptance_changed'}, status=409)
+        return reply_response({'error': reason, 'code': 'acceptance_changed'}, status=409)
 
     with transaction.atomic():
         current_conversation = lock_conversation(request.user, conversation_id)
@@ -351,19 +358,23 @@ def respond(request, conversation_id):
             return JsonResponse({'error': '任务已暂停或结束，未发起本次模型请求。'}, status=409)
     try:
         from workspace.personal_memory import memory_context
-        with memory_context(request.user.pk, context[-1]['content']):
+        with usage_tracking() as tracker, memory_context(request.user.pk, context[-1]['content']):
             content = generate_reply(context, connection=connection)
+            usage = getattr(content, 'usage', None)
     except ProviderError as error:
+        usage = tracker.snapshot()
+        if usage:
+            usage.pop('calls_with_usage')
         with transaction.atomic():
             if Task.objects.filter(id=task.id, status='running', execution_id=execution_id).update(status='failed', execution_id=None, updated_at=timezone.now()):
                 TaskEvent.objects.create(task=task, kind='error', content=str(error))
-        return JsonResponse({'error': str(error)}, status=502)
+        return reply_response({'error': str(error)}, status=502)
     current = current_connection()
     if current.fingerprint != connection.fingerprint or not chat_available(current):
         with transaction.atomic():
             if Task.objects.filter(id=task.id, status='running', execution_id=execution_id).update(status='failed', execution_id=None, updated_at=timezone.now()):
                 TaskEvent.objects.create(task=task, kind='error', content='模型连接或验收状态已改变，本次结果未保存；服务方可能已计费。请确认连接后再试。')
-        return JsonResponse({'error': '模型连接或验收状态已改变，本次结果未保存；服务方可能已计费。'}, status=409)
+        return reply_response({'error': '模型连接或验收状态已改变，本次结果未保存；服务方可能已计费。'}, status=409)
     with transaction.atomic():
         current_conversation = lock_conversation(request.user, conversation_id)
         if current_conversation.acceptance_cases:
@@ -371,7 +382,7 @@ def respond(request, conversation_id):
         # Atomic status claim ensures a pause while the provider ran wins over late results.
         changed = Task.objects.filter(id=task.id, status='running', execution_id=execution_id).update(status='completed', execution_id=None, updated_at=timezone.now())
         if not changed:
-            return JsonResponse({'error': '任务已暂停或结束，本次模型结果未写入。'}, status=409)
+            return reply_response({'error': '任务已暂停或结束，本次模型结果未写入。'}, status=409)
         message = Message.objects.create(conversation=conversation, role='assistant', content=str(content),
                                          provider_context=getattr(content, 'continuation', ''))
         Artifact.objects.create(task=task, owner=request.user, name='圆桌回复.md', content=content)
@@ -379,7 +390,5 @@ def respond(request, conversation_id):
         conversation.updated_at = timezone.now()
         conversation.save(update_fields=['updated_at'])
         task.refresh_from_db()
-    payload = {'message': {'id': str(message.id), 'role': 'assistant', 'content': content}, 'task': task_data(task)}
-    if getattr(content, 'usage', None):
-        payload['usage'] = content.usage
-    return JsonResponse(payload)
+    return reply_response({'message': {'id': str(message.id), 'role': 'assistant', 'content': content},
+                           'task': task_data(task)})

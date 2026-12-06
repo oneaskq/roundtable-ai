@@ -144,14 +144,13 @@ def process_waiting_mention():
                 claim = _claim(item)
             if claim is None:
                 return run_id
-            mention_usage = None
-            try:
-                from workspace.personal_memory import memory_context
-                with memory_context(owner, item.run.task.goal + '\n' + item.content), usage_tracking() as tracker:
-                    reply, failure = _reply(item, *claim), ''
-                    mention_usage = tracker.snapshot()
-            except ProviderError as error:
-                reply, failure = '', str(error)
+            from workspace.personal_memory import memory_context
+            with usage_tracking() as tracker:
+                try:
+                    with memory_context(owner, item.run.task.goal + '\n' + item.content):
+                        reply, failure = _reply(item, *claim), ''
+                except ProviderError as error:
+                    reply, failure = '', str(error)
             with transaction.atomic():
                 item = _locked_item(item_id, owner, conversation_id)
                 if not item or item.status != 'mention_running':
@@ -160,16 +159,15 @@ def process_waiting_mention():
                     check_mention(item.run, item.target_provider, run_connections(item.run))
                 except (ConnectionError, ProviderError) as error:
                     failure = str(error)
+                if mention_usage := tracker.snapshot():
+                    state = dict(item.run.decision_state or {})
+                    state['token_usage'] = merge_token_usage(state.get('token_usage'), mention_usage)
+                    TeamRun.objects.filter(pk=run_id).update(decision_state=state, updated_at=timezone.now())
                 if failure:
                     _fail(item, failure)
                 else:
                     order = item.run.discussion_counter + 1
-                    updates = {'discussion_counter': order, 'updated_at': timezone.now()}
-                    if mention_usage:
-                        state = dict(item.run.decision_state or {})
-                        state['token_usage'] = merge_token_usage(state.get('token_usage'), mention_usage)
-                        updates['decision_state'] = state
-                    TeamRun.objects.filter(pk=run_id).update(**updates)
+                    TeamRun.objects.filter(pk=run_id).update(discussion_counter=order, updated_at=timezone.now())
                     item.run.steps.filter(role=_role(item), status='running').update(
                         status='completed', output=reply, public_order=order, updated_at=timezone.now())
                     item.status = 'answered'

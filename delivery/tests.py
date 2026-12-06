@@ -127,6 +127,17 @@ class DeliveryTests(TestCase):
         self.assertFalse(Artifact.objects.exists())
         self.assertFalse(Message.objects.filter(role='assistant').exists())
 
+    @override_settings(AI_MODEL='test/model', AI_GATEWAY_API_KEY='fake', SERVICE_REGION='test')
+    def test_truncated_reply_returns_usage_without_saving_partial_text(self):
+        self.approve_chat()
+        limited = {'choices': [{'message': {'content': '半句'}, 'finish_reason': 'length'}],
+                   'usage': {'prompt_tokens': 100, 'completion_tokens': 80}}
+        with patch('delivery.provider._request', return_value=limited):
+            response = self.post(f'conversations/{self.conversation.id}/respond', {'confirm_cost': True})
+        self.assertEqual(response.status_code, 502)
+        self.assertEqual(response.json()['usage'], {'prompt_tokens': 100, 'completion_tokens': 80, 'total_tokens': 180})
+        self.assertFalse(Message.objects.filter(role='assistant').exists())
+
     def test_anonymous_and_invalid_body(self):
         self.assertEqual(self.client.post(f'/api/tasks/{self.task.id}/transition', '[]', content_type='application/json').status_code, 400)
         self.client.logout()

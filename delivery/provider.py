@@ -160,10 +160,8 @@ class TokenUsageTracker:
         self._totals = {'prompt_tokens': 0, 'completion_tokens': 0, 'total_tokens': 0,
                         'reasoning_tokens': 0, 'cached_tokens': 0, 'calls_with_usage': 0}
 
-    def add(self, usage):
-        parsed = _parse_usage(usage)
-        if not parsed:
-            return
+    def add(self, parsed):
+        """Add the normalized counts for one provider request."""
         with self._lock:
             self._totals['prompt_tokens'] += parsed['prompt_tokens']
             self._totals['completion_tokens'] += parsed['completion_tokens']
@@ -472,7 +470,7 @@ def _unpack_structured_hanzi(raw, low, high):
                             diagnostic_code='structured_validation_failed') from None
 
 
-def _stream_reply(connection, payload, on_text, *, preserve_reasoning=False):
+def _stream_reply(connection, payload, on_text, *, preserve_reasoning=False, on_usage=None):
     """Consume provider SSE once; publish only content deltas, never reasoning."""
     payload = {**payload, 'stream': True}
     if connection.provider in ('deepseek', 'qwen', 'kimi'):
@@ -494,11 +492,13 @@ def _stream_reply(connection, payload, on_text, *, preserve_reasoning=False):
         if done:
             raise ValueError('event after done')
         document = json.loads(data)
-        if not isinstance(document, dict) or document.get('error'):
+        if not isinstance(document, dict):
             raise ValueError('invalid stream event')
         parsed_usage = _parse_usage(document.get('usage'))
         if parsed_usage is not None:
             stream_usage = parsed_usage
+        if document.get('error'):
+            raise ValueError('invalid stream event')
         choices = document.get('choices')
         if not isinstance(choices, list) or len(choices) > 1:
             raise ValueError('invalid stream choices')
@@ -529,11 +529,7 @@ def _stream_reply(connection, payload, on_text, *, preserve_reasoning=False):
             on_text(text)
         reason = choice.get('finish_reason')
         if reason is not None:
-            if reason == 'length':
-                raise ProviderError('模型达到本次输出上限，草稿未完成；本次没有自动重试。',
-                                    diagnostic_code='output_limit')
-            if reason != 'stop':
-                raise ProviderError('模型没有返回完整文本；本次未标记完成。')
+            # A usage-only event can follow the final choice, even on truncation.
             finish = reason
 
     try:
@@ -575,6 +571,11 @@ def _stream_reply(connection, payload, on_text, *, preserve_reasoning=False):
                     continue
                 else:
                     raise ValueError('invalid stream line')
+        if finish == 'length':
+            raise ProviderError('模型达到本次输出上限，草稿未完成；本次没有自动重试。',
+                                diagnostic_code='output_limit')
+        if finish is not None and finish != 'stop':
+            raise ProviderError('模型没有返回完整文本；本次未标记完成。')
         if not done or finish != 'stop' or not ''.join(parts).strip():
             raise ProviderError('模型回复中断，草稿未完成；本次没有自动重试。',
                                 diagnostic_code='invalid_stream')
@@ -592,6 +593,9 @@ def _stream_reply(connection, payload, on_text, *, preserve_reasoning=False):
         raise ProviderError('模型服务连接失败或超时；本次没有自动重试。', diagnostic_code='transport_error') from None
     except (UnicodeError, ValueError, TypeError, KeyError, IndexError, RecursionError):
         raise ProviderError('模型流式响应格式无效；本次未标记完成。', diagnostic_code='invalid_stream') from None
+    finally:
+        if on_usage is not None and stream_usage is not None:
+            on_usage(stream_usage)
 
 
 def generate_reply(messages, connection=None, *, max_output_tokens=None, system_instruction=None, on_text=None,
@@ -631,6 +635,7 @@ def generate_reply(messages, connection=None, *, max_output_tokens=None, system_
     payload = _payload(connection, prepared, max_output_tokens, fast_reasoning=fast_reasoning)
     if response_format:
         payload['response_format'] = response_format
+    tracker = _active_usage_tracker.get()
     try:
         if on_text is not None:
             if not callable(on_text):
@@ -638,13 +643,17 @@ def generate_reply(messages, connection=None, *, max_output_tokens=None, system_
             # Never expose raw JSON fragments as a draft. Publish the complete,
             # locally validated answer once instead.
             stream_callback = (lambda _fragment: None) if response_format else on_text
-            message = _stream_reply(connection, payload, stream_callback,
+            message = _stream_reply(connection, payload, stream_callback, on_usage=tracker.add if tracker else None,
                                     preserve_reasoning=_preserves_thinking(connection) and system_instruction is None)
+            usage = message.pop('_usage', None)
             result = {'choices': [{'message': message, 'finish_reason': 'stop'}]}
         else:
             result = _request(connection, '/chat/completions', payload,
                               timeout=120 if _preserves_thinking(connection) or
                               qwen_thinking_enabled(connection) or _deepseek_thinking_enabled(connection) else 50)
+            usage = _parse_usage(result.get('usage'))
+            if tracker is not None and usage is not None:
+                tracker.add(usage)
     except ProviderError as error:
         if response_format:
             error.response_format = response_format
@@ -673,7 +682,6 @@ def generate_reply(messages, connection=None, *, max_output_tokens=None, system_
                 raise
             if on_text is not None:
                 on_text(content)
-        usage = message.pop('_usage', None) if on_text is not None else _parse_usage(result.get('usage'))
         continuation = ''
         if _preserves_thinking(connection) and system_instruction is None:
             if (message.get('role') != 'assistant'
@@ -690,7 +698,7 @@ def generate_reply(messages, connection=None, *, max_output_tokens=None, system_
                               effective_system_instruction=prepared[0]['content'] if response_format else None,
                               response_format=response_format, thinking_observed=thinking_observed,
                               usage=usage)
-        record_reply_usage(reply)
+        reply._usage_recorded = tracker is not None
         return reply
     except ConnectionError as error:
         raise ProviderError(str(error)) from None

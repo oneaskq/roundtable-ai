@@ -155,7 +155,7 @@ def run_file_team(context, connections, before_step, after_step, *, after_check=
     if bundle is not None and report['passed']:
         review = invoke('verifier', {'review': outputs['reviewer'], 'final_draft': bundle,
                                     'system_checks': report}, ROLE_INSTRUCTIONS['verifier'],
-                        covered_contents=prior_covered)
+                        covered_contents=(outputs['reviewer'],))
         try:
             _require_approved(review)
             return FileTeamResult(bundle, report)
@@ -166,14 +166,14 @@ def run_file_team(context, connections, before_step, after_step, *, after_check=
     corrected = invoke('repair', {'candidate': raw, 'review': outputs['reviewer'],
                                  'system_checks': report, 'final_review': review or '静态检查未通过，尚未进行模型核验。'},
                        '你负责唯一一次修订。根据系统实际检查和审查意见修复候选文件，保留正确内容，不能通过隐去问题声称完成。' + FILE_SCHEMA + testing,
-                       large=True, covered_contents=prior_covered)
+                       large=True, covered_contents=(outputs['reviewer'],))
     bundle, report = validate('repair', corrected)
     if bundle is None or not report['passed']:
         raise TeamReviewError('一次修订后文件检查仍未通过；已保留草稿和检查记录，请查看问题后继续修改。',
                               bundle=latest_bundle, validation=latest_validation)
     review = invoke('recheck', {'review': outputs['reviewer'], 'final_draft': bundle,
                                'system_checks': report}, ROLE_INSTRUCTIONS['verifier'],
-                    covered_contents=prior_covered)
+                    covered_contents=(outputs['reviewer'],))
     try:
         _require_approved(review)
     except TeamReviewError:
