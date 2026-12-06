@@ -28,6 +28,30 @@
     return anchor;
   }
 
+  function findItalicClose(text, start) {
+    let cursor = start;
+    while (cursor < text.length) {
+      const ch = text[cursor];
+      if (ch === "\\" && cursor + 1 < text.length) { cursor += 2; continue; }
+      if (ch === "`") {
+        let len = 1;
+        while (text[cursor + len] === "`") len++;
+        const close = text.indexOf("`".repeat(len), cursor + len);
+        cursor = close >= 0 ? close + len : cursor + len;
+        continue;
+      }
+      if (ch === "*" && text[cursor + 1] === "*") {
+        const close = text.indexOf("**", cursor + 2);
+        if (close > cursor + 2) { cursor = close + 2; continue; }
+      }
+      if (ch === "*" && text[cursor + 1] !== "*" && !/\s/.test(text[cursor - 1] || "")) {
+        return cursor;
+      }
+      cursor++;
+    }
+    return -1;
+  }
+
   function appendInline(parent, text, depth = 0) {
     if (depth > 8) { parent.append(document.createTextNode(text)); return; }
     let index = 0;
@@ -35,7 +59,7 @@
     const flush = () => { if (plain) { parent.append(document.createTextNode(plain)); plain = ""; } };
     while (index < text.length) {
       const char = text[index];
-      if (char === "\\" && /[\\`*_[\]{}()#+.!>~-]/.test(text[index + 1] || "")) {
+      if (char === "\\" && /[\\`*_[\]{}()#+.!>~|-]/.test(text[index + 1] || "")) {
         plain += text[index + 1]; index += 2; continue;
       }
       if (char === "\n") { flush(); parent.append(node("br")); index++; continue; }
@@ -53,6 +77,14 @@
         }
         plain += delimiter; index += length; continue;
       }
+      if (char === "*" && text[index + 1] === "*" && text[index + 2] === "*" && text[index + 3] !== "*") {
+        const end = text.indexOf("***", index + 3);
+        if (end > index + 3) {
+          flush(); const strong = node("strong"); const em = node("em");
+          appendInline(em, text.slice(index + 3, end), depth + 1);
+          strong.append(em); parent.append(strong); index = end + 3; continue;
+        }
+      }
       if ((char === "*" || char === "_") && text[index + 1] === char) {
         const delimiter = char + char;
         const end = text.indexOf(delimiter, index + 2);
@@ -60,6 +92,22 @@
           flush(); const strong = node("strong");
           appendInline(strong, text.slice(index + 2, end), depth + 1);
           parent.append(strong); index = end + 2; continue;
+        }
+      }
+      if (char === "*" && text[index + 1] !== "*" && !/\s/.test(text[index + 1] || "")) {
+        const end = findItalicClose(text, index + 1);
+        if (end > index + 1) {
+          flush(); const em = node("em");
+          appendInline(em, text.slice(index + 1, end), depth + 1);
+          parent.append(em); index = end + 1; continue;
+        }
+      }
+      if (char === "~" && text[index + 1] === "~") {
+        const end = text.indexOf("~~", index + 2);
+        if (end > index + 2) {
+          flush(); const del = node("del");
+          appendInline(del, text.slice(index + 2, end), depth + 1);
+          parent.append(del); index = end + 2; continue;
         }
       }
       // A bounded label scan prevents repeated unmatched '[' from doing quadratic work.
@@ -130,7 +178,58 @@
   const heading = (line) => line.match(/^ {0,3}(#{1,6})\s+(.+)$/);
   const rule = (line) => /^ {0,3}(?:(?:\*\s*){3,}|(?:-\s*){3,}|(?:_\s*){3,})$/.test(line);
   const quote = (line) => /^ {0,3}> ?/.test(line);
-  const startsBlock = (line) => !line.trim() || fence(line) || heading(line) || rule(line) || listItem(line) || quote(line);
+
+  function splitTableRow(line) {
+    let trimmed = line.trim();
+    if (!trimmed || !trimmed.includes("|")) return null;
+    if (trimmed.startsWith("|")) trimmed = trimmed.slice(1);
+    if (trimmed.endsWith("|")) {
+      let slashes = 0;
+      for (let i = trimmed.length - 2; i >= 0 && trimmed[i] === "\\"; i--) slashes++;
+      if (slashes % 2 === 0) trimmed = trimmed.slice(0, -1);
+    }
+    const cells = [];
+    let current = "";
+    for (let i = 0; i < trimmed.length; i++) {
+      if (trimmed[i] === "\\" && trimmed[i + 1] === "|") {
+        current += "|"; i++; continue;
+      }
+      if (trimmed[i] === "|") {
+        cells.push(current.trim());
+        current = "";
+        continue;
+      }
+      current += trimmed[i];
+    }
+    cells.push(current.trim());
+    return cells;
+  }
+
+  function tableAlignments(line) {
+    if (!line || !line.includes("|")) return null;
+    const cells = splitTableRow(line);
+    if (!cells || !cells.length || cells.length > 32) return null;
+    const aligns = [];
+    for (const cell of cells) {
+      if (!/^:?-+:?$/.test(cell)) return null;
+      const left = cell.startsWith(":");
+      const right = cell.endsWith(":");
+      aligns.push(left && right ? "center" : right ? "right" : left ? "left" : "");
+    }
+    return aligns;
+  }
+
+  function tableStart(headerLine, dividerLine) {
+    if (!headerLine || !dividerLine || !headerLine.includes("|")) return null;
+    if (fence(headerLine) || heading(headerLine) || rule(headerLine) || listItem(headerLine) || quote(headerLine)) return null;
+    const aligns = tableAlignments(dividerLine);
+    if (!aligns) return null;
+    const headers = splitTableRow(headerLine);
+    if (!headers || headers.length !== aligns.length) return null;
+    return {headers, aligns};
+  }
+
+  const startsBlock = (line, nextLine = "") => !line.trim() || fence(line) || heading(line) || rule(line) || listItem(line) || quote(line) || Boolean(tableStart(line, nextLine));
 
   function evidenceIndex(decision) {
     const evidence = new Map();
@@ -216,6 +315,48 @@
         while (index < lines.length && quote(lines[index])) quoted.push(lines[index++].replace(/^ {0,3}> ?/, ""));
         const element = node("blockquote"); element.append(blocks(quoted, depth + 1)); result.append(element); continue;
       }
+      const table = tableStart(line, lines[index + 1]);
+      if (table) {
+        index += 2;
+        const rows = [];
+        while (index < lines.length && rows.length < 500) {
+          const rowLine = lines[index];
+          if (!rowLine.trim() || !rowLine.includes("|") || fence(rowLine) || heading(rowLine) || rule(rowLine) || quote(rowLine) ||
+              (!rowLine.trimStart().startsWith("|") && listItem(rowLine))) break;
+          const parsed = splitTableRow(rowLine);
+          if (!parsed) break;
+          rows.push(parsed);
+          index++;
+        }
+        const wrap = node("div", "message-table-wrap");
+        const tableEl = node("table", "message-table");
+        const thead = node("thead");
+        const headRow = node("tr");
+        table.headers.forEach((cell, col) => {
+          const th = node("th", table.aligns[col] ? `align-${table.aligns[col]}` : "");
+          th.setAttribute("scope", "col");
+          appendInline(th, cell);
+          headRow.append(th);
+        });
+        thead.append(headRow);
+        tableEl.append(thead);
+        if (rows.length) {
+          const tbody = node("tbody");
+          for (const row of rows) {
+            const tr = node("tr");
+            for (let col = 0; col < table.aligns.length; col++) {
+              const td = node("td", table.aligns[col] ? `align-${table.aligns[col]}` : "");
+              appendInline(td, row[col] ?? "");
+              tr.append(td);
+            }
+            tbody.append(tr);
+          }
+          tableEl.append(tbody);
+        }
+        wrap.append(tableEl);
+        result.append(wrap);
+        continue;
+      }
       const first = listItem(line);
       if (first) {
         const ordered = /^\d/.test(first[1]);
@@ -232,7 +373,7 @@
             match.suffix === matches[0].suffix) ? matches[0] : null;
           if (reference) index += reference.parts.length - 1;
           const content = [reference ? reference.line : item[2]];
-          while (index < lines.length && /^ {2,}\S/.test(lines[index]) && !startsBlock(lines[index])) content.push(lines[index++].trimStart());
+          while (index < lines.length && /^ {2,}\S/.test(lines[index]) && !startsBlock(lines[index], lines[index + 1])) content.push(lines[index++].trimStart());
           const element = node("li");
           appendInline(element, content.join("\n"));
           if (reference) {
@@ -244,7 +385,7 @@
         result.append(list); continue;
       }
       const paragraph = [line]; index++;
-      while (index < lines.length && !startsBlock(lines[index])) paragraph.push(lines[index++]);
+      while (index < lines.length && !startsBlock(lines[index], lines[index + 1])) paragraph.push(lines[index++]);
       const element = node("p"); appendInline(element, paragraph.join("\n")); result.append(element);
     }
     return result;

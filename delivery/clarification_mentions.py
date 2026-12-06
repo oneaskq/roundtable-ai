@@ -11,7 +11,7 @@ from .acceptance_cases import case_revision
 from .connections import ConnectionError
 from .decision_team_engine import _call, _decision_conversation, _text
 from .models import AgentStep, RequestBudget, TeamInterjection, TeamRun
-from .provider import ProviderError
+from .provider import ProviderError, merge_token_usage, usage_tracking
 from .team_engine import MAX_PACKET_CHARS, _json
 
 
@@ -144,10 +144,12 @@ def process_waiting_mention():
                 claim = _claim(item)
             if claim is None:
                 return run_id
+            mention_usage = None
             try:
                 from workspace.personal_memory import memory_context
-                with memory_context(owner, item.run.task.goal + '\n' + item.content):
+                with memory_context(owner, item.run.task.goal + '\n' + item.content), usage_tracking() as tracker:
                     reply, failure = _reply(item, *claim), ''
+                    mention_usage = tracker.snapshot()
             except ProviderError as error:
                 reply, failure = '', str(error)
             with transaction.atomic():
@@ -162,7 +164,12 @@ def process_waiting_mention():
                     _fail(item, failure)
                 else:
                     order = item.run.discussion_counter + 1
-                    TeamRun.objects.filter(pk=run_id).update(discussion_counter=order, updated_at=timezone.now())
+                    updates = {'discussion_counter': order, 'updated_at': timezone.now()}
+                    if mention_usage:
+                        state = dict(item.run.decision_state or {})
+                        state['token_usage'] = merge_token_usage(state.get('token_usage'), mention_usage)
+                        updates['decision_state'] = state
+                    TeamRun.objects.filter(pk=run_id).update(**updates)
                     item.run.steps.filter(role=_role(item), status='running').update(
                         status='completed', output=reply, public_order=order, updated_at=timezone.now())
                     item.status = 'answered'

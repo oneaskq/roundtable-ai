@@ -63,7 +63,8 @@ def recent_round_usage(owner):
                                   finished_at__isnull=False, calls_used__gt=0).order_by('-finished_at', '-id').values(
         'delivery_mode', 'workflow', 'created_at', 'finished_at', 'calls_used',
         'decision_state__direct_provider', 'decision_state__direct_participant',
-        'decision_state__selected_members', 'decision_state__participants')[:40]
+        'decision_state__selected_members', 'decision_state__participants',
+        'decision_state__token_usage')[:40]
     examples = {}
     for row in rows:
         roster = row['decision_state__selected_members'] or row['decision_state__participants'] or []
@@ -84,8 +85,12 @@ def recent_round_usage(owner):
         key = row['workflow'], row['delivery_mode'], single, tuple(models)
         seconds = round((row['finished_at'] - row['created_at']).total_seconds())
         if key not in examples and seconds >= 0:
-            examples[key] = {'workflow': row['workflow'], 'mode': row['delivery_mode'], 'single': single, 'models': models,
-                             'calls': row['calls_used'], 'seconds': seconds}
+            entry = {'workflow': row['workflow'], 'mode': row['delivery_mode'], 'single': single, 'models': models,
+                     'calls': row['calls_used'], 'seconds': seconds}
+            token_usage = row['decision_state__token_usage']
+            if isinstance(token_usage, dict) and type(token_usage.get('total_tokens')) is int and token_usage['total_tokens'] > 0:
+                entry['total_tokens'] = token_usage['total_tokens']
+            examples[key] = entry
     return list(examples.values())
 
 
@@ -374,4 +379,7 @@ def respond(request, conversation_id):
         conversation.updated_at = timezone.now()
         conversation.save(update_fields=['updated_at'])
         task.refresh_from_db()
-    return JsonResponse({'message': {'id': str(message.id), 'role': 'assistant', 'content': content}, 'task': task_data(task)})
+    payload = {'message': {'id': str(message.id), 'role': 'assistant', 'content': content}, 'task': task_data(task)}
+    if getattr(content, 'usage', None):
+        payload['usage'] = content.usage
+    return JsonResponse(payload)

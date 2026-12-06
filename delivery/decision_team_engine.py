@@ -22,7 +22,8 @@ from .provider import ProviderError, generate_reply
 from .public_research import declines_public_search, lookup_public_sources, research_note, suggested_query
 from .review_groups import finding_groups
 from .team_config import MAX_OUTPUT_TOKENS
-from .team_engine import MAX_PACKET_CHARS, _json, _public_context, _public_output, _unique_object, _require_supported_review_claims
+from .team_engine import (MAX_PACKET_CHARS, _compact_discussion, _json, _public_context,
+                          _public_output, _unique_object, _require_supported_review_claims)
 
 
 VERSION = 'decision-v1'
@@ -812,7 +813,8 @@ reason 是直接发给那位成员的一两句：指出对应观点的具体条�
         value = call(stage, '交叉核验 · ' + part['label'], part['role'],
                      {'conversation': public, 'brief': state['brief'], 'other_analyses': others,
                       'review_targets': {key: member_labels[c['author']] for key, c in eligible.items()},
-                      'discussion': discussion, 'sources': base_packet['sources']}, review_prompt, new_messages)
+                      'discussion': _compact_discussion(discussion, [a['recommendation'] for a in others]),
+                      'sources': base_packet['sources']}, review_prompt, new_messages)
         linked = _linked_findings(value, part, eligible, state, source_map, len(findings), stage)
         findings.extend(linked)
         state['reviews'] = findings.copy()
@@ -848,11 +850,15 @@ reason 直接回答对方刚才的具体理由，一两句说清你因此会改�
             continue
         new_messages = discussion_step(stage)
         targets = {f['id']: member_labels[f['reviewer']] for f in target}
+        own_analysis = next(a for a in analyses if a['participant'] == part['id'])
         value = call(stage, '回应质疑 · ' + part['label'], part['role'],
                      {'conversation': public, 'brief': state['brief'],
-                      'own_analysis': next(a for a in analyses if a['participant'] == part['id']),
+                      'own_analysis': own_analysis,
                       'findings': target, 'response_targets': targets, 'evidence': state['evidence'],
-                      'sources': base_packet['sources'], 'discussion': discussion}, response_prompt, new_messages)
+                      'sources': base_packet['sources'],
+                      'discussion': _compact_discussion(discussion, [own_analysis['recommendation']],
+                                                        covered_finding_ids=[f['id'] for f in target])},
+                     response_prompt, new_messages)
         answers = _responses(value, part['id'], findings, state, source_map)
         responses.extend(answers)
         state['responses'] = responses.copy()
@@ -881,7 +887,7 @@ reason 直接回答对方刚才的具体理由，一两句说清你因此会改�
                      {'conversation': public, 'brief': state['brief'], 'claim': claim,
                       'review_targets': {claim['id']: author['label']}, 'response': item,
                       'evidence': state['evidence'], 'sources': base_packet['sources'],
-                      'discussion': discussion}, review_prompt, new_messages)
+                      'discussion': _compact_discussion(discussion, [item['reason']])}, review_prompt, new_messages)
         extra = _linked_findings(value, reviewer, {claim['id']: claim}, state, source_map, len(findings), 'extra_review')
         extra_responses = []
         if extra:
@@ -890,7 +896,8 @@ reason 直接回答对方刚才的具体理由，一两句说清你因此会改�
                          {'conversation': public, 'brief': state['brief'], 'findings': extra,
                           'response_targets': {f['id']: reviewer['label'] for f in extra},
                           'evidence': state['evidence'], 'sources': base_packet['sources'],
-                          'discussion': discussion}, response_prompt, new_messages)
+                          'discussion': _compact_discussion(discussion, covered_finding_ids=[f['id'] for f in extra])},
+                         response_prompt, new_messages)
             extra_responses = _responses(value, author['id'], extra, state, source_map)
             if extra_responses:
                 updated_opinion = _final_opinion(value, author['id'])
@@ -951,7 +958,8 @@ status 和 evidence_ids 必须与该主张的核验记录相符，系统将展�
                   'conflicting_claim_groups': [basis['claim_ids'] for basis in conflicting_basis],
                   'unlinked_review_counts': state.get('unlinked_review_counts', {}),
                   'extra_round': state['extra_round'], 'evidence': state['evidence'],
-                  'discussion': discussion}, summary_prompt, new_messages)
+                  'discussion': _compact_discussion(discussion, drop_roles=('独立分析', '交叉核验', '回应质疑'))},
+                 summary_prompt, new_messages)
     if pending_user_messages:
         state['unresolved'].append(f'讨论结束时，还有 {len(pending_user_messages)} 条用户插话未收到直接答复。')
     state['summary'] = {'recommendation': _text(value.get('recommendation', ''), '最终建议', 3000, required=True)}
