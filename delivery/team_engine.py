@@ -7,7 +7,7 @@ import json
 import re
 
 from .connections import ProviderConnection
-from .provider import ProviderError, generate_reply
+from .provider import ProviderError, generate_reply, record_reply_usage
 from .team_config import MAX_OUTPUT_TOKENS, ROLES
 from .text_guidance import text_guidance_for_context
 
@@ -92,12 +92,43 @@ def _public_context(context):
 
 
 def _public_output(output):
+    record_reply_usage(output)
     if not isinstance(output, str) or not output.strip():
         raise ProviderError('团队成员没有返回有效文本，本轮未标记完成。')
     output = str(output)
     if len(_json(output)) > MAX_OUTPUT_JSON_CHARS:
         raise ProviderError('团队成员输出超过本轮上限，本轮未标记完成。')
     return output
+
+
+def _compact_discussion(discussion, covered_contents=(), *, drop_roles=(), covered_finding_ids=()):
+    """Filter outbound discussion turns already sent verbatim in structured packet fields.
+
+    Always preserves user interjections, direct replies to the user, and quoted prior reports.
+    Does not mutate the caller's discussion list.
+    """
+    if not discussion:
+        return []
+    covered = set(covered_contents)
+    roles = set(drop_roles)
+    findings = set(covered_finding_ids)
+    if not covered and not roles and not findings:
+        return list(discussion)
+    kept = []
+    for item in discussion:
+        if (item.get('member') in ('用户', '此前圆桌报告')
+                or 'interjection_id' in item
+                or item.get('role') == '回应用户'):
+            kept.append(item)
+            continue
+        if roles and item.get('role') in roles:
+            continue
+        if findings and item.get('finding_id') in findings:
+            continue
+        if covered and item.get('content') in covered:
+            continue
+        kept.append(item)
+    return kept
 
 
 def _unique_object(pairs):

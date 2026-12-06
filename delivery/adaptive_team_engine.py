@@ -4,7 +4,8 @@ from .execution import readiness
 from .planning import PlanToolsUnavailable, SPECIALTY_LABELS, SUPPORTED_TOOLS, parse_plan, plan_prompt, routing_role, schedule
 from .provider import ProviderError, generate_reply
 from .team_config import MAX_OUTPUT_TOKENS, ROLES
-from .team_engine import (_json, _public_context, _public_output, _require_approved, _require_supported_review_claims,
+from .team_engine import (_compact_discussion, _json, _public_context, _public_output,
+                          _require_approved, _require_supported_review_claims,
                           MAX_PACKET_CHARS, ROLE_INSTRUCTIONS)
 from .text_guidance import text_guidance_for_context
 
@@ -67,10 +68,11 @@ def run_adaptive_team(context, connections, before_step, after_step, *, delivery
 
     discussion = []
 
-    def invoke(stage, label, source, packet, instruction):
+    def invoke(stage, label, source, packet, instruction, *, covered_contents=()):
         if before_discussion is not None and stage != 'planner':
             before_discussion(stage, public, discussion)
-        encoded = _json({'conversation': public, 'discussion': discussion, **packet})
+        visible_discussion = _compact_discussion(discussion, covered_contents) if covered_contents else discussion
+        encoded = _json({'conversation': public, 'discussion': visible_discussion, **packet})
         if len(encoded) > MAX_PACKET_CHARS:
             raise ProviderError('工作材料超过本轮上下文上限，请拆分任务后继续。')
         connection = connections[source]
@@ -106,7 +108,8 @@ def run_adaptive_team(context, connections, before_step, after_step, *, delivery
              'dependencies': {key: outputs[key] for key in item['depends_on']}},
             '根据assignment完成你的工作。独立判断，列出影响结果的证据与待验证问题；不得声称完成尚未使用工具执行的操作。')
     review = invoke('reviewer', '交叉审查成员', 'reviewer', {'plan': plan, 'work_outputs': outputs},
-                    '逐项比较work_outputs，按plan.criteria检查遗漏和分歧。每个实质质疑提供依据摘要或可执行验证办法。')
+                    '逐项比较work_outputs，按plan.criteria检查遗漏和分歧。每个实质质疑提供依据摘要或可执行验证办法。',
+                    covered_contents=outputs.values())
     if delivery_mode == 'files':
         from .file_team_engine import run_file_team
         return run_file_team(public, connections, before_step, after_step, after_check=after_check,
@@ -116,10 +119,12 @@ def run_adaptive_team(context, connections, before_step, after_step, *, delivery
                              before_discussion=before_discussion, discussion=discussion, required_formats=required_formats)
     draft = invoke('synthesizer', '综合交付成员', 'synthesizer',
                    {'plan': plan, 'work_outputs': outputs, 'review': review},
-                   ROLE_INSTRUCTIONS['synthesizer'] + '\n' + text_guidance_for_context(public))
+                   ROLE_INSTRUCTIONS['synthesizer'] + '\n' + text_guidance_for_context(public),
+                   covered_contents=(*outputs.values(), review))
     _require_supported_review_claims(draft)
     verdict = invoke('verifier', '最终核验成员', 'verifier',
                      {'plan': plan, 'review': review, 'final_draft': draft}, ROLE_INSTRUCTIONS['verifier'] +
-                     ' 必须逐项核对plan.criteria；未完成的必需执行步骤应否决。')
+                     ' 必须逐项核对plan.criteria；未完成的必需执行步骤应否决。',
+                     covered_contents=(review, draft))
     _require_approved(verdict)
     return draft

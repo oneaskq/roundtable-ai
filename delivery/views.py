@@ -15,7 +15,7 @@ from workspace.models import Artifact, Conversation, Message, Task, TaskEvent
 from workspace.views import lock_conversation
 from .catalog import capability_catalog, chat_available, connection_revision, connection_summary, current_connection
 from .delivery_formats import delivery_format_offer
-from .provider import ProviderError, generate_reply
+from .provider import ProviderError, generate_reply, usage_tracking
 from .models import AgentStep, RequestBudget, TeamRun
 
 
@@ -63,7 +63,8 @@ def recent_round_usage(owner):
                                   finished_at__isnull=False, calls_used__gt=0).order_by('-finished_at', '-id').values(
         'delivery_mode', 'workflow', 'created_at', 'finished_at', 'calls_used',
         'decision_state__direct_provider', 'decision_state__direct_participant',
-        'decision_state__selected_members', 'decision_state__participants')[:40]
+        'decision_state__selected_members', 'decision_state__participants',
+        'decision_state__token_usage')[:40]
     examples = {}
     for row in rows:
         roster = row['decision_state__selected_members'] or row['decision_state__participants'] or []
@@ -84,18 +85,42 @@ def recent_round_usage(owner):
         key = row['workflow'], row['delivery_mode'], single, tuple(models)
         seconds = round((row['finished_at'] - row['created_at']).total_seconds())
         if key not in examples and seconds >= 0:
-            examples[key] = {'workflow': row['workflow'], 'mode': row['delivery_mode'], 'single': single, 'models': models,
-                             'calls': row['calls_used'], 'seconds': seconds}
+            entry = {'workflow': row['workflow'], 'mode': row['delivery_mode'], 'single': single, 'models': models,
+                     'calls': row['calls_used'], 'seconds': seconds}
+            token_usage = row['decision_state__token_usage']
+            if isinstance(token_usage, dict) and type(token_usage.get('total_tokens')) is int and token_usage['total_tokens'] > 0:
+                entry['total_tokens'] = token_usage['total_tokens']
+            examples[key] = entry
     return list(examples.values())
 
 
 @api('GET')
 def capabilities(request):
+    from .budget import budget_snapshot
+    from .connections import ConnectionError
     from .team_config import team_summary
-    connection = current_connection()
-    catalog = capability_catalog(connection)
-    return JsonResponse({'capabilities': catalog, 'connection': connection_summary(connection, catalog), 'team': team_summary(),
-        'hourly_budget': RequestBudget.snapshot(request.user),
+    from .user_connections import (resolve_personal_primary_connection, resolve_personal_team,
+                                   user_uses_personal_keys)
+    uses_personal = user_uses_personal_keys(request.user)
+    if uses_personal:
+        connection, verified = resolve_personal_primary_connection(request.user)
+        catalog = capability_catalog(connection, verified_override=verified)
+        try:
+            personal_conns, verified_fps = resolve_personal_team(request.user)
+            team = team_summary(personal_conns, verified_fingerprints=verified_fps, key_source='personal')
+        except ConnectionError as exc:
+            team = team_summary({}, verified_fingerprints=set(), key_source='personal')
+            team['decision_hint'] = str(exc)
+            team['notice'] = str(exc)
+        budget = budget_snapshot(request.user, uses_server_key=False)
+    else:
+        connection = current_connection()
+        catalog = capability_catalog(connection)
+        team = team_summary()
+        budget = RequestBudget.snapshot(request.user)
+    return JsonResponse({'capabilities': catalog, 'connection': connection_summary(connection, catalog), 'team': team,
+        'key_source': 'personal' if uses_personal else 'server',
+        'hourly_budget': budget,
         'recent_round_usage': recent_round_usage(request.user),
         'material_tools': [
             {'id': 'document_text', 'name': '文档正文提取', 'status': 'available',
@@ -294,8 +319,14 @@ def respond(request, conversation_id):
         if conversation.acceptance_cases:
             return JsonResponse({'error': '本会话已有输入输出验收用例，请使用按任务分工的多文件团队协作进行验收。需求和用例已保留。',
                                  'code': 'acceptance_mode_required'}, status=400)
-        connection = current_connection()
-        if not chat_available(connection):
+        from .user_connections import resolve_personal_primary_connection, user_uses_personal_keys
+        uses_server_key = not user_uses_personal_keys(request.user)
+        if uses_server_key:
+            connection = current_connection()
+            is_available = chat_available(connection)
+        else:
+            connection, is_available = resolve_personal_primary_connection(request.user)
+        if not is_available:
             return JsonResponse({'error': '通用对话尚未通过当前模型的全部验收。需求已保存，不会生成模拟回复。',
                                  'code': 'capability_pending'}, status=503)
         if request.payload.get('confirm_cost') is not True:
@@ -313,7 +344,7 @@ def respond(request, conversation_id):
         if offer['requested_formats']:
             return unsupported_format_response(offer)
         try:
-            consume_budget(request.user, 1)
+            consume_budget(request.user, 1, uses_server_key=uses_server_key)
         except BudgetExceeded as exc:
             return JsonResponse({'error': str(exc)}, status=429)
         execution_id = uuid.uuid4()
@@ -329,6 +360,13 @@ def respond(request, conversation_id):
                 entry['_provider_context'] = item.provider_context
             context.append(entry)
 
+    usage = None
+
+    def reply_response(payload, status=200):
+        if usage:
+            payload['usage'] = usage
+        return JsonResponse(payload, status=status)
+
     def acceptance_changed():
         # Called inside a transaction holding the conversation lock. Keep a
         # paused/replaced execution intact and never preserve an untested reply.
@@ -336,7 +374,7 @@ def respond(request, conversation_id):
         if Task.objects.filter(id=task.id, status='running', execution_id=execution_id).update(
                 status='failed', execution_id=None, updated_at=timezone.now()):
             TaskEvent.objects.create(task=task, kind='error', content=reason)
-        return JsonResponse({'error': reason, 'code': 'acceptance_changed'}, status=409)
+        return reply_response({'error': reason, 'code': 'acceptance_changed'}, status=409)
 
     with transaction.atomic():
         current_conversation = lock_conversation(request.user, conversation_id)
@@ -346,19 +384,27 @@ def respond(request, conversation_id):
             return JsonResponse({'error': '任务已暂停或结束，未发起本次模型请求。'}, status=409)
     try:
         from workspace.personal_memory import memory_context
-        with memory_context(request.user.pk, context[-1]['content']):
+        with usage_tracking() as tracker, memory_context(request.user.pk, context[-1]['content']):
             content = generate_reply(context, connection=connection)
+            usage = getattr(content, 'usage', None)
     except ProviderError as error:
+        usage = tracker.snapshot()
+        if usage:
+            usage.pop('calls_with_usage')
         with transaction.atomic():
             if Task.objects.filter(id=task.id, status='running', execution_id=execution_id).update(status='failed', execution_id=None, updated_at=timezone.now()):
                 TaskEvent.objects.create(task=task, kind='error', content=str(error))
-        return JsonResponse({'error': str(error)}, status=502)
-    current = current_connection()
-    if current.fingerprint != connection.fingerprint or not chat_available(current):
+        return reply_response({'error': str(error)}, status=502)
+    if uses_server_key:
+        current = current_connection()
+        still_ready = chat_available(current)
+    else:
+        current, still_ready = resolve_personal_primary_connection(request.user)
+    if current.fingerprint != connection.fingerprint or not still_ready:
         with transaction.atomic():
             if Task.objects.filter(id=task.id, status='running', execution_id=execution_id).update(status='failed', execution_id=None, updated_at=timezone.now()):
                 TaskEvent.objects.create(task=task, kind='error', content='模型连接或验收状态已改变，本次结果未保存；服务方可能已计费。请确认连接后再试。')
-        return JsonResponse({'error': '模型连接或验收状态已改变，本次结果未保存；服务方可能已计费。'}, status=409)
+        return reply_response({'error': '模型连接或验收状态已改变，本次结果未保存；服务方可能已计费。'}, status=409)
     with transaction.atomic():
         current_conversation = lock_conversation(request.user, conversation_id)
         if current_conversation.acceptance_cases:
@@ -366,7 +412,7 @@ def respond(request, conversation_id):
         # Atomic status claim ensures a pause while the provider ran wins over late results.
         changed = Task.objects.filter(id=task.id, status='running', execution_id=execution_id).update(status='completed', execution_id=None, updated_at=timezone.now())
         if not changed:
-            return JsonResponse({'error': '任务已暂停或结束，本次模型结果未写入。'}, status=409)
+            return reply_response({'error': '任务已暂停或结束，本次模型结果未写入。'}, status=409)
         message = Message.objects.create(conversation=conversation, role='assistant', content=str(content),
                                          provider_context=getattr(content, 'continuation', ''))
         Artifact.objects.create(task=task, owner=request.user, name='圆桌回复.md', content=content)
@@ -374,4 +420,5 @@ def respond(request, conversation_id):
         conversation.updated_at = timezone.now()
         conversation.save(update_fields=['updated_at'])
         task.refresh_from_db()
-    return JsonResponse({'message': {'id': str(message.id), 'role': 'assistant', 'content': content}, 'task': task_data(task)})
+    return reply_response({'message': {'id': str(message.id), 'role': 'assistant', 'content': content},
+                           'task': task_data(task)})

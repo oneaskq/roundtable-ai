@@ -1,7 +1,7 @@
 "use strict";
 
 const $ = (selector) => document.querySelector(selector);
-const state = { user: null, auth: null, view: "roundtable", mode: "login", projects: [], conversations: [], conversation: null, messages: [], tasks: [], dialogHandler: null, viewVersion: 0, authVersion: 0, workspaceVersion: 0 };
+const state = { user: null, auth: null, view: "roundtable", mode: "login", registrationMode: "open", projects: [], conversations: [], conversation: null, messages: [], tasks: [], dialogHandler: null, viewVersion: 0, authVersion: 0, workspaceVersion: 0 };
 Object.assign(state, { capabilities: null, capabilityError: "", capabilityVersion: 0, conversationRevision: 0, aiConsentFor: null, activeReply: null, activeSave: null, replyFeedback: {}, deliveryMode: "text", participantSelection: null, artifactVersion: 0 });
 state.drafts = new Map();
 state.teamChatDrafts = new Map();
@@ -40,7 +40,7 @@ function captureRecoveryLink() {
   return true;
 }
 captureRecoveryLink();
-const viewNames = { roundtable: "圆桌", projects: "我的项目", memories: "个人记忆", data: "数据中心", security: "账号安全" };
+const viewNames = { roundtable: "圆桌", projects: "我的项目", models: "模型与密钥", memories: "个人记忆", data: "数据中心", security: "账号安全" };
 let toastTimer;
 let afterDialog = null;
 let sourcesUI = null;
@@ -414,18 +414,41 @@ function showAuth() {
   closeDialog();
   $("#auth-screen").hidden = false; $("#app-shell").hidden = true; $("#loading-screen").hidden = true;
   $("#auth-password").value = ""; $("#auth-code").value = ""; $("#auth-code-field").hidden = true;
+  if ($("#auth-invite")) $("#auth-invite").value = "";
+  applyRegistrationPolicy(state.registrationMode);
   closeSidebar();
 }
+function applyRegistrationPolicy(mode) {
+  const normalized = ["open", "invite", "closed"].includes(mode) ? mode : "open";
+  state.registrationMode = normalized;
+  const tabRegister = $("#tab-register");
+  if (tabRegister) tabRegister.hidden = normalized === "closed";
+  if (normalized === "closed" && state.mode === "register") setAuthMode("login");
+  else if (state.mode === "login" || state.mode === "register") {
+    const inviteField = $("#auth-invite-field");
+    const inviteInput = $("#auth-invite");
+    const needInvite = state.mode === "register" && normalized === "invite";
+    if (inviteField) inviteField.hidden = !needInvite;
+    if (inviteInput) inviteInput.required = needInvite;
+    if (state.mode === "login" && normalized === "closed" && $("#auth-description")) {
+      $("#auth-description").textContent = "继续你的想法与项目。当前未开放自助注册，如需账号请联系管理员。";
+    }
+  }
+}
 function setAuthMode(mode) {
+  if (mode === "register" && state.registrationMode === "closed") mode = "login";
   const ordinary = mode === "login" || mode === "register";
   state.mode = mode; $("#tab-login").classList.toggle("active", mode === "login"); $("#tab-register").classList.toggle("active", mode === "register");
   $("#auth-heading").textContent = ({ login: "欢迎回来", register: "留一个位置给想法", recover: "找回密码", reset: "设置新密码" })[mode];
-  $("#auth-description").textContent = ({ login: "继续你的想法与项目。", register: "创建属于你的圆桌空间。", recover: state.recoveryScope === "this_computer" ? "输入账号邮箱，并在这台电脑上打开收到的链接。" : "输入账号邮箱，我们会发送恢复链接。", reset: "设置新密码后，请重新登录。" })[mode];
+  $("#auth-description").textContent = ({ login: state.registrationMode === "closed" ? "继续你的想法与项目。当前未开放自助注册，如需账号请联系管理员。" : "继续你的想法与项目。", register: state.registrationMode === "invite" ? "输入管理员提供的邀请码，创建你的圆桌账号。" : "创建属于你的圆桌空间。", recover: state.recoveryScope === "this_computer" ? "输入账号邮箱，并在这台电脑上打开收到的链接。" : "输入账号邮箱，我们会发送恢复链接。", reset: "设置新密码后，请重新登录。" })[mode];
   $("#auth-tabs").hidden = !ordinary; $("#auth-form").hidden = !ordinary;
   $("#auth-forgot").hidden = mode !== "login"; $("#auth-back").hidden = ordinary;
   $("#recovery-request-form").hidden = mode !== "recover"; $("#recovery-confirm-form").hidden = mode !== "reset";
   $("#auth-info").hidden = true; $("#recovery-request-error").hidden = true; $("#recovery-confirm-error").hidden = true;
   $("#auth-name-field").hidden = mode !== "register"; $("#register-note").hidden = mode !== "register";
+  const needInvite = mode === "register" && state.registrationMode === "invite";
+  if ($("#auth-invite-field")) $("#auth-invite-field").hidden = !needInvite;
+  if ($("#auth-invite")) $("#auth-invite").required = needInvite;
   $("#auth-code-field").hidden = true; $("#auth-error").hidden = true;
   $("#auth-password").autocomplete = mode === "login" ? "current-password" : "new-password";
   $("#auth-password").minLength = mode === "register" ? 12 : 1;
@@ -435,7 +458,8 @@ function setAuthMode(mode) {
 async function useAuth(data) {
   if (state.user?.id !== data.user?.id) state.drafts.clear();
   state.authVersion++; state.auth = data; state.user = data.user; state.recoveryScope = data.recovery_scope || null;
-  if (!data.authenticated) { showAuth(); return; }
+  if (data.registration_mode) state.registrationMode = data.registration_mode;
+  if (!data.authenticated) { showAuth(); setAuthMode("login"); return; }
   state.participantSelection = null;
   state.roundSourcesOnly = false;
   try { state.roundSourcesOnly = sessionStorage.getItem(`roundtable:round-sources-only:${data.user.id}`) === "1"; } catch {}
@@ -1149,12 +1173,12 @@ async function switchView(view) {
   $(".account-settings").open = false;
   for (const name of Object.keys(viewNames)) $(`#${name}-view`).hidden = name !== view;
   document.querySelectorAll(".nav-item").forEach((node) => { node.classList.toggle("active", node.dataset.view === view); if (node.dataset.view === view) node.setAttribute("aria-current", "page"); else node.removeAttribute("aria-current"); });
-  $("#view-title").textContent = ["security", "data"].includes(view) ? "个人设置" : "工作空间";
+  $("#view-title").textContent = ["security", "data", "models"].includes(view) ? "个人设置" : "工作空间";
   $("#view-subtitle").textContent = viewNames[view];
   if (view === "roundtable") { renderChat(); resumeReplyMonitoring(); return; }
   const target = $(`#${view}-view`); target.replaceChildren(heading(viewNames[view], "正在读取你的内容…"));
   try {
-    const render = { projects: projectsPage, memories: memoriesPage, data: dataPage, security: securityPage }[view];
+    const render = { projects: projectsPage, models: modelsPage, memories: memoriesPage, data: dataPage, security: securityPage }[view];
     const nodes = await render(); if (version === state.viewVersion) target.replaceChildren(...nodes);
   } catch (error) { if (version === state.viewVersion) target.replaceChildren(heading(viewNames[view], ""), notice(error.message, true), button("重新加载", () => switchView(view))); }
 }
@@ -1783,14 +1807,24 @@ function renderTeamProgress(task) {
       ]))), el("p", { class: "team-scope", text: "这里记录启动时选定的资料，后续选择不改变本轮记录。网页读取不代表事实核验。" }),
     ]) : null;
     const timing = window.RoundtableTiming?.metrics(run) || [];
+    const usage = run.token_usage && run.token_usage.total_tokens > 0 ? run.token_usage : null;
+    const usageParts = usage ? [
+      `输入 ${usage.prompt_tokens.toLocaleString("zh-CN")}`,
+      `输出 ${usage.completion_tokens.toLocaleString("zh-CN")}`,
+      `共 ${usage.total_tokens.toLocaleString("zh-CN")} tokens`,
+      ...(usage.reasoning_tokens > 0 ? [`含思考 ${usage.reasoning_tokens.toLocaleString("zh-CN")}`] : []),
+      ...(usage.cached_tokens > 0 ? [`缓存命中 ${usage.cached_tokens.toLocaleString("zh-CN")}`] : []),
+    ] : [];
     const details = el("details", { class: "team-chat-details", dataset: { record: `${run.id}-details` } }, [el("summary", { text: "查看阶段记录与检查" }),
       timing.length ? el("p", { class: "team-scope", text: timing.join(" · ") }) : null,
+      usageParts.length ? el("p", { class: "team-scope team-usage", text: `本轮用量：${usageParts.join(" · ")}` }) : null,
       isQuick ? null : decisionRecord(run, opened), sourceView, acceptanceRunSnapshot(run, opened), planView, ...steps, ...systemChecks]);
     details.open = opened.has(`${run.id}-details`);
     const historyId = `${run.id}-discussion`;
     const discussion = run.workflow === "decision_v1" ? null : el("details", { class: "team-chat-details", dataset: { record: historyId } }, [el("summary", { text: "查看团队发言" }), teamChatHistory(run)]);
     if (discussion) discussion.open = opened.has(historyId);
-    return el("section", { class: "team-run" }, [el("div", { class: "team-run-heading" }, [el("span", { text: `${labels[run.status] || "等待处理"} · 已尝试 ${run.calls_used || 0}/${run.max_calls || 5} 次调用` }), el("time", { datetime: run.created_at || "", text: dateText(run.created_at) })]), discussion, details]);
+    const headingUsage = usage ? ` · ${usage.total_tokens.toLocaleString("zh-CN")} tokens` : "";
+    return el("section", { class: "team-run" }, [el("div", { class: "team-run-heading" }, [el("span", { text: `${labels[run.status] || "等待处理"} · 已尝试 ${run.calls_used || 0}/${run.max_calls || 5} 次调用${headingUsage}` }), el("time", { datetime: run.created_at || "", text: dateText(run.created_at) })]), discussion, details]);
   });
   const previous = runs.length > 1 ? el("details", { class: "team-run-history", dataset: { record: "previous-runs" } }, [el("summary", { text: `查看之前的记录（${runs.length - 1}）` }), ...renderedRuns.slice(1)]) : null;
   if (previous) previous.open = opened.has("previous-runs");
@@ -2071,6 +2105,15 @@ async function securityPage() {
   return nodes;
 }
 
+const modelSettingsUI = window.RoundtableModelSettings?.create({
+  api, el, button, heading, row, notice, showToast, refreshCapabilities, switchView,
+});
+
+async function modelsPage() {
+  if (!modelSettingsUI) return [heading("模型与密钥", ""), notice("页面组件未能加载，请刷新页面后重试。", true)];
+  return modelSettingsUI.renderPage();
+}
+
 $("#tab-login").addEventListener("click", () => setAuthMode("login"));
 $("#tab-register").addEventListener("click", () => setAuthMode("register"));
 window.addEventListener("hashchange", () => {
@@ -2109,7 +2152,10 @@ $("#auth-form").addEventListener("submit", async (event) => {
   submit.disabled = true; $("#auth-error").hidden = true;
   try {
     const payload = { email: $("#auth-email").value.trim(), password: $("#auth-password").value };
-    if (state.mode === "register") payload.display_name = $("#auth-name").value.trim();
+    if (state.mode === "register") {
+      payload.display_name = $("#auth-name").value.trim();
+      if (state.registrationMode === "invite" && $("#auth-invite")) payload.invite_code = $("#auth-invite").value.trim();
+    }
     if (!$("#auth-code-field").hidden && $("#auth-code").value.trim()) payload.code = $("#auth-code").value.trim();
     const data = await api(`/api/auth/${state.mode}`, { method: "POST", body: payload });
     if (data.mfa?.enabled && data.mfa?.required && !data.mfa?.verified) {
@@ -2132,6 +2178,10 @@ $("#menu-toggle").addEventListener("click", () => {
 $("#sidebar-shade").addEventListener("click", () => { closeSidebar(); $("#menu-toggle").focus(); });
 window.matchMedia("(max-width:760px)").addEventListener("change", () => { closeSidebar(); resizeComposer(); });
 document.addEventListener("keydown", (event) => { if (event.key === "Escape" && $("#sidebar").classList.contains("open") && !document.querySelector("dialog[open]")) { closeSidebar(); $("#menu-toggle").focus(); } });
+$("#open-model-settings")?.addEventListener("click", () => {
+  if ($("#composer-options")) $("#composer-options").open = false;
+  void switchView("models");
+});
 $("#conversation-search").addEventListener("input", updateChatSearch);
 $("#search-open").addEventListener("click", openChatSearch);
 $("#search-close").addEventListener("click", () => $("#chat-search-dialog").close());
@@ -2208,7 +2258,8 @@ function renderConsentCost() {
     ? `${select.value === "auto" ? "单独点名只调用 1 次。" : ""}全队讨论最多调用 ${deliveryLimit()} 次。${state.roundSourcesOnly ? "本轮仅使用对话和选定资料，不联网检索。" : "需要查证时会自动检索公开关键词。"}`
     : `${state.deliveryMode === "files" ? "本轮将制作可下载的文件，支持 Markdown、纯文本、CSV、JSON、网页和源码。" : ""}每轮最多调用 ${deliveryLimit()} 次。`;
   const names = member ? `${providerName(member.provider)} · ${member.model}` : modelName();
-  $("#ai-consent-text").textContent = `${cost}参与成员：${names}。模型会收到本次对话、相关成果和成员回复${materials}。开启跨对话记忆时，还会收到相关的个人记忆。当前连接未提供本轮报价，费用以服务商账单为准。`;
+  const keyNote = state.capabilities?.key_source === "personal" ? "当前使用你的个人 API 密钥（不消耗服务器共享额度）。" : "当前连接未提供本轮报价，费用以服务商账单为准。";
+  $("#ai-consent-text").textContent = `${cost}参与成员：${names}。模型会收到本次对话、相关成果和成员回复${materials}。开启跨对话记忆时，还会收到相关的个人记忆。${keyNote}`;
   const selected = member ? [member] : selectedMembers();
   const modelsKey = models => JSON.stringify(models.map(model => JSON.stringify(model)).sort());
   const selectedKey = modelsKey(selected.map(person => [person.provider, person.model]));
@@ -2221,7 +2272,9 @@ function renderConsentCost() {
   if (history) {
     const seconds = history.seconds;
     const elapsed = seconds < 60 ? `${seconds} 秒` : `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`;
-    usage.textContent = `你上次${member ? "只问此成员" : "由这些成员一起处理同类任务"}实际调用 ${history.calls} 次，用时 ${elapsed}（含等待）。`;
+    const tokenNote = Number.isInteger(history.total_tokens) && history.total_tokens > 0
+      ? `，消耗约 ${history.total_tokens.toLocaleString("zh-CN")} tokens` : "";
+    usage.textContent = `你上次${member ? "只问此成员" : "由这些成员一起处理同类任务"}实际调用 ${history.calls} 次，用时 ${elapsed}（含等待）${tokenNote}。`;
   } else {
     usage.textContent = "近期还没有相同成员和模式的完成记录，暂时无法估算耗时。";
   }
@@ -2527,6 +2580,7 @@ sourcesUI = window.RoundtableSources?.create({api,
 (async () => {
   try {
     const auth = await api("/api/auth/me");
+    if (auth.registration_mode) state.registrationMode = auth.registration_mode;
     if (state.resetLink) { showAuth(); setAuthMode("reset"); $("#recovery-password").focus(); }
     else await useAuth(auth);
   }
