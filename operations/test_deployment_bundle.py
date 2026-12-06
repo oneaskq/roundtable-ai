@@ -1,0 +1,149 @@
+"""Static and configuration verification for the production Docker deployment bundle."""
+from pathlib import Path
+from types import SimpleNamespace
+
+from cryptography.fernet import Fernet
+from django.test import SimpleTestCase
+
+from delivery.catalog import ALL_CAPABILITIES, IMPLEMENTED
+from operations.production import production_values
+from operations.readiness import build_release_report
+
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+
+
+def _parse_env_file(path):
+    entries = {}
+    for raw in path.read_text(encoding='utf-8').splitlines():
+        line = raw.strip()
+        if not line or line.startswith('#') or '=' not in line:
+            continue
+        key, value = line.split('=', 1)
+        entries[key.strip()] = value.strip()
+    return entries
+
+
+class DeploymentBundleTests(SimpleTestCase):
+    def test_required_deployment_files_exist(self):
+        expected = [
+            BASE_DIR / '.dockerignore',
+            BASE_DIR / 'Dockerfile',
+            BASE_DIR / 'docker-compose.yml',
+            BASE_DIR / 'deployment' / 'Caddyfile',
+            BASE_DIR / 'deployment' / 'entrypoint.sh',
+            BASE_DIR / 'deployment' / 'bootstrap.sh',
+            BASE_DIR / 'deployment' / 'production.env.example',
+            BASE_DIR / 'docs' / 'deployment.md',
+        ]
+        for path in expected:
+            self.assertTrue(path.is_file(), f'Missing deployment file: {path.name}')
+
+    def test_shell_scripts_use_lf_line_endings(self):
+        for script in (BASE_DIR / 'deployment' / 'entrypoint.sh',
+                       BASE_DIR / 'deployment' / 'bootstrap.sh'):
+            raw = script.read_bytes()
+            self.assertNotIn(b'\r\n', raw, f'{script.name} must use LF line endings for Linux containers')
+            self.assertTrue(raw.startswith(b'#!/bin/sh\n'))
+
+    def test_dockerfile_follows_non_root_and_production_invariants(self):
+        dockerfile = (BASE_DIR / 'Dockerfile').read_text(encoding='utf-8')
+        self.assertIn('DJANGO_SETTINGS_MODULE=config.production_settings', dockerfile)
+        self.assertIn('ROUNDTABLE_ENV=production', dockerfile)
+        self.assertIn('requirements-production.txt', dockerfile)
+        self.assertIn('tesseract-ocr', dockerfile)
+        self.assertIn('USER roundtable', dockerfile)
+        self.assertIn('ENTRYPOINT ["/app/deployment/entrypoint.sh"]', dockerfile)
+
+    def test_dockerignore_and_gitignore_exclude_secrets_and_local_state(self):
+        dockerignore = (BASE_DIR / '.dockerignore').read_text(encoding='utf-8')
+        for pattern in ('.git', '.env', '.env.*', 'data/', '*.sqlite3', 'deployment/certs/'):
+            self.assertIn(pattern, dockerignore)
+        gitignore = (BASE_DIR / '.gitignore').read_text(encoding='utf-8')
+        self.assertIn('.env.*', gitignore)
+        self.assertIn('/deployment/certs/', gitignore)
+
+    def test_entrypoint_and_caddyfile_cover_web_worker_static_and_headers(self):
+        entrypoint = (BASE_DIR / 'deployment' / 'entrypoint.sh').read_text(encoding='utf-8')
+        self.assertIn('collectstatic --noinput', entrypoint)
+        self.assertIn('gunicorn config.wsgi:application', entrypoint)
+        self.assertIn('run_team_worker', entrypoint)
+        self.assertIn('check_release', entrypoint)
+
+        caddyfile = (BASE_DIR / 'deployment' / 'Caddyfile').read_text(encoding='utf-8')
+        self.assertIn('{$ROUNDTABLE_DOMAIN}', caddyfile)
+        self.assertIn('handle_path /static/*', caddyfile)
+        self.assertIn('reverse_proxy web:8000', caddyfile)
+        self.assertIn('header_up X-Forwarded-Proto {scheme}', caddyfile)
+        self.assertIn('header_up X-Forwarded-For {remote_host}', caddyfile)
+
+    def test_compose_defines_full_stack_with_tls_db_and_proxy_subnet(self):
+        compose = (BASE_DIR / 'docker-compose.yml').read_text(encoding='utf-8')
+        for token in (
+            'db:', 'web:', 'worker:', 'caddy:',
+            'postgres:16-alpine', 'caddy:2-alpine',
+            'ssl=on', 'no-new-privileges:true',
+            'roundtable_data:/app/data',
+            'staticfiles:/app/staticfiles',
+            'staticfiles:/srv/staticfiles:ro',
+            '172.30.0.0/24',
+            '/health/',
+        ):
+            self.assertIn(token, compose)
+
+    def test_production_env_example_passes_production_validation_and_release_checks(self):
+        env = _parse_env_file(BASE_DIR / 'deployment' / 'production.env.example')
+        env.update({
+            'DJANGO_SECRET_KEY': 'aB3dE6gH9jK2mN5pQ8rS1tU4vW7xY0zA3bC6dE9fG2hI5jK8lM1n',
+            'MFA_ENCRYPTION_KEY': Fernet.generate_key().decode('ascii'),
+            'ROUNDTABLE_DOMAIN': 'roundtable.example.org',
+            'DJANGO_ALLOWED_HOSTS': 'roundtable.example.org',
+            'PUBLIC_BASE_URL': 'https://roundtable.example.org',
+            'POSTGRES_DB': 'roundtable',
+            'POSTGRES_USER': 'roundtable',
+            'POSTGRES_PASSWORD': 'SyntheticStrongPassword123',
+            'POSTGRES_HOST': 'db',
+            'PGSSLROOTCERT': '/certs/ca.crt',
+            'EMAIL_HOST': 'smtp.example.org',
+            'EMAIL_HOST_USER': 'noreply@example.org',
+            'EMAIL_HOST_PASSWORD': 'synthetic-smtp-password',
+            'DEFAULT_FROM_EMAIL': 'noreply@example.org',
+            'ROUNDTABLE_TRUST_PROXY_TLS': '1',
+            'ROUNDTABLE_TRUSTED_PROXY_NETS': '172.30.0.0/24',
+            'ROUNDTABLE_REGISTRATION_MODE': 'invite',
+            'ROUNDTABLE_INVITE_CODE': 'SyntheticInviteCode1234',
+        })
+        validated = production_values(env)
+        self.assertEqual(validated['ENVIRONMENT'], 'production')
+        self.assertEqual(validated['REGISTRATION_MODE'], 'invite')
+        self.assertTrue(validated['REQUIRE_BACKGROUND_TEAM_RUNS'])
+        self.assertEqual(validated['DATABASES']['default']['OPTIONS']['sslmode'], 'verify-full')
+
+        report = build_release_report(
+            SimpleNamespace(**validated),
+            env,
+            implemented_capabilities=IMPLEMENTED,
+            required_capabilities=ALL_CAPABILITIES,
+        )
+        config_checks = [
+            item for item in report['checks']
+            if item['scope'] == 'configuration' and item['id'] != 'capability_implementation'
+        ]
+        failed = [item for item in config_checks if item['status'] != 'passed']
+        self.assertEqual(failed, [], f'Deployment configuration checks failed: {failed}')
+        self.assertGreaterEqual(len(config_checks), 10)
+
+    def test_deployment_guide_documents_key_operational_commands(self):
+        guide = (BASE_DIR / 'docs' / 'deployment.md').read_text(encoding='utf-8')
+        for expected in (
+            'bootstrap.sh',
+            'docker compose up -d --build',
+            'createsuperuser',
+            'configure_model',
+            'verify_model',
+            'configure_team',
+            'check_release',
+            'MFA_ENCRYPTION_KEY',
+            'pg_dump',
+        ):
+            self.assertIn(expected, guide)

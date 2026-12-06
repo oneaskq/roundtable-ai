@@ -1,0 +1,120 @@
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    env_file:
+      - .env.production
+    command:
+      - sh
+      - -eu
+      - -c
+      - |
+        mkdir -p /tmp/pg-certs
+        cp /etc/postgres-certs-src/server.crt /tmp/pg-certs/server.crt
+        cp /etc/postgres-certs-src/server.key /tmp/pg-certs/server.key
+        chown postgres:postgres /tmp/pg-certs/server.crt /tmp/pg-certs/server.key
+        chmod 600 /tmp/pg-certs/server.key
+        chmod 644 /tmp/pg-certs/server.crt
+        exec docker-entrypoint.sh postgres \
+          -c ssl=on \
+          -c ssl_cert_file=/tmp/pg-certs/server.crt \
+          -c ssl_key_file=/tmp/pg-certs/server.key
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./deployment/certs:/etc/postgres-certs-src:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    networks:
+      - roundtable_net
+
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    init: true
+    security_opt:
+      - no-new-privileges:true
+    env_file:
+      - .env.production
+    command: ["web"]
+    depends_on:
+      db:
+        condition: service_healthy
+    volumes:
+      - roundtable_data:/app/data
+      - staticfiles:/app/staticfiles
+      - ./deployment/certs/ca.crt:/certs/ca.crt:ro
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import os, urllib.request; host = os.environ['DJANGO_ALLOWED_HOSTS'].split(',')[0].strip(); req = urllib.request.Request('http://127.0.0.1:8000/health/', headers={'Host': host, 'X-Forwarded-Proto': 'https'}); urllib.request.urlopen(req, timeout=5).read()"
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 25s
+    networks:
+      - roundtable_net
+
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    init: true
+    security_opt:
+      - no-new-privileges:true
+    env_file:
+      - .env.production
+    command: ["worker"]
+    depends_on:
+      db:
+        condition: service_healthy
+      web:
+        condition: service_healthy
+    volumes:
+      - roundtable_data:/app/data
+      - ./deployment/certs/ca.crt:/certs/ca.crt:ro
+    networks:
+      - roundtable_net
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    env_file:
+      - .env.production
+    ports:
+      - "80:80"
+      - "443:443"
+    depends_on:
+      web:
+        condition: service_healthy
+    volumes:
+      - ./deployment/Caddyfile:/etc/caddy/Caddyfile:ro
+      - staticfiles:/srv/staticfiles:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - roundtable_net
+
+volumes:
+  postgres_data:
+  roundtable_data:
+  staticfiles:
+  caddy_data:
+  caddy_config:
+
+networks:
+  roundtable_net:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24

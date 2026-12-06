@@ -8,6 +8,7 @@
 *.p12
 *.pfx
 *.jks
+/deployment/certs/
 .netrc
 .npmrc
 .pypirc
