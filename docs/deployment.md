@@ -151,6 +151,8 @@ docker compose --env-file .env.production logs -f caddy
 
 ### 更新到最新代码
 
+在已安装 Docker 的 Linux 主机上运行 `bash tests/check-production-image.sh`，可用当前提交和合成备份检查生产镜像中的文件。
+
 ```bash
 git pull
 docker compose --env-file .env.production up -d --build
