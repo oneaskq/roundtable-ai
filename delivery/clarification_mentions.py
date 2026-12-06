@@ -27,16 +27,16 @@ def room_for_mention(run, *, include_queued=False):
     return run.calls_used + queued + 1 + reserved <= run.max_calls
 
 
-def check_mention(run, target, connections):
+def check_mention(run, target, connections, *, uses_server_key=True, verified_fingerprints=None):
     from .member_address import member_connection
-    from .team_views import team_summary
+    from .team_views import _summary_for_owner
     state, task = run.decision_state, run.task
     if (not task.owner.is_active or task.owner_id != task.conversation.owner_id or task.superseded_by_message_id
             or task.status != 'waiting' or run.status != 'awaiting_input' or state.get('phase') != 'awaiting_input'
             or task.updated_at.isoformat() != state.get('waiting_task_updated_at')
             or not state.get('participants')):
         raise ProviderError('这轮讨论已变化，无法继续本次点名。')
-    summary = team_summary(connections)
+    summary = _summary_for_owner(connections, uses_server_key, verified_fingerprints)
     if summary['readiness'] != 'available' or summary['revision'] != run.team_revision:
         raise ProviderError('团队配置已变化，请刷新后重新开始。')
     if (case_revision(task.conversation.acceptance_cases) != case_revision(run.acceptance_cases)
@@ -69,10 +69,12 @@ def _fail(item, error):
 
 
 def _claim(item):
-    from .team_views import run_connections
+    from .team_views import run_team_context
     run = item.run
     try:
-        connection = check_mention(run, item.target_provider, run_connections(run))
+        conns, uses_server_key, verified_fps = run_team_context(run)
+        connection = check_mention(run, item.target_provider, conns,
+                                   uses_server_key=uses_server_key, verified_fingerprints=verified_fps)
         packet = _reply_packet(item)
         if len(_json(packet)) > MAX_PACKET_CHARS:
             raise ProviderError('本轮讨论资料超过单次回应的长度上限。')
@@ -85,7 +87,7 @@ def _claim(item):
     from .budget import BudgetExceeded, consume_budget
     now = timezone.now()
     try:
-        consume_budget(run.task.owner, 1)
+        consume_budget(run.task.owner, 1, uses_server_key=uses_server_key)
     except BudgetExceeded as exc:
         _fail(item, str(exc))
         return
@@ -123,7 +125,7 @@ def _reply(item, connection, packet):
 
 
 def process_waiting_mention():
-    from .team_views import run_connections
+    from .team_views import run_team_context
     # Visits running rows only to retire an abandoned claim; never replays it.
     stale = timezone.now() - timezone.timedelta(minutes=10)
     candidates = TeamInterjection.objects.filter(
@@ -155,7 +157,9 @@ def process_waiting_mention():
                 if not item or item.status != 'mention_running':
                     return run_id
                 try:
-                    check_mention(item.run, item.target_provider, run_connections(item.run))
+                    conns, uses_server_key, verified_fps = run_team_context(item.run)
+                    check_mention(item.run, item.target_provider, conns,
+                                  uses_server_key=uses_server_key, verified_fingerprints=verified_fps)
                 except (ConnectionError, ProviderError) as error:
                     failure = str(error)
                 if failure:
