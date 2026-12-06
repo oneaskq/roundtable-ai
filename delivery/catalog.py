@@ -35,7 +35,7 @@ def current_connection():
         return ProviderConnection(provider='', model='', api_key='')
 
 
-def subcapability_status(key, name, records, connection):
+def subcapability_status(key, name, records, connection, *, verified_override=None):
     record = records.get(key)
     reason = '待接入与验收'
     available = False
@@ -45,7 +45,12 @@ def subcapability_status(key, name, records, connection):
         reason = '已接通指定公开网页正文读取；通用搜索与来源事实核验仍待接入或验收'
     if key in IMPLEMENTED:
         if not connection.configured:
-            reason = '请在本机完成模型连接设置'
+            reason = '请先完成模型连接设置'
+        elif verified_override is True:
+            reason = '已通过个人密钥连通测试'
+            available = True
+        elif verified_override is False:
+            reason = '个人密钥待连通测试'
         elif not record or not record.enabled:
             reason = '待真实任务验收'
         elif (record.provider != connection.provider or record.model != connection.model
@@ -62,13 +67,15 @@ def subcapability_status(key, name, records, connection):
     return {'id': key, 'name': name, 'status': 'available' if available else 'pending', 'reason': reason}
 
 
-def capability_catalog(connection=None):
+def capability_catalog(connection=None, *, verified_override=None):
     connection = connection if connection is not None else current_connection()
-    records = {item.capability: item for item in CapabilityEvidence.objects.filter(
-        connection_fingerprint=connection.fingerprint)}
+    records = {} if verified_override is not None else {
+        item.capability: item for item in CapabilityEvidence.objects.filter(
+            connection_fingerprint=connection.fingerprint)}
     result = []
     for key, name, criterion, children in CATALOG:
-        statuses = [subcapability_status(child, label, records, connection) for child, label in children]
+        statuses = [subcapability_status(child, label, records, connection, verified_override=verified_override)
+                    for child, label in children]
         count = sum(child['status'] == 'available' for child in statuses)
         status = 'available' if count == len(statuses) else 'partial' if count else 'pending'
         result.append({'id': key, 'name': name, 'category': name, 'criterion': criterion,

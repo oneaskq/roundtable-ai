@@ -96,11 +96,31 @@ def recent_round_usage(owner):
 
 @api('GET')
 def capabilities(request):
+    from .budget import budget_snapshot
+    from .connections import ConnectionError
     from .team_config import team_summary
-    connection = current_connection()
-    catalog = capability_catalog(connection)
-    return JsonResponse({'capabilities': catalog, 'connection': connection_summary(connection, catalog), 'team': team_summary(),
-        'hourly_budget': RequestBudget.snapshot(request.user),
+    from .user_connections import (resolve_personal_primary_connection, resolve_personal_team,
+                                   user_uses_personal_keys)
+    uses_personal = user_uses_personal_keys(request.user)
+    if uses_personal:
+        connection, verified = resolve_personal_primary_connection(request.user)
+        catalog = capability_catalog(connection, verified_override=verified)
+        try:
+            personal_conns, verified_fps = resolve_personal_team(request.user)
+            team = team_summary(personal_conns, verified_fingerprints=verified_fps, key_source='personal')
+        except ConnectionError as exc:
+            team = team_summary({}, verified_fingerprints=set(), key_source='personal')
+            team['decision_hint'] = str(exc)
+            team['notice'] = str(exc)
+        budget = budget_snapshot(request.user, uses_server_key=False)
+    else:
+        connection = current_connection()
+        catalog = capability_catalog(connection)
+        team = team_summary()
+        budget = RequestBudget.snapshot(request.user)
+    return JsonResponse({'capabilities': catalog, 'connection': connection_summary(connection, catalog), 'team': team,
+        'key_source': 'personal' if uses_personal else 'server',
+        'hourly_budget': budget,
         'recent_round_usage': recent_round_usage(request.user),
         'material_tools': [
             {'id': 'document_text', 'name': '文档正文提取', 'status': 'available',
@@ -299,8 +319,14 @@ def respond(request, conversation_id):
         if conversation.acceptance_cases:
             return JsonResponse({'error': '本会话已有输入输出验收用例，请使用按任务分工的多文件团队协作进行验收。需求和用例已保留。',
                                  'code': 'acceptance_mode_required'}, status=400)
-        connection = current_connection()
-        if not chat_available(connection):
+        from .user_connections import resolve_personal_primary_connection, user_uses_personal_keys
+        uses_server_key = not user_uses_personal_keys(request.user)
+        if uses_server_key:
+            connection = current_connection()
+            is_available = chat_available(connection)
+        else:
+            connection, is_available = resolve_personal_primary_connection(request.user)
+        if not is_available:
             return JsonResponse({'error': '通用对话尚未通过当前模型的全部验收。需求已保存，不会生成模拟回复。',
                                  'code': 'capability_pending'}, status=503)
         if request.payload.get('confirm_cost') is not True:
@@ -318,7 +344,7 @@ def respond(request, conversation_id):
         if offer['requested_formats']:
             return unsupported_format_response(offer)
         try:
-            consume_budget(request.user, 1)
+            consume_budget(request.user, 1, uses_server_key=uses_server_key)
         except BudgetExceeded as exc:
             return JsonResponse({'error': str(exc)}, status=429)
         execution_id = uuid.uuid4()
@@ -358,8 +384,12 @@ def respond(request, conversation_id):
             if Task.objects.filter(id=task.id, status='running', execution_id=execution_id).update(status='failed', execution_id=None, updated_at=timezone.now()):
                 TaskEvent.objects.create(task=task, kind='error', content=str(error))
         return JsonResponse({'error': str(error)}, status=502)
-    current = current_connection()
-    if current.fingerprint != connection.fingerprint or not chat_available(current):
+    if uses_server_key:
+        current = current_connection()
+        still_ready = chat_available(current)
+    else:
+        current, still_ready = resolve_personal_primary_connection(request.user)
+    if current.fingerprint != connection.fingerprint or not still_ready:
         with transaction.atomic():
             if Task.objects.filter(id=task.id, status='running', execution_id=execution_id).update(status='failed', execution_id=None, updated_at=timezone.now()):
                 TaskEvent.objects.create(task=task, kind='error', content='模型连接或验收状态已改变，本次结果未保存；服务方可能已计费。请确认连接后再试。')

@@ -32,9 +32,9 @@ class RequestBudget(models.Model):
     attempts = models.PositiveIntegerField(default=0)
 
     @classmethod
-    def snapshot(cls, user):
+    def snapshot(cls, user, *, uses_server_key=True):
         from .budget import budget_snapshot
-        return budget_snapshot(user)
+        return budget_snapshot(user, uses_server_key=uses_server_key)
 
 
 class GlobalRequestBudget(models.Model):
@@ -43,6 +43,40 @@ class GlobalRequestBudget(models.Model):
     key = models.CharField(max_length=40, unique=True, default=SERVER_DEFAULT_KEY)
     period_started_at = models.DateTimeField(default=timezone.now)
     attempts = models.PositiveIntegerField(default=0)
+
+
+class UserProviderConnection(models.Model):
+    """Per-user BYOK provider connection; API key is Fernet-encrypted at rest."""
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='provider_connections')
+    provider = models.CharField(max_length=32)
+    model = models.CharField(max_length=200)
+    encrypted_api_key = models.TextField()
+    key_hint = models.CharField(max_length=32, blank=True, default='')
+    service_region = models.CharField(max_length=80, default='local-development')
+    reasoning_effort = models.CharField(max_length=16, blank=True, default='')
+    service_platform = models.CharField(max_length=32, blank=True, default='')
+    connection_fingerprint = models.CharField(max_length=64)
+    verified_fingerprint = models.CharField(max_length=64, blank=True, default='')
+    verified_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['provider']
+        constraints = [
+            models.UniqueConstraint(fields=['owner', 'provider'], name='unique_owner_provider_connection'),
+        ]
+
+
+class UserTeamConfig(models.Model):
+    """Per-user switch between server-default models and personal BYOK connections."""
+    MODE_SERVER = 'server'
+    MODE_PERSONAL = 'personal'
+    owner = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='team_config')
+    mode = models.CharField(max_length=16, default=MODE_SERVER)
+    routes = models.JSONField(default=dict)
+    updated_at = models.DateTimeField(auto_now=True)
 
 
 class TeamRun(models.Model):

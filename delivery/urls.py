@@ -2,11 +2,18 @@ from django.urls import path
 from . import views
 from . import team_views
 from . import quality_views
+from . import model_settings_views
 
 urlpatterns = [
     path('delivery-format', views.delivery_format),
     path('capabilities', views.capabilities),
     path('capabilities/', views.capabilities),
+    path('model-settings', model_settings_views.model_settings),
+    path('model-settings/connections', model_settings_views.save_user_connection_view),
+    path('model-settings/connections/<str:provider>', model_settings_views.delete_user_connection_view),
+    path('model-settings/connections/<str:provider>/verify', model_settings_views.verify_user_connection_view),
+    path('model-settings/models', model_settings_views.discover_user_models_view),
+    path('model-settings/team', model_settings_views.update_user_team_view),
     path('release-readiness', views.release_readiness),
     path('quality/cases', quality_views.cases),
     path('quality/rounds', quality_views.rounds),
