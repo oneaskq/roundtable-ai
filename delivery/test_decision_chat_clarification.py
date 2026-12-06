@@ -62,6 +62,21 @@ class ChatClarificationTests(TestCase):
         run.refresh_from_db()
         self.assertEqual((run.status, run.calls_used), ('completed', 13))
 
+    def test_failed_mention_keeps_provider_reported_usage(self):
+        run = self.start()
+        self.assertEqual(self.mention(run, target='deepseek', content='请帮我比较成本').status_code, 201)
+        limited = {'choices': [{'message': {'content': '半句'}, 'finish_reason': 'length'}],
+                   'usage': {'prompt_tokens': 100, 'completion_tokens': 80}}
+        with patch('delivery.provider._request', return_value=limited) as request:
+            self.assertEqual(process_next_run(), run.id)
+            self.assertIsNone(process_next_run())
+        request.assert_called_once()
+        run.refresh_from_db()
+        self.assertEqual(run.interjections.get().status, 'mention_failed')
+        self.assertEqual(run.decision_state['token_usage'],
+                         {'prompt_tokens': 100, 'completion_tokens': 80,
+                          'total_tokens': 180, 'calls_with_usage': 1})
+
     def test_member_addressed_during_clarifier_is_picked_up_once_it_pauses(self):
         def early_mention():
             self.assertEqual(self.mention(TeamRun.objects.get(), guarded=False).json()['status'], 'pending')

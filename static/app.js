@@ -1807,14 +1807,24 @@ function renderTeamProgress(task) {
       ]))), el("p", { class: "team-scope", text: "这里记录启动时选定的资料，后续选择不改变本轮记录。网页读取不代表事实核验。" }),
     ]) : null;
     const timing = window.RoundtableTiming?.metrics(run) || [];
+    const usage = run.token_usage && run.token_usage.total_tokens > 0 ? run.token_usage : null;
+    const usageParts = usage ? [
+      `输入 ${usage.prompt_tokens.toLocaleString("zh-CN")}`,
+      `输出 ${usage.completion_tokens.toLocaleString("zh-CN")}`,
+      `共 ${usage.total_tokens.toLocaleString("zh-CN")} tokens`,
+      ...(usage.reasoning_tokens > 0 ? [`含思考 ${usage.reasoning_tokens.toLocaleString("zh-CN")}`] : []),
+      ...(usage.cached_tokens > 0 ? [`缓存命中 ${usage.cached_tokens.toLocaleString("zh-CN")}`] : []),
+    ] : [];
     const details = el("details", { class: "team-chat-details", dataset: { record: `${run.id}-details` } }, [el("summary", { text: "查看阶段记录与检查" }),
       timing.length ? el("p", { class: "team-scope", text: timing.join(" · ") }) : null,
+      usageParts.length ? el("p", { class: "team-scope team-usage", text: `本轮用量：${usageParts.join(" · ")}` }) : null,
       isQuick ? null : decisionRecord(run, opened), sourceView, acceptanceRunSnapshot(run, opened), planView, ...steps, ...systemChecks]);
     details.open = opened.has(`${run.id}-details`);
     const historyId = `${run.id}-discussion`;
     const discussion = run.workflow === "decision_v1" ? null : el("details", { class: "team-chat-details", dataset: { record: historyId } }, [el("summary", { text: "查看团队发言" }), teamChatHistory(run)]);
     if (discussion) discussion.open = opened.has(historyId);
-    return el("section", { class: "team-run" }, [el("div", { class: "team-run-heading" }, [el("span", { text: `${labels[run.status] || "等待处理"} · 已尝试 ${run.calls_used || 0}/${run.max_calls || 5} 次调用` }), el("time", { datetime: run.created_at || "", text: dateText(run.created_at) })]), discussion, details]);
+    const headingUsage = usage ? ` · ${usage.total_tokens.toLocaleString("zh-CN")} tokens` : "";
+    return el("section", { class: "team-run" }, [el("div", { class: "team-run-heading" }, [el("span", { text: `${labels[run.status] || "等待处理"} · 已尝试 ${run.calls_used || 0}/${run.max_calls || 5} 次调用${headingUsage}` }), el("time", { datetime: run.created_at || "", text: dateText(run.created_at) })]), discussion, details]);
   });
   const previous = runs.length > 1 ? el("details", { class: "team-run-history", dataset: { record: "previous-runs" } }, [el("summary", { text: `查看之前的记录（${runs.length - 1}）` }), ...renderedRuns.slice(1)]) : null;
   if (previous) previous.open = opened.has("previous-runs");
@@ -2262,7 +2272,9 @@ function renderConsentCost() {
   if (history) {
     const seconds = history.seconds;
     const elapsed = seconds < 60 ? `${seconds} 秒` : `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`;
-    usage.textContent = `你上次${member ? "只问此成员" : "由这些成员一起处理同类任务"}实际调用 ${history.calls} 次，用时 ${elapsed}（含等待）。`;
+    const tokenNote = Number.isInteger(history.total_tokens) && history.total_tokens > 0
+      ? `，消耗约 ${history.total_tokens.toLocaleString("zh-CN")} tokens` : "";
+    usage.textContent = `你上次${member ? "只问此成员" : "由这些成员一起处理同类任务"}实际调用 ${history.calls} 次，用时 ${elapsed}（含等待）${tokenNote}。`;
   } else {
     usage.textContent = "近期还没有相同成员和模式的完成记录，暂时无法估算耗时。";
   }

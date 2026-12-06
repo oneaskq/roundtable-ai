@@ -18,7 +18,7 @@ from .models import (
     UserProviderConnection,
     UserTeamConfig,
 )
-from .provider import ProviderError
+from .provider import ProviderError, ProviderReply
 from .test_decision_team import fixture
 
 
@@ -225,6 +225,7 @@ class UserBYOKTests(TestCase):
         self.assertEqual(started.status_code, 202, started.content)
 
         used_keys = set()
+        per_call_usage = {'prompt_tokens': 7, 'completion_tokens': 3, 'total_tokens': 10}
 
         def fake_reply(messages, **kwargs):
             conn = kwargs['connection']
@@ -232,7 +233,7 @@ class UserBYOKTests(TestCase):
             stage = AgentStep.objects.get(status='running').role
             if stage.startswith('mention_'):
                 self.assertEqual(conn.api_key, 'sk-alice-kimi-key-0002')
-                return json.dumps({'reply': '我会先比较费用。'})
+                return ProviderReply(json.dumps({'reply': '我会先比较费用。'}), usage=per_call_usage)
             val = fixture(stage)
             if stage == 'clarifier' and not clarification:
                 val['questions'] = []
@@ -244,7 +245,7 @@ class UserBYOKTests(TestCase):
                 val['responses'][0]['finding_id'] = 'R2'
             elif stage == 'response_p2':
                 val['responses'][0]['finding_id'] = 'R1'
-            return json.dumps(val, ensure_ascii=False)
+            return ProviderReply(json.dumps(val, ensure_ascii=False), usage=per_call_usage)
 
         with patch('delivery.decision_team_engine.generate_reply', side_effect=fake_reply):
             self.assertIsNotNone(process_next_run())
@@ -268,6 +269,8 @@ class UserBYOKTests(TestCase):
         run = TeamRun.objects.get(task=task)
         self.assertEqual(run.status, 'completed')
         self.assertEqual(run.decision_state.get('key_source'), 'personal')
+        self.assertEqual(run.decision_state['token_usage']['calls_with_usage'], run.calls_used)
+        self.assertEqual(run.decision_state['token_usage']['total_tokens'], run.calls_used * 10)
         self.assertEqual(used_keys, {('deepseek', 'sk-alice-ds-key-0001'), ('kimi', 'sk-alice-kimi-key-0002')})
         # Shared server global budget MUST remain untouched at 1!
         self.assertEqual(GlobalRequestBudget.objects.get(key=GlobalRequestBudget.SERVER_DEFAULT_KEY).attempts, 1)

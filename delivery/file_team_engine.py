@@ -6,9 +6,9 @@ from dataclasses import dataclass
 
 from .bundles import BundleError, check_bundle, parse_bundle
 from .check_summaries import model_validation
-from .provider import ProviderError, generate_reply
+from .provider import ProviderError, generate_reply, record_reply_usage
 from .team_config import MAX_OUTPUT_TOKENS, ROLES
-from .team_engine import (_json, _public_context, _public_output, _require_approved,
+from .team_engine import (_compact_discussion, _json, _public_context, _public_output, _require_approved,
                           MAX_PACKET_CHARS, ROLE_INSTRUCTIONS, TeamReviewError)
 
 
@@ -66,7 +66,7 @@ def run_file_team(context, connections, before_step, after_step, *, after_check=
         '系统不会运行生成的Python或JavaScript，不会搜索、部署、安装依赖或渲染网页。不得声称上述操作已经完成。',
         '系统仅按plan.required_tools在已配置的隔离环境进行明确列出的测试或语法检查；没有联网、部署、依赖安装或网页渲染工具。只有system_checks记录的实际结果才能作为执行证据。')
 
-    def invoke(stage, packet, instruction, *, large=False):
+    def invoke(stage, packet, instruction, *, large=False, covered_contents=()):
         role = {'repair': 'synthesizer', 'recheck': 'verifier'}.get(stage, stage)
         connection = connections.get(role)
         if connection is None or not connection.configured:
@@ -79,7 +79,8 @@ def run_file_team(context, connections, before_step, after_step, *, after_check=
         requirement = ({'user_acceptance': {'source': 'user', 'case_count': len(cases),
                                              'entrypoint': 'main.py', 'comparison': 'exact_utf8_stdout'}}
                        if cases else {})
-        encoded = _json({'conversation': public, 'discussion': discussion, **({'plan': preparation['plan']} if preparation else {}),
+        visible_discussion = _compact_discussion(discussion, covered_contents) if covered_contents else discussion
+        encoded = _json({'conversation': public, 'discussion': visible_discussion, **({'plan': preparation['plan']} if preparation else {}),
                          **requirement, **packet})
         if len(encoded) > MAX_PACKET_CHARS:
             raise ProviderError('本轮文件与对话资料超过上下文上限，请缩小任务范围。')
@@ -87,6 +88,7 @@ def run_file_team(context, connections, before_step, after_step, *, after_check=
         result = generate_reply([{'role': 'user', 'content': encoded}], connection=connection,
                                 max_output_tokens=MAX_OUTPUT_TOKENS, system_instruction=common + instruction)
         if large:
+            record_reply_usage(result)
             if not isinstance(result, str) or not result.strip() or len(_json(str(result))) > MAX_FILE_RESPONSE_JSON_CHARS:
                 raise ProviderError('文件成果为空或超过本轮大小上限，请缩小任务范围。')
             result = str(result)
@@ -127,18 +129,23 @@ def run_file_team(context, connections, before_step, after_step, *, after_check=
     if preparation is None:
         invoke('proposer', {}, ROLE_INSTRUCTIONS['proposer'] + ' 请提出文件清单、内容结构与验证办法。')
         invoke('challenger', {}, ROLE_INSTRUCTIONS['challenger'] + ' 请独立考虑文件组织、兼容性与使用方式。')
-        invoke('reviewer', {'proposal': outputs['proposer'], 'alternative': outputs['challenger']}, ROLE_INSTRUCTIONS['reviewer'])
+        invoke('reviewer', {'proposal': outputs['proposer'], 'alternative': outputs['challenger']},
+               ROLE_INSTRUCTIONS['reviewer'],
+               covered_contents=(outputs['proposer'], outputs['challenger']))
         synthesis = {'proposal': outputs['proposer'], 'alternative': outputs['challenger'], 'review': outputs['reviewer']}
+        prior_covered = (outputs['proposer'], outputs['challenger'], outputs['reviewer'])
     else:
         outputs['reviewer'] = preparation['review']
         synthesis = preparation
+        prior_covered = (*preparation.get('work_outputs', {}).values(), preparation['review'])
     testing = (' 若计划需要python_unittest，提供至少一个test_*.py并使用标准库unittest编写具体测试；禁止零测试、跳过全部或以恒真断言代替需求验证。'
                if 'python_unittest' in required_tools else '')
     if cases:
         testing += (' 本轮必须交付根目录main.py，使用Python标准库，从标准输入读取任务数据，'
                     '仅将任务要求的结果写到标准输出，不添加交互提示。系统使用用户独立提供的用例逐字比较UTF-8输出，含空白和换行。'
                     '用例内容不向模型公开；不能修改或生成替代验收标准，不能声称未运行的用例通过。')
-    raw = invoke('synthesizer', synthesis, ROLE_INSTRUCTIONS['synthesizer'] + FILE_SCHEMA + testing, large=True)
+    raw = invoke('synthesizer', synthesis, ROLE_INSTRUCTIONS['synthesizer'] + FILE_SCHEMA + testing,
+                 large=True, covered_contents=prior_covered)
     bundle, report = validate('synthesizer', raw)
     if report.get('execution') and any(item['status'] == 'not_run' and item.get('reason_code') != 'missing_tests'
                                       for item in report['execution']['report']['checks']):
@@ -147,7 +154,8 @@ def run_file_team(context, connections, before_step, after_step, *, after_check=
     review = ''
     if bundle is not None and report['passed']:
         review = invoke('verifier', {'review': outputs['reviewer'], 'final_draft': bundle,
-                                    'system_checks': report}, ROLE_INSTRUCTIONS['verifier'])
+                                    'system_checks': report}, ROLE_INSTRUCTIONS['verifier'],
+                        covered_contents=(outputs['reviewer'],))
         try:
             _require_approved(review)
             return FileTeamResult(bundle, report)
@@ -158,13 +166,14 @@ def run_file_team(context, connections, before_step, after_step, *, after_check=
     corrected = invoke('repair', {'candidate': raw, 'review': outputs['reviewer'],
                                  'system_checks': report, 'final_review': review or '静态检查未通过，尚未进行模型核验。'},
                        '你负责唯一一次修订。根据系统实际检查和审查意见修复候选文件，保留正确内容，不能通过隐去问题声称完成。' + FILE_SCHEMA + testing,
-                       large=True)
+                       large=True, covered_contents=(outputs['reviewer'],))
     bundle, report = validate('repair', corrected)
     if bundle is None or not report['passed']:
         raise TeamReviewError('一次修订后文件检查仍未通过；已保留草稿和检查记录，请查看问题后继续修改。',
                               bundle=latest_bundle, validation=latest_validation)
     review = invoke('recheck', {'review': outputs['reviewer'], 'final_draft': bundle,
-                               'system_checks': report}, ROLE_INSTRUCTIONS['verifier'])
+                               'system_checks': report}, ROLE_INSTRUCTIONS['verifier'],
+                    covered_contents=(outputs['reviewer'],))
     try:
         _require_approved(review)
     except TeamReviewError:
