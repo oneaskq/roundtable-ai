@@ -1,36 +1,4 @@
 services:
-  db:
-    image: postgres:16-alpine
-    restart: unless-stopped
-    env_file:
-      - .env.production
-    command:
-      - sh
-      - -eu
-      - -c
-      - |
-        mkdir -p /tmp/pg-certs
-        cp /etc/postgres-certs-src/server.crt /tmp/pg-certs/server.crt
-        cp /etc/postgres-certs-src/server.key /tmp/pg-certs/server.key
-        chown postgres:postgres /tmp/pg-certs/server.crt /tmp/pg-certs/server.key
-        chmod 600 /tmp/pg-certs/server.key
-        chmod 644 /tmp/pg-certs/server.crt
-        exec docker-entrypoint.sh postgres \
-          -c ssl=on \
-          -c ssl_cert_file=/tmp/pg-certs/server.crt \
-          -c ssl_key_file=/tmp/pg-certs/server.key
-    volumes:
-      - postgres_data:/var/lib/postgresql/data
-      - ./deployment/certs:/etc/postgres-certs-src:ro
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
-      interval: 10s
-      timeout: 5s
-      retries: 10
-      start_period: 15s
-    networks:
-      - roundtable_net
-
   web:
     build:
       context: .
@@ -42,13 +10,15 @@ services:
     env_file:
       - .env.production
     command: ["web"]
-    depends_on:
-      db:
-        condition: service_healthy
     volumes:
       - roundtable_data:/app/data
       - staticfiles:/app/staticfiles
-      - ./deployment/certs/ca.crt:/certs/ca.crt:ro
+      - type: bind
+        source: ${ROUNDTABLE_DB_CA_FILE:-./deployment/certs/ca.crt}
+        target: /certs/ca.crt
+        read_only: true
+        bind:
+          create_host_path: false
     healthcheck:
       test:
         - CMD
@@ -74,13 +44,16 @@ services:
       - .env.production
     command: ["worker"]
     depends_on:
-      db:
-        condition: service_healthy
       web:
         condition: service_healthy
     volumes:
       - roundtable_data:/app/data
-      - ./deployment/certs/ca.crt:/certs/ca.crt:ro
+      - type: bind
+        source: ${ROUNDTABLE_DB_CA_FILE:-./deployment/certs/ca.crt}
+        target: /certs/ca.crt
+        read_only: true
+        bind:
+          create_host_path: false
     networks:
       - roundtable_net
 
@@ -89,8 +62,8 @@ services:
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
-    env_file:
-      - .env.production
+    environment:
+      ROUNDTABLE_DOMAIN: ${ROUNDTABLE_DOMAIN:?Set ROUNDTABLE_DOMAIN in .env.production}
     ports:
       - "80:80"
       - "443:443"
@@ -106,7 +79,6 @@ services:
       - roundtable_net
 
 volumes:
-  postgres_data:
   roundtable_data:
   staticfiles:
   caddy_data:

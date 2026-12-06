@@ -30,6 +30,7 @@ class DeploymentBundleTests(SimpleTestCase):
             BASE_DIR / '.dockerignore',
             BASE_DIR / 'Dockerfile',
             BASE_DIR / 'docker-compose.yml',
+            BASE_DIR / 'docker-compose.override.yml',
             BASE_DIR / 'deployment' / 'Caddyfile',
             BASE_DIR / 'deployment' / 'entrypoint.sh',
             BASE_DIR / 'deployment' / 'bootstrap.sh',
@@ -56,9 +57,17 @@ class DeploymentBundleTests(SimpleTestCase):
         self.assertIn('ENTRYPOINT ["/app/deployment/entrypoint.sh"]', dockerfile)
 
     def test_dockerignore_and_gitignore_exclude_secrets_and_local_state(self):
-        dockerignore = (BASE_DIR / '.dockerignore').read_text(encoding='utf-8')
-        for pattern in ('.git', '.env', '.env.*', 'data/', '*.sqlite3', 'deployment/certs/'):
-            self.assertIn(pattern, dockerignore)
+        rules = [line.strip() for line in (BASE_DIR / '.dockerignore').read_text(encoding='utf-8').splitlines()
+                 if line.strip() and not line.startswith('#')]
+        self.assertEqual(rules[0], '**')
+        roots = {rule[1:].split('/')[0] for rule in rules if rule.startswith('!')}
+        self.assertEqual(roots, {'requirements.lock', 'requirements-production.txt', 'manage.py',
+                                 'accounts', 'config', 'delivery', 'operations', 'workspace',
+                                 'templates', 'static', 'deployment'})
+        self.assertEqual([rule for rule in rules if rule.startswith('!deployment')],
+                         ['!deployment/entrypoint.sh'])
+        dockerfile = (BASE_DIR / 'Dockerfile').read_text(encoding='utf-8')
+        self.assertNotIn('COPY . .', dockerfile)
         gitignore = (BASE_DIR / '.gitignore').read_text(encoding='utf-8')
         self.assertIn('.env.*', gitignore)
         self.assertIn('/deployment/certs/', gitignore)
@@ -78,7 +87,16 @@ class DeploymentBundleTests(SimpleTestCase):
         self.assertIn('header_up X-Forwarded-For {remote_host}', caddyfile)
 
     def test_compose_defines_full_stack_with_tls_db_and_proxy_subnet(self):
-        compose = (BASE_DIR / 'docker-compose.yml').read_text(encoding='utf-8')
+        common = (BASE_DIR / 'docker-compose.yml').read_text(encoding='utf-8')
+        bundled = (BASE_DIR / 'docker-compose.override.yml').read_text(encoding='utf-8')
+        compose = common + bundled
+        self.assertNotIn('  db:', common)
+        self.assertNotIn('env_file:', common.split('  caddy:', 1)[1])
+        self.assertNotIn('env_file:', bundled)
+        self.assertNotIn('ca.key', bundled)
+        self.assertNotIn('./deployment/certs:', bundled)
+        self.assertEqual(common.count('source: ${ROUNDTABLE_DB_CA_FILE:-./deployment/certs/ca.crt}'), 2)
+        self.assertEqual(common.count('target: /certs/ca.crt'), 2)
         for token in (
             'db:', 'web:', 'worker:', 'caddy:',
             'postgres:16-alpine', 'caddy:2-alpine',
@@ -137,7 +155,9 @@ class DeploymentBundleTests(SimpleTestCase):
         guide = (BASE_DIR / 'docs' / 'deployment.md').read_text(encoding='utf-8')
         for expected in (
             'bootstrap.sh',
-            'docker compose up -d --build',
+            'docker compose --env-file .env.production up -d --build',
+            'COMPOSE_FILE=docker-compose.yml',
+            'ROUNDTABLE_DB_CA_FILE=',
             'createsuperuser',
             'configure_model',
             'verify_model',

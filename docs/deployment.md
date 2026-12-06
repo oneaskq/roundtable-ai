@@ -65,23 +65,35 @@ ROUNDTABLE_REGISTRATION_MODE=invite
 ROUNDTABLE_GLOBAL_HOURLY_REQUEST_LIMIT=200
 ```
 
-> **如果改用云数据库（如阿里云 RDS、Neon、Supabase）**：
-> 把 `POSTGRES_HOST`、`POSTGRES_PORT`、`POSTGRES_DB`、`POSTGRES_USER`、`POSTGRES_PASSWORD` 和 `PGSSLROOTCERT` 改成云数据库的连接信息即可，启动时可以只起 `docker compose up -d --build web worker caddy`。
+### 使用托管 PostgreSQL
+
+使用内建数据库可直接进入第四步。使用托管服务时，先在服务商处建立数据库和账号，并允许这台服务器连接。将 `POSTGRES_HOST` 设置为服务商证书覆盖的主机名，填写对应的 `POSTGRES_PORT`、`POSTGRES_DB`、`POSTGRES_USER` 和 `POSTGRES_PASSWORD`。
+
+把服务商提供的根 CA 证书以 PEM 格式保存到宿主机，例如 `/etc/roundtable/provider-ca.pem`，确保容器用户可以读取。在 `.env.production` 中设置：
+
+```ini
+COMPOSE_FILE=docker-compose.yml
+ROUNDTABLE_DB_CA_FILE=/etc/roundtable/provider-ca.pem
+PGSSLROOTCERT=/certs/ca.crt
+PGSSLMODE=verify-full
+```
+
+`COMPOSE_FILE` 让下面所有使用 `--env-file .env.production` 的命令仅加载应用服务。默认的内建部署还会自动加载 `docker-compose.override.yml`，由它启动 PostgreSQL 并等待数据库就绪。启动前运行 `docker compose --env-file .env.production config --services`，托管模式应仅列出 web、worker 和 caddy。
 
 ---
 
 ## 第四步：一键启动服务
 
 ```bash
-docker compose up -d --build
+docker compose --env-file .env.production up -d --build
 ```
 
 第一次构建镜像大概需要 1～2 分钟（镜像内会自动安装中文/英文 OCR，方便用户上传截图和扫描版 PDF）。
 
-查看启动状态，确认 `db`、`web`、`worker`、`caddy` 全部是 `Up`（`healthy`）：
+查看服务状态。内建数据库和 web 应为 healthy，worker 与 caddy 应为运行中。
 
 ```bash
-docker compose ps
+docker compose --env-file .env.production ps
 ```
 
 等约 10～30 秒 Caddy 自动拿到 HTTPS 证书后，在浏览器打开 `https://你的域名`，就能看到圆桌登录页了！
@@ -93,7 +105,7 @@ docker compose ps
 ### 1. 创建第一个管理员账号
 
 ```bash
-docker compose exec web python manage.py createsuperuser
+docker compose --env-file .env.production exec web python manage.py createsuperuser
 ```
 
 按提示输入邮箱和至少 12 位的密码即可。
@@ -104,15 +116,15 @@ docker compose exec web python manage.py createsuperuser
 
 ```bash
 # 第一步：配置模型（把 deepseek 换成 kimi 或 qwen 分别执行）
-docker compose exec web python manage.py configure_model --provider deepseek
-docker compose exec web python manage.py configure_model --provider kimi
+docker compose --env-file .env.production exec web python manage.py configure_model --provider deepseek
+docker compose --env-file .env.production exec web python manage.py configure_model --provider kimi
 
 # 第二步：真实验收模型（会按提示发少量测试请求确认接口可用）
-docker compose exec web python manage.py verify_model --provider deepseek --interactive
-docker compose exec web python manage.py verify_model --provider kimi --interactive
+docker compose --env-file .env.production exec web python manage.py verify_model --provider deepseek --interactive
+docker compose --env-file .env.production exec web python manage.py verify_model --provider kimi --interactive
 
 # 第三步：把已通过验收的模型组成默认讨论团队
-docker compose exec web python manage.py configure_team --interactive
+docker compose --env-file .env.production exec web python manage.py configure_team --interactive
 ```
 
 配置保存在共享数据卷 `roundtable_data` 里，`web` 和 `worker` 会同时生效。
@@ -120,7 +132,7 @@ docker compose exec web python manage.py configure_team --interactive
 ### 3. 运行上线前配置自检
 
 ```bash
-docker compose exec web python manage.py check_release
+docker compose --env-file .env.production exec web python manage.py check_release
 ```
 
 确认所有环境与安全配置检查（生产环境开关、密钥来源、域名与 HTTPS、数据库证书、邮件、注册策略、全局调用上限等）均为 `[passed]`（`承诺能力接入范围` 和 `pending` 项属于全量正式公测前的产品验收清单，不影响给朋友/小团队内部使用）。
@@ -133,37 +145,37 @@ docker compose exec web python manage.py check_release
 
 ```bash
 # 查看网站、后台工人或 Caddy 证书日志
-docker compose logs -f web worker
-docker compose logs -f caddy
+docker compose --env-file .env.production logs -f web worker
+docker compose --env-file .env.production logs -f caddy
 ```
 
 ### 更新到最新代码
 
 ```bash
 git pull
-docker compose up -d --build
+docker compose --env-file .env.production up -d --build
 ```
 
 启动时 `web` 会自动执行新版本数据库迁移（`migrate`）和静态文件收集（`collectstatic`）。
 
 ### 定期备份数据
 
-生产环境使用 PostgreSQL，建议每天通过服务器 `cron` 定时备份数据库与 `roundtable_data` 数据卷：
+内建数据库可用下面的命令备份到项目目录之外。托管数据库使用服务商的备份与恢复工具。另行备份保存模型连接的 `roundtable_data` 数据卷和用于解密的 `.env.production`。
 
 ```bash
-# 导出 PostgreSQL 备份（示例：保存到当前目录 backups/）
-mkdir -p backups
-docker compose exec -T db sh -c 'pg_dump -U "$POSTGRES_USER" -Fc "$POSTGRES_DB"' > "backups/roundtable-$(date +%F).dump"
+umask 077
+mkdir -p "$HOME/roundtable-backups"
+docker compose --env-file .env.production exec -T db sh -c 'pg_dump -U "$POSTGRES_USER" -Fc "$POSTGRES_DB"' > "$HOME/roundtable-backups/roundtable-$(date +%F).dump"
 ```
 
 也可以查看圆桌自带的逻辑快照命令（适合定期做数据核对）：
 
 ```bash
-docker compose exec web python manage.py backup_snapshot --help
+docker compose --env-file .env.production exec web python manage.py backup_snapshot --help
 ```
 
 ### 常用排错
 
-- **打不开 HTTPS 网页**：确认服务器安全组/防火墙已放行 `80` 和 `443` 端口，且域名 `A` 记录已生效（可用 `docker compose logs caddy` 查看证书申请详情）。
-- **页面提示「排队超时」**：检查 `docker compose ps` 里 `worker` 是否在运行，并用 `docker compose logs worker` 查看原因。
-- **修改了 `.env.production` 没生效**：运行 `docker compose up -d` 重新创建容器加载新环境变量。
+- **打不开 HTTPS 网页**：确认服务器安全组/防火墙已放行 `80` 和 `443` 端口，且域名 `A` 记录已生效（可用 `docker compose --env-file .env.production logs caddy` 查看证书申请详情）。
+- **页面提示「排队超时」**：检查 `docker compose --env-file .env.production ps` 里 `worker` 是否在运行，并用 `docker compose --env-file .env.production logs worker` 查看原因。
+- **修改了 `.env.production` 没生效**：运行 `docker compose --env-file .env.production up -d` 重新创建容器加载新环境变量。

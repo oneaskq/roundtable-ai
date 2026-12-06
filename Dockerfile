@@ -24,7 +24,15 @@ RUN python -m pip install --upgrade pip \
 RUN groupadd --system roundtable \
     && useradd --system --gid roundtable --home-dir /app --shell /usr/sbin/nologin roundtable
 
-COPY . .
+COPY manage.py ./
+COPY accounts/ ./accounts/
+COPY config/ ./config/
+COPY delivery/ ./delivery/
+COPY operations/ ./operations/
+COPY workspace/ ./workspace/
+COPY static/ ./static/
+COPY templates/ ./templates/
+COPY deployment/entrypoint.sh ./deployment/entrypoint.sh
 
 RUN sed -i 's/\r$//' /app/deployment/entrypoint.sh \
     && chmod +x /app/deployment/entrypoint.sh \
