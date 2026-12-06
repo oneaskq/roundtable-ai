@@ -8,7 +8,7 @@
   <meta name="theme-color" content="#ffffff">
   <meta name="referrer" content="no-referrer">
   <title>圆桌 · 把目标交给团队</title>
-  <link rel="stylesheet" href="{% static 'app.css' %}?v=0.26.0">
+  <link rel="stylesheet" href="{% static 'app.css' %}?v=0.27.0">
   <link rel="icon" type="image/svg+xml" href="{% static 'favicon.svg' %}">
   <link rel="stylesheet" href="{% static 'report-followup.css' %}?v=0.26.0">
   <script src="{% static 'report-followup.js' %}?v=0.26.0" defer></script>
@@ -19,7 +19,8 @@
   <script src="{% static 'discussion-presentation.js' %}?v=chat-ui-1" defer></script>
   <script src="{% static 'delivery-intent.js' %}?v=0.25.1" defer></script>
   <script src="{% static 'conversation-outline.js' %}?v=1" defer></script>
-  <script src="{% static 'app.js' %}?v=0.26.0" defer></script>
+  <script src="{% static 'model-settings.js' %}?v=0.27.0" defer></script>
+  <script src="{% static 'app.js' %}?v=0.27.0" defer></script>
 </head>
 <body>
   <div class="csrf-holder" hidden>{% csrf_token %}</div>
@@ -38,6 +39,7 @@
           <label>邮箱<input id="auth-email" name="email" type="email" autocomplete="username" placeholder="you@example.com" maxlength="254" required></label>
           <label>密码<input id="auth-password" name="password" type="password" autocomplete="current-password" placeholder="输入你的密码" required></label>
           <label id="auth-name-field" hidden>怎么称呼你<input id="auth-name" name="display_name" maxlength="80" autocomplete="nickname" placeholder="你的名字（选填）"></label>
+          <label id="auth-invite-field" hidden>邀请码<input id="auth-invite" name="invite_code" maxlength="128" autocomplete="off" placeholder="输入管理员提供的邀请码"></label>
           <label id="auth-code-field" hidden>验证码或恢复码<input id="auth-code" name="otp" autocomplete="one-time-code" maxlength="32" placeholder="验证器验证码或恢复码"></label>
           <p id="auth-error" class="form-error" role="alert" hidden></p>
           <button type="submit" id="auth-submit" class="button primary wide">登录圆桌 <span aria-hidden="true">↗</span></button>
@@ -80,7 +82,7 @@
       <div class="sidebar-bottom">
         <details class="account-settings">
           <summary class="user-row" title="账号设置" aria-label="账号设置"><span id="user-avatar" class="avatar">你</span><span class="user-info"><strong id="user-name">我的账号</strong></span></summary>
-          <nav aria-label="账号设置"><small id="user-email"></small><button class="nav-item" data-view="memories">个人记忆</button><button class="nav-item" data-view="data">数据中心</button><button class="nav-item" data-view="security">账号安全</button><button id="logout" type="button" class="text-button">退出登录</button></nav>
+          <nav aria-label="账号设置"><small id="user-email"></small><button class="nav-item" data-view="models">模型与密钥</button><button class="nav-item" data-view="memories">个人记忆</button><button class="nav-item" data-view="data">数据中心</button><button class="nav-item" data-view="security">账号安全</button><button id="logout" type="button" class="text-button">退出登录</button></nav>
         </details>
       </div>
     </aside>
@@ -151,18 +153,20 @@
                     <summary>模型连接设置</summary>
                     <div class="connection-content">
                       <p id="connection-summary">正在读取团队状态。</p>
-                      <p>在运行圆桌的电脑上，打开「打开圆桌.cmd」所在文件夹。</p>
-                      <ol class="connection-steps">
-                        <li>双击 <code>配置模型.cmd</code>，分别保存至少两位不同成员的模型连接。</li>
-                        <li>双击 <code>验收模型.cmd</code>，逐个选择已配置的服务商，按提示验收并启用。验收会在确认后使用服务商额度。</li>
-                        <li>双击 <code>组建圆桌.cmd</code>，选择已就绪的成员并保存，再回到此处刷新。</li>
-                      </ol>
-                      <details class="terminal-setup"><summary>macOS 或 Linux 的操作方式</summary><p>在项目文件夹打开终端，按顺序运行以下命令。前两步分别为每个服务商执行一次，将 deepseek 换成对应的服务商名称。</p>
+                      <p>你可以在网页里直接填写并测试自己的 API 密钥（不消耗服务器共享额度），也可以使用管理员配好的默认模型。</p>
+                      <div class="connection-actions"><button type="button" id="open-model-settings" class="button primary">在网页里配置我的密钥</button><button type="button" id="refresh-connection" class="button">刷新成员状态</button></div>
+                      <details class="terminal-setup"><summary>本机自建部署的脚本配置方式</summary>
+                        <p>在运行圆桌的电脑上，打开「打开圆桌.cmd」所在文件夹：</p>
+                        <ol class="connection-steps">
+                          <li>双击 <code>配置模型.cmd</code>，分别保存至少两位不同成员的模型连接。</li>
+                          <li>双击 <code>验收模型.cmd</code>，逐个选择已配置的服务商，按提示验收并启用。验收会在确认后使用服务商额度。</li>
+                          <li>双击 <code>组建圆桌.cmd</code>，选择已就绪的成员并保存，再回到此处刷新。</li>
+                        </ol>
+                        <p>macOS 或 Linux 可在项目目录运行：</p>
                         <code>.venv314/bin/python manage.py configure_model --provider deepseek</code>
                         <code>.venv314/bin/python manage.py verify_model --provider deepseek --interactive</code>
                         <code>.venv314/bin/python manage.py configure_team --interactive</code>
                       </details>
-                      <div class="connection-actions"><button type="button" id="refresh-connection" class="button">刷新成员状态</button></div>
                       <p id="connection-refresh-result" role="status"></p>
                     </div>
                   </details>
@@ -189,6 +193,7 @@
         </div>
       </section>
       <section id="projects-view" class="view content-view" hidden></section>
+      <section id="models-view" class="view content-view" hidden></section>
       <section id="memories-view" class="view content-view" hidden></section>
       <section id="data-view" class="view content-view" hidden></section>
       <section id="security-view" class="view content-view" hidden></section>
