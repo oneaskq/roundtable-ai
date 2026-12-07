@@ -180,14 +180,14 @@
         : `当前已连通 ${data.personal_ready_count} 个；先在下方配置并测通至少 2 个不同服务商，就可以切换过来。`;
 
       const useServerBtn = button(
-        usingPersonal ? "切回服务器默认" : "正在使用默认模型",
+        usingPersonal ? "切回服务器默认" : data.server_available ? "正在使用默认模型" : "服务器未配置",
         async () => {
           await api("/api/model-settings/team", { method: "POST", body: { mode: "server" } });
           await refreshCapabilities().catch(() => {});
           showToast("已切换为服务器默认模型");
           await reload();
         },
-        usingPersonal ? "button" : "button primary"
+        !usingPersonal && data.server_available ? "button primary" : "button"
       );
       if (!usingPersonal) useServerBtn.disabled = true;
 

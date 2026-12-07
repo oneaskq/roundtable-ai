@@ -1,39 +1,44 @@
-#discussion-time { color: var(--muted, #666); font-size: .8rem; font-variant-numeric: tabular-nums; }
+#discussion-time {
+  margin-left: auto;
+  color: var(--subtle, #96969e);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
 
 #clarification-prompt {
-  grid-area: 1 / 1 / 2 / -1;
   min-width: 0;
-  padding: 6px 8px 8px;
-  border-bottom: 1px solid var(--line);
+  margin: -4px -4px 10px;
+  padding: 10px 12px 12px;
+  border-radius: 12px;
+  background: var(--surface-subtle, #fafafa);
+  border: 1px solid var(--line, #eaeaed);
+  border-left: 3px solid var(--solid, #141416);
 }
-#clarification-heading { font-size: 13px; }
+#clarification-heading {
+  display: block;
+  font-size: 12px;
+  font-weight: 650;
+  letter-spacing: 0.03em;
+  color: var(--ink, #111113);
+}
 #clarification-questions {
-  margin: 4px 0 0;
-  max-height: 21dvh;
+  margin: 5px 0 0;
+  max-height: 22dvh;
   overflow-y: auto;
   overflow-wrap: anywhere;
   white-space: pre-line;
-  font-size: 14px;
-  line-height: 1.55;
+  font-size: 13px;
+  line-height: 1.65;
+  color: var(--ink-secondary, #3a3a40);
 }
-.composer:has(#clarification-prompt:not([hidden])) .source-chips { grid-row: 2; }
-.composer:has(#clarification-prompt:not([hidden])) .member-reply-context { grid-row: 3; }
-.composer:has(#clarification-prompt:not([hidden])) :is(.sources-open, #message-input, .composer-options) { grid-row: 4; }
-.composer:has(#clarification-prompt:not([hidden])) #message-input { grid-column: 2 / 4; }
-.composer:has(#clarification-prompt:not([hidden])) .composer-options { grid-column: 4; }
-.composer:has(#clarification-prompt:not([hidden])) .send-wrap {
-  grid-area: 5 / 1 / 6 / -1;
-  display: flex;
-  justify-content: flex-end;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin: 2px 4px 4px;
-}
-.composer:has(#clarification-prompt:not([hidden])) .composer-count { grid-row: 6; }
+
 .composer:has(#clarification-prompt:not([hidden])) .send-button {
   width: auto;
-  padding-inline: 14px;
-  border-radius: 18px;
+  padding-inline: 15px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 500;
 }
 .composer:has(#clarification-prompt:not([hidden])) #send-label {
   position: static;

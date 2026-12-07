@@ -66,7 +66,7 @@
           chip.addEventListener("click", () => open(item.id)); ui["source-chips"].append(chip);
         }
         ui["source-chips"].hidden = !selected.length;
-        ui["sources-count"].textContent = sources.length ? `${selected.length} / ${sources.length} 份已选 · ${number(selected.reduce((sum, item) => sum + (Number(item.char_count) || 0), 0))} 字符` : "参考材料";
+        ui["sources-count"].textContent = sources.length ? `${selected.length} / ${sources.length} 份已选 · ${number(selected.reduce((sum, item) => sum + (Number(item.char_count) || 0), 0))} 字符` : "已添加 0 份";
         const status = loading ? "正在读取材料…" : busy ? "正在处理材料…" : context.running ? "任务处理期间可预览材料，暂不能更改选择。" : "";
         ui["sources-status"].textContent = status; ui["sources-status"].hidden = !status;
         ui["source-upload"].disabled = !editable() || sources.length >= 8;
@@ -79,7 +79,11 @@
         ui["sources-cancel-request"].hidden = !busy && !loading;
         const focusId = document.activeElement?.dataset?.sourceId;
         ui["sources-list"].replaceChildren();
-        if (!sources.length && !loading && context.conversationId && !loaded) ui["sources-list"].append(make("p", "source-empty", "重新载入材料后即可使用。"));
+        if (!sources.length && !loading && !busy) {
+          ui["sources-list"].append(make("p", "source-empty", context.conversationId && !loaded
+            ? "重新载入材料后即可使用。"
+            : "暂未添加参考材料。可上传文件、读取网页或直接粘贴文字。"));
+        }
         for (const item of sources) {
           const row = make("div", `source-row${item.included ? "" : " excluded"}`);
           const selectedBox = make("input"); selectedBox.type = "checkbox"; selectedBox.checked = Boolean(item.included);
