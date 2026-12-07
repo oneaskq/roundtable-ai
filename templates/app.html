@@ -8,7 +8,7 @@
   <meta name="theme-color" content="#ffffff">
   <meta name="referrer" content="no-referrer">
   <title>圆桌 · 把目标交给团队</title>
-  <link rel="stylesheet" href="{% static 'app.css' %}?v=0.28.1">
+  <link rel="stylesheet" href="{% static 'app.css' %}?v=0.28.2">
   <link rel="icon" type="image/svg+xml" href="{% static 'favicon.svg' %}">
   <link rel="stylesheet" href="{% static 'report-followup.css' %}?v=0.28.1">
   <script src="{% static 'report-followup.js' %}?v=0.26.0" defer></script>
@@ -42,12 +42,7 @@
       </div>
       <div class="story-art" aria-hidden="true">
         <svg viewBox="0 0 220 220" class="roundtable-emblem">
-          <circle cx="110" cy="110" r="88" stroke-dasharray="2 6"/>
-          <circle cx="110" cy="110" r="56"/>
-          <circle cx="110" cy="110" r="18"/>
-          <circle cx="110" cy="22" r="5" fill="currentColor" stroke="none"/>
-          <circle cx="186" cy="154" r="5" fill="currentColor" stroke="none"/>
-          <circle cx="34" cy="154" r="5" fill="currentColor" stroke="none"/>
+          <circle cx="110" cy="110" r="92"/>
         </svg>
       </div>
       <div class="story-footer"><span class="status-dot" aria-hidden="true"></span><span>本地运行 · 账号数据独立隔离</span></div>
@@ -139,16 +134,7 @@
       <section id="roundtable-view" class="view chat-view">
         <div id="chat-scroll" class="chat-scroll" tabindex="0" aria-label="对话内容"><div id="chat-content" class="chat-content">
         <div id="chat-empty" class="chat-empty">
-          <div class="hero-mark" aria-hidden="true">
-            <svg viewBox="0 0 56 56" class="hero-emblem">
-              <circle cx="28" cy="28" r="22" stroke-dasharray="2 4" opacity=".45"/>
-              <circle cx="28" cy="28" r="14"/>
-              <circle cx="28" cy="6" r="2.4" fill="currentColor" stroke="none"/>
-              <circle cx="47" cy="39" r="2.4" fill="currentColor" stroke="none"/>
-              <circle cx="9" cy="39" r="2.4" fill="currentColor" stroke="none"/>
-            </svg>
-          </div>
-          <p class="eyebrow">ROUNDTABLE</p>
+          <div class="hero-mark" aria-hidden="true"><span class="roundtable-logo"></span></div>
           <h1>今天想聊什么？</h1>
           <p class="hero-description">多位 AI 独立思考、交叉核验，在分歧与条件清晰之后给出建议。</p>
           <div id="starter-prompts" class="starter-prompts" role="group" aria-label="试试这些问题">
