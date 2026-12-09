@@ -26,7 +26,6 @@ from .text_guidance import text_guidance_for
 
 CAPABILITIES = ('chat.qa', 'chat.writing', 'chat.summary', 'chat.context')
 REPORT_VALIDITY = timedelta(days=1)
-EVIDENCE_VALIDITY = timedelta(days=30)
 MAX_OUTPUT_TOKENS = 4096
 CHECK_VERSION = 4
 SIGNING_SALT = 'roundtable.model-acceptance.v1'
@@ -371,7 +370,7 @@ def approve_report(path, *, confirm_reviewed=False, region_reviewed=False, terms
                 'service_region': connection.service_region,
                 'connection_fingerprint': connection.fingerprint,
                 'evidence': json.dumps(evidence, ensure_ascii=False),
-                'verified_at': completed_at, 'expires_at': completed_at + EVIDENCE_VALIDITY,
+                'verified_at': completed_at, 'expires_at': None,
                 'region_approved': True, 'compliance_approved': True, 'enabled': True, 'reviewer': reviewer,
             })
     return payload

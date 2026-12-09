@@ -14,7 +14,8 @@ class CapabilityEvidence(models.Model):
     service_region = models.CharField(max_length=80)
     evidence = models.TextField()
     verified_at = models.DateTimeField()
-    expires_at = models.DateTimeField()
+    # Historical approvals retain their original deadline for auditing.
+    expires_at = models.DateTimeField(null=True, blank=True)
     region_approved = models.BooleanField(default=False)
     compliance_approved = models.BooleanField(default=False)
     enabled = models.BooleanField(default=False)

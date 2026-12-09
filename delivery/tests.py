@@ -51,7 +51,14 @@ class DeliveryTests(TestCase):
         self.assertEqual(capability_catalog()[0]['status'], 'partial')
         CapabilityEvidence.objects.filter(capability='chat.context').update(compliance_approved=True, model='other/model')
         self.assertEqual(capability_catalog()[0]['status'], 'partial')
-        CapabilityEvidence.objects.filter(capability='chat.context').update(model='test/model', expires_at=timezone.now())
+        now = timezone.now()
+        context = CapabilityEvidence.objects.filter(capability='chat.context')
+        context.update(model='test/model', verified_at=now - timezone.timedelta(days=90),
+                       expires_at=now - timezone.timedelta(days=60))
+        self.assertEqual(capability_catalog()[0]['status'], 'available')
+        context.update(verified_at=now + timezone.timedelta(days=1))
+        self.assertEqual(capability_catalog()[0]['status'], 'partial')
+        context.update(verified_at=now, enabled=False)
         self.assertEqual(capability_catalog()[0]['status'], 'partial')
         self.assertEqual(capability_catalog()[7]['status'], 'pending')
 

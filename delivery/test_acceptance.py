@@ -18,6 +18,7 @@ from .acceptance import (
     AcceptanceError, CAPABILITIES, CHECK_VERSION, MANUAL_NOTICE, SIGNING_SALT,
     _canonical, _checks, approve_report, recheck_report, run_acceptance,
 )
+from .catalog import chat_available
 from .connections import ProviderConnection
 from .models import CapabilityEvidence
 from .provider import ProviderError, ProviderReply
@@ -250,12 +251,14 @@ class AcceptanceTests(TestCase):
             self.assertTrue(evidence.enabled)
             self.assertEqual(evidence.provider, self.connection.provider)
             self.assertEqual(evidence.connection_fingerprint, self.connection.fingerprint)
-            self.assertEqual(evidence.expires_at - evidence.verified_at, timedelta(days=30))
+            self.assertIsNone(evidence.expires_at)
             self.assertIsNone(evidence.reviewer)
             self.assertTrue(json.loads(evidence.evidence)['human_reviewed'])
-        expiry = list(CapabilityEvidence.objects.values_list('expires_at', flat=True))
         self.approve(path)
-        self.assertEqual(list(CapabilityEvidence.objects.values_list('expires_at', flat=True)), expiry)
+        self.assertEqual(CapabilityEvidence.objects.filter(expires_at__isnull=True).count(), 4)
+        later = timezone.now() + timedelta(days=90)
+        with patch('delivery.catalog.timezone.now', return_value=later):
+            self.assertTrue(chat_available(self.connection))
         self.generate.assert_not_called()
         self.catalog.assert_not_called()
 
