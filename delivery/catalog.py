@@ -57,8 +57,8 @@ def subcapability_status(key, name, records, connection, *, verified_override=No
               or record.service_region != connection.service_region
               or record.connection_fingerprint != connection.fingerprint):
             reason = '当前连接、模型或服务区域已变更，需要重新验收'
-        elif record.expires_at <= timezone.now() or record.verified_at > timezone.now():
-            reason = '验收记录已过期或日期无效'
+        elif record.verified_at > timezone.now():
+            reason = '验收时间晚于当前时间'
         elif not record.region_approved or not record.compliance_approved or not record.evidence.strip():
             reason = '待服务区域与合规条件确认'
         else:

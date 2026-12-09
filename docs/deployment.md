@@ -112,6 +112,8 @@ docker compose --env-file .env.production exec web python manage.py createsuperu
 
 ### 2. 配置并验收服务器默认模型（按顺序执行）
 
+测试报告须在测试完成后 24 小时内审核。已批准的连接长期有效，原先超过 30 天的批准记录也适用。停用的记录继续停用。更换密钥、模型、服务地区或推理配置后，请重新验收。
+
 圆桌支持同时接入 DeepSeek、千问（Qwen）、Kimi 等服务商，至少配置 **两位不同的模型** 才能组建多 AI 讨论团：
 
 ```bash

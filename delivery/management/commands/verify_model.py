@@ -47,7 +47,7 @@ class Command(BaseCommand):
                 approve_report(options['report'], confirm_reviewed=options['confirm_reviewed'],
                                region_reviewed=options['region_reviewed'], terms_reviewed=options['terms_reviewed'],
                                reviewer_email=options['reviewer_email'], connection=self.selected_connection(options))
-                self.stdout.write(self.style.SUCCESS('人工审核已记录：四项通用对话能力已启用，有效期从测试时间起30天。'))
+                self.stdout.write(self.style.SUCCESS('人工审核已记录：当前模型连接的四项通用对话能力已启用，连接配置变更后需重新验收。'))
             else:
                 self.stdout.write('验收预览：问答、中文写作、事实总结、两轮上下文。只使用虚构材料。')
                 self.stdout.write(f'实际运行对支持的服务查询官方模型名单并最多生成5次，每次输出上限 {MAX_OUTPUT_TOKENS} tokens（包括思考），可能产生费用。')
@@ -124,4 +124,4 @@ class Command(BaseCommand):
             return
         approve_report(path, confirm_reviewed=True, region_reviewed=True, terms_reviewed=True,
                        reviewer_email=options['reviewer_email'], connection=self.selected_connection(options))
-        self.stdout.write(self.style.SUCCESS('四项通用对话能力已启用，有效期从测试时间起30天。'))
+        self.stdout.write(self.style.SUCCESS('当前模型连接的四项通用对话能力已启用，连接配置变更后需重新验收。'))
