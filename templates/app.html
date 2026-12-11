@@ -16,11 +16,11 @@
   <script src="{% static 'sources.js' %}?v=0.28.1" defer></script>
   <link rel="stylesheet" href="{% static 'discussion-status.css' %}?v=0.28.1">
   <script src="{% static 'discussion-timing.js' %}?v=2" defer></script>
-  <script src="{% static 'discussion-presentation.js' %}?v=chat-ui-1" defer></script>
+  <script src="{% static 'discussion-presentation.js' %}?v=0.28.3" defer></script>
   <script src="{% static 'delivery-intent.js' %}?v=0.25.1" defer></script>
   <script src="{% static 'conversation-outline.js' %}?v=1" defer></script>
   <script src="{% static 'model-settings.js' %}?v=0.28.1" defer></script>
-  <script src="{% static 'app.js' %}?v=0.28.1" defer></script>
+  <script src="{% static 'app.js' %}?v=0.28.3" defer></script>
 </head>
 <body>
   <div class="csrf-holder" hidden>{% csrf_token %}</div>
@@ -183,7 +183,7 @@
               <span id="member-reply-label" aria-live="polite"></span>
               <button id="member-reply-clear" type="button" aria-label="取消点名，发给全体成员">×</button>
             </div>
-            <label class="sr-only" for="message-input">给圆桌发消息</label><textarea id="message-input" rows="1" maxlength="12000" placeholder="给圆桌发消息" aria-describedby="composer-hint composer-count" required></textarea>
+            <label class="sr-only" for="message-input">给圆桌发消息</label><textarea data-reply-style="{{ reply_style_pattern }}" id="message-input" rows="1" maxlength="12000" placeholder="给圆桌发消息" aria-describedby="composer-hint composer-count" required></textarea>
             <div class="composer-bottom">
               <button id="sources-open" class="icon-button sources-open" type="button" aria-label="添加材料" aria-haspopup="dialog" aria-controls="sources-dialog" title="添加或查看参考材料" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
               <details id="composer-options" class="composer-options"><summary aria-label="讨论成员与对话设置" title="讨论成员与对话设置"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/></svg><span id="composer-options-label">讨论成员</span><span class="options-chevron" aria-hidden="true">⌄</span></summary>

@@ -384,7 +384,7 @@ def respond(request, conversation_id):
             return JsonResponse({'error': '任务已暂停或结束，未发起本次模型请求。'}, status=409)
     try:
         from workspace.personal_memory import memory_context
-        with usage_tracking() as tracker, memory_context(request.user.pk, context[-1]['content']):
+        with usage_tracking() as tracker, memory_context(request.user.pk, context[-1]['content'], conversation_id):
             content = generate_reply(context, connection=connection)
             usage = getattr(content, 'usage', None)
     except ProviderError as error:

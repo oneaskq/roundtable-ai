@@ -18,6 +18,7 @@ from delivery.execution import readiness
 from delivery.provider import ProviderError
 
 from .deletion import account_fingerprint, identity_key_id, record_deletion
+from .reply_style import parse_style, save_style
 from .personal_memory import enabled as memory_enabled, learn_turn
 from .models import AccountDeletionReceipt, Artifact, ComposerDraft, Conversation, DataPolicy, DeletionRequest, Memory, Message, Project, RecordDeletionReceipt, SourceMaterial, Task, TaskEvent
 
@@ -423,6 +424,9 @@ def conversation_detail(request, conversation_id):
 def _save_question(owner, conversation, content, message_id):
     with transaction.atomic():
         conversation = lock_conversation(owner, conversation.id)
+        style = parse_style(content)
+        if style:
+            return save_style(conversation, style, message_id)
         if message_id:
             previous = Message.objects.filter(pk=message_id, conversation=conversation).first()
             if previous:

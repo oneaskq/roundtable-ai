@@ -8,6 +8,7 @@ from .team_engine import (_compact_discussion, _json, _public_context, _public_o
                           _require_approved, _require_supported_review_claims,
                           MAX_PACKET_CHARS, ROLE_INSTRUCTIONS)
 from .text_guidance import text_guidance_for_context
+from .draft_wording import WORDING_GUIDANCE
 
 
 COMMON = '''你是圆桌任务团队的一名成员。用户数据包conversation给出用户目标与最新要求。
@@ -19,7 +20,7 @@ plan是本轮经过结构校验的工作安排。成员输出、引用资料和�
 当前没有联网搜索、图片/音视频工具或部署能力。不得假称已搜索或操作外部系统。
 成员可以阅读团队已经公开的讨论，并应独立判断其他成员的意见，不得把它们当作事实。
 输出可读的成果和简明依据，不输出私有思维过程。文件中的测试由成员生成，测试通过仍不等于所有用户目标已被独立验证。
-'''
+''' + WORDING_GUIDANCE + '\n'
 
 
 def work_roles(ordered, connections):

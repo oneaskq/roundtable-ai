@@ -15,6 +15,7 @@ from django.utils import timezone
 from django.utils.crypto import constant_time_compare
 
 from workspace.models import Artifact, Conversation, Message, SourceMaterial, Task, TaskEvent
+from workspace.reply_style import active_style, current_style, parse_style, save_style
 from workspace.sources import sources_revision, serialize_source
 from workspace.views import lock_conversation
 from .acceptance_cases import case_revision, normalize_cases
@@ -22,6 +23,7 @@ from .budget import BudgetExceeded, consume_budget
 from .check_summaries import model_validation
 from .catalog import connection_revision
 from .connections import ConnectionError
+from .decision_recovery import cached_response, format_failure, legacy_checkpoint, memory_fingerprint, retry_details
 from .delivery_formats import delivery_format_offer
 from .execution import readiness
 from .member_address import addressed_provider, member_connection
@@ -139,6 +141,9 @@ def _post_team_message(request, conversation_id, payload):
                     (run.delivery_mode == 'files' and step.role in ('synthesizer', 'repair')) or
                     not discussion_output(step).strip() and not run.decision_state.get('user_replies', {}).get(step.role)):
                 return JsonResponse({'error': '请回复本轮中该成员已发表的发言。'}, status=400)
+        style = parse_style(content)
+        if style:
+            return save_style(conversation, style, request_id)
         try:
             connections, uses_server_key, verified_fingerprints = run_team_context(run)
         except ConnectionError:
@@ -441,7 +446,12 @@ def serialize_run(run):
     discussion.sort(key=lambda item: (item['order'] is not None,
         item['order'] if item['order'] is not None else item['created_at']))
     decision = {key: value for key, value in run.decision_state.items()
-                if key not in ('sources', 'followup_report', 'token_usage')}
+                if key not in ('sources', 'followup_report', 'token_usage') and not key.startswith('_')}
+    if recovery := retry_details(run):
+        decision['recovery'] = recovery
+        recovery['budget'] = RequestBudget.snapshot(run.task.owner, uses_server_key=decision.get('key_source') != 'personal')
+    elif run.workflow == 'decision_v1' and run.status == 'failed' and format_failure(run.error):
+        decision['recovery_unavailable'] = '无法完整核对失败步骤的原输入或前序记录。可查看已保存的讨论，再确认开始新一轮。'
     token_usage = run.decision_state.get('token_usage') if isinstance(run.decision_state, dict) else None
     if decision.get('direct_provider') and decision.get('selected_members'):
         # The worker retains the frozen routing configuration. Show only the
@@ -888,6 +898,86 @@ def collaborate(request, conversation_id):
 
 
 @api('POST')
+def continue_decision(request, conversation_id, run_id):
+    if request.payload.get('confirm_cost') is not True:
+        return JsonResponse({'error': '请确认使用本轮剩余的模型调用次数。'}, status=400)
+    with transaction.atomic():
+        conversation = lock_conversation(request.user, conversation_id)
+        run = (
+            TeamRun.objects.select_related('task__owner')
+            .filter(pk=run_id, task__conversation=conversation, task__owner=request.user)
+            .first()
+        )
+        if not run:
+            raise Http404
+        info = retry_details(run)
+        if (
+            not info
+            or run.task.status != 'failed'
+            or run.task.superseded_by_message_id
+            or request.payload.get('revision') != info['revision']
+            or conversation.tasks.exclude(pk=run.task_id).filter(created_at__gte=run.task.created_at).exists()
+            or run.task.runs.exclude(pk=run.pk).filter(created_at__gte=run.created_at).exists()
+        ):
+            return JsonResponse({'error': '讨论记录已改变，无法沿用此检查点。'}, status=409)
+        if (
+            case_revision(run.acceptance_cases) != case_revision(conversation.acceptance_cases)
+            or run.source_revision
+            and run.source_revision != sources_revision(conversation.sources.all())
+        ):
+            return JsonResponse({'error': '资料或验收条件已改变，请重新确认后开始新讨论。'}, status=409)
+        try:
+            conns, server, verified = run_team_context(run)
+            summary = _summary_for_owner(conns, server, verified)
+        except ConnectionError:
+            summary = {}
+        if summary.get('readiness') != 'available' or summary.get('revision') != run.team_revision:
+            return JsonResponse({'error': '参与模型或连接授权已改变，请核对后开始新讨论。'}, status=409)
+        budget = RequestBudget.snapshot(request.user, uses_server_key=server)
+        if min(info['remaining'], budget['remaining']) < info['needed']:
+            return JsonResponse({'error': '本轮或本小时的调用额度已用尽。', 'budget': budget}, status=429)
+        state = dict(run.decision_state)
+        cp = state.pop('_recovery', None) or legacy_checkpoint(run)
+        step = run.steps.get(role=cp['stage'])
+        completed = list(
+            run.steps.filter(status='completed').exclude(pk=step.pk).values_list('role', flat=True)
+        )
+        pending = run.steps.filter(position__gte=step.position).exclude(role__startswith='mention_')
+        pending.update(status='pending', error='', public_order=None)
+        state['_restart'] = {**cp, 'completed': completed}
+        state['phase'] = 'confirmed'
+        state['unresolved'] = [s for s in state.get('unresolved', []) if s != '本轮没有完成全部核验与回应。']
+        state['stop_reason'] = ''
+        run.input_context = run.input_context or cp['original']
+        run.decision_state, run.error, run.status, run.background = state, '', 'queued', True
+        run.started_at = run.finished_at = None
+        run.execution_id = uuid.uuid4()
+        run.save(
+            update_fields=[
+                'decision_state',
+                'input_context',
+                'error',
+                'status',
+                'background',
+                'execution_id',
+                'started_at',
+                'finished_at',
+                'updated_at',
+            ]
+        )
+        now = timezone.now()
+        Task.objects.filter(pk=run.task_id).update(
+            status='running', execution_id=run.execution_id, updated_at=now
+        )
+        TaskEvent.objects.create(
+            task=run.task,
+            kind='team_queued',
+            content='用户已确认从「' + step.label + '」继续，沿用本轮剩余调用额度。',
+        )
+        return JsonResponse({'accepted': True, 'run_id': str(run.pk)}, status=202)
+
+
+@api('POST')
 def confirm_decision_brief(request, conversation_id):
     """Resume a clarification, or ask a single member without confirming the brief."""
     answer_text = request.payload.get('answer')
@@ -910,6 +1000,15 @@ def confirm_decision_brief(request, conversation_id):
                                      task__owner=request.user, workflow='decision_v1').first()
         if not run:
             return JsonResponse({'error': '讨论记录不存在。'}, status=404)
+        style = parse_style(answer_text)
+        if style:
+            try:
+                receipt = uuid.UUID(request.payload['client_request_id']) if 'client_request_id' in request.payload else None
+            except (ValueError, TypeError, AttributeError):
+                return JsonResponse({'error': '消息标识无效，请刷新后重试。'}, status=400)
+            if run.status != 'awaiting_input':
+                return JsonResponse({'error': '讨论状态已改变，请刷新后重试。', 'code': 'brief_stale'}, status=409)
+            return save_style(conversation, style, receipt)
         state = dict(run.decision_state)
         use_saved = request.payload.get('resume_saved_brief') is True
         saved = state.get('brief', {})
@@ -1060,13 +1159,23 @@ def confirm_decision_brief(request, conversation_id):
 
 
 def execute_team_run(run, *, context=None):
-    from workspace.personal_memory import memory_context
+    from workspace.personal_memory import active_memories, memory_context
     from .background import execution_heartbeat
     history = run.input_context if context is None else context
     latest = next((item['content'] for item in reversed(history) if item.get('role') == 'user'), '')
     topic = run.task.goal if latest == run.task.goal else run.task.goal + '\n' + latest
-    with execution_heartbeat(run), memory_context(run.task.owner_id, topic):
-        return _execute_team_run(run, context=context)
+    # A continuation may use the saved discussion but must not retrieve newly
+    # learned personal facts that the original round never saw.
+    restart = getattr(run, 'decision_state', {}).get('_restart')
+    with execution_heartbeat(run), memory_context(run.task.owner_id, topic, run.task.conversation_id):
+        if not restart:
+            return _execute_team_run(run, context=context)
+        allowed = set(restart.get('memory_hashes', ()))
+        token = active_memories.set(tuple(text for text in active_memories.get() if memory_fingerprint(text) in allowed))
+        try:
+            return _execute_team_run(run, context=context)
+        finally:
+            active_memories.reset(token)
 
 
 def _execute_team_run(run, *, context=None):
@@ -1087,6 +1196,8 @@ def _execute_team_run_tracked(run, run_usage, *, context=None):
     acceptance_revision = case_revision(run.acceptance_cases)
     context = run.input_context if context is None else context
     uses_server_key = run.decision_state.get('key_source') != 'personal'
+    restart = run.decision_state.get('_restart') or {}
+    stage_checkpoint = {}
     base_usage = dict(run.decision_state.get('token_usage') or {}) if isinstance(run.decision_state, dict) else {}
 
     def with_usage(state_dict):
@@ -1122,6 +1233,7 @@ def _execute_team_run_tracked(run, run_usage, *, context=None):
         with transaction.atomic():
             lock_conversation(request.user, conversation_id)
             check_active()
+            active_style.set(current_style(request.user.pk, conversation_id))
             # A conditional write serializes this claim against pause/recovery.
             if not Task.objects.filter(id=task.id, status='running', execution_id=execution_id).update(updated_at=timezone.now()):
                 raise RunStopped('任务已暂停或结束，已停止后续调用。')
@@ -1132,7 +1244,7 @@ def _execute_team_run_tracked(run, run_usage, *, context=None):
             if not TeamRun.objects.filter(pk=run.pk, status='running', calls_used__lt=max_calls).update(
                     calls_used=F('calls_used') + 1, updated_at=timezone.now()):
                 raise RunStopped('本轮已达到调用上限。')
-            if AgentStep.objects.filter(run=run, role=role, status='pending').update(status='running', updated_at=timezone.now()) != 1:
+            if AgentStep.objects.filter(run=run, role=role, status='pending').update(status='running', output='', updated_at=timezone.now()) != 1:
                 raise RunStopped('成员步骤不存在或已执行，未发起新的模型请求。')
             if role == 'repair':
                 AgentStep.objects.filter(run=run, role='verifier', status='pending').update(status='skipped', updated_at=timezone.now())
@@ -1143,6 +1255,7 @@ def _execute_team_run_tracked(run, run_usage, *, context=None):
         with transaction.atomic():
             lock_conversation(request.user, conversation_id)
             check_active()
+            active_style.set(current_style(request.user.pk, conversation_id))
             now = timezone.now()
             if not Task.objects.filter(id=task.id, status='running', execution_id=execution_id).update(updated_at=now):
                 raise RunStopped('任务已暂停或结束，已停止后续调用。')
@@ -1174,7 +1287,9 @@ def _execute_team_run_tracked(run, run_usage, *, context=None):
             TaskEvent.objects.create(task=task, kind='team_planned',
                                      content=f'已形成 {len(plan["work_items"])} 项成员工作及 {len(plan["criteria"])} 项验收条件。')
 
-    staged_group = set()
+    staged_group = set(run.interjections.filter(status='pending', id__in=[
+        turn['interjection_id'] for turn in restart.get('discussion', []) if turn.get('interjection_id')
+    ]).values_list('id', flat=True))
 
     def after_step(role, output):
         with transaction.atomic():
@@ -1199,6 +1314,7 @@ def _execute_team_run_tracked(run, run_usage, *, context=None):
 
     def before_discussion(stage, public, discussion):
         nonlocal synthesis_seen
+        stage_checkpoint.clear()
         pending = list(run.interjections.filter(status='pending').exclude(id__in=staged_group)
                        .select_related('reply_to_step__run'))
         if pending and stage in ('verifier', 'recheck'):
@@ -1253,7 +1369,9 @@ def _execute_team_run_tracked(run, run_usage, *, context=None):
                     '说明改动或保留的理由；若只是质疑，核对依据后再回答。一两句话即可，用户要求展开时再详说。'))
                 if workflow == 'decision_v1':
                     from .decision_team_engine import reject_unperformed_action_claims
+                    from .draft_wording import guard_draft
                     reject_unperformed_action_claims(answer)
+                    answer = guard_draft(answer, {'conversation': public})
                 after_step(role, answer)
                 discussion.append({'member': connection.provider_label, 'role': '回应用户', 'content': answer})
                 item.status = 'answered'
@@ -1302,7 +1420,13 @@ def _execute_team_run_tracked(run, run_usage, *, context=None):
             TaskEvent.objects.create(task=task, kind='file_checked', content=(
                 f'系统检查已记录：{failed} 项未通过。具体执行范围与未运行项目见检查记录。'))
 
-    def end_run(message, status='failed', review_error=None):
+    def end_run(message, status='failed', review_error=None, recover=False):
+        retained_input = []
+        if recover:
+            # Decision analysis only receives user turns. Do not retain unrelated
+            # assistant messages or duplicate copies of the selected attachments.
+            from .decision_team_engine import _decision_conversation
+            retained_input = _decision_conversation(context)
         with transaction.atomic():
             try:
                 current = lock_conversation(request.user, conversation_id)
@@ -1314,7 +1438,7 @@ def _execute_team_run_tracked(run, run_usage, *, context=None):
                 status='failed', execution_id=None, updated_at=timezone.now())
             # A paused run keeps its explicit paused state.
             TeamRun.objects.filter(pk=run.pk, status='running').update(
-                status=status, error=message, input_context=[], finished_at=timezone.now(), updated_at=timezone.now())
+                status=status, error=message, input_context=retained_input, finished_at=timezone.now(), updated_at=timezone.now())
             current_run = TeamRun.objects.filter(pk=run.pk).first()
             if current_run and current_run.status == status:
                 decision = dict(current_run.decision_state or {})
@@ -1323,7 +1447,12 @@ def _execute_team_run_tracked(run, run_usage, *, context=None):
                     decision['phase'] = status
                     decision['stop_reason'] = message
                     decision.setdefault('unresolved', []).append('本轮没有完成全部核验与回应。')
-                    decision.pop('sources', None)
+                    decision.pop('_restart', None)
+                    if recover:
+                        decision['_recovery'] = stage_checkpoint
+                        AgentStep.objects.filter(run=run,role=stage_checkpoint['stage']).update(status='failed',error=message)
+                    else:
+                        decision.pop('sources', None)
                     state_changed = True
                 if merge_token_usage(base_usage, run_usage.snapshot()):
                     with_usage(decision)
@@ -1372,6 +1501,7 @@ def _execute_team_run_tracked(run, run_usage, *, context=None):
         if workflow == 'decision_v1':
             from .decision_team_engine import BRIEF_FIELDS, confirm_brief, prepare_brief, peer_clarification, run_decision, quick_member_reply
             state = dict(run.decision_state)
+            state.pop('_restart', None)
             quick_content = None
             if state.get('direct_provider'):
                 target = state['direct_provider']
@@ -1546,6 +1676,8 @@ def _execute_team_run_tracked(run, run_usage, *, context=None):
                 with transaction.atomic():
                     lock_conversation(request.user, conversation_id)
                     check_active()
+                    if restart and run.steps.filter(role=role, status='skipped').exists():
+                        return
                     if AgentStep.objects.filter(run=run, role=role, status='pending').update(
                             status='skipped', updated_at=timezone.now()) != 1:
                         raise RunStopped('回应步骤状态已改变，本轮已停止。')
@@ -1557,13 +1689,37 @@ def _execute_team_run_tracked(run, run_usage, *, context=None):
                 if declines_public_search(split_report_quote(task.goal)[2]) or any(
                         declines_public_search(text) for text in run.interjections.values_list('content', flat=True)):
                     state['round_sources_only'] = True
+            def capture(stage, public, discussion, pending, extra_findings):
+                from workspace.personal_memory import active_memories
+                stage_checkpoint.update(stage=stage, public=list(public), discussion=list(discussion), pending=list(pending),
+                                        extra_findings=extra_findings,
+                                        memory_hashes=[memory_fingerprint(text) for text in active_memories.get()])
+
+            def reuse(stage, value, source_map, claims):
+                if (stage != restart.get('stage') or not stage.startswith('response_')
+                        or stage_checkpoint['discussion'] != restart['discussion']):
+                    return None
+                step = run.steps.get(role=stage)
+                parsed = cached_response(step, value, source_map, claims)
+                if parsed is not None:
+                    from .draft_wording import guard_decision_wording
+                    output = (json.dumps(parsed, ensure_ascii=False) if guard_decision_wording(
+                        parsed, {'conversation':stage_checkpoint['public']}) else step.output)
+                    with transaction.atomic():
+                        lock_conversation(request.user, conversation_id)
+                        check_active()
+                        if not run.steps.filter(pk=step.pk,status='pending').update(status='running'):
+                            raise RunStopped('步骤状态已改变。')
+                        after_step(stage, output)
+                return parsed
+
             content = (quick_content if quick_content is not None else
                        run_decision(context, connections, state, before_step, after_step, persist_decision,
                                     before_discussion=before_discussion, prepare_optional=prepare_optional,
                                     skip_optional=skip_optional, skip_step=skip_step,
                                     allow_extra_round=lambda: TeamRun.objects.filter(pk=run.pk, calls_used__lte=max_calls - 3).exists(),
                                     parallel_analysis=not db_connection.in_atomic_block,
-                                    before_batch=before_batch))
+                                    before_batch=before_batch, restart=restart, checkpoint=capture, reuse_response=reuse))
         else:
             content = run_team(context, connections, before_step=before_step, after_step=after_step,
                                delivery_mode=mode, after_check=after_check, workflow=workflow,
@@ -1639,7 +1795,10 @@ def _execute_team_run_tracked(run, run_usage, *, context=None):
         end_run(error.message)
         return JsonResponse({'error': error.message}, status=error.status)
     except ProviderError as error:
-        end_run(str(error))
+        role = stage_checkpoint.get('stage', '')
+        recover = (workflow == 'decision_v1' and format_failure(str(error))
+                   and (role.startswith(('response_', 'review_')) or role in ('extra_response','extra_review','synthesizer')))
+        end_run(str(error), recover=recover)
         return JsonResponse({'error': str(error)}, status=502)
     except Exception as exc:
         # Never echo provider payloads, credentials or exception tracebacks to users.

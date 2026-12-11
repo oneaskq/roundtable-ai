@@ -352,6 +352,17 @@ class ChatClarificationTests(TestCase):
         self.assertEqual(self.client.post(self.url, payload, content_type='application/json').status_code, 200)
         self.assertEqual(self.answer(run, '').status_code, 409)
 
+    def test_reply_style_leaves_the_clarification_open(self):
+        run = self.start()
+        initial_calls = run.calls_used
+        initial_state = run.decision_state
+        response = self.answer(run, '回答短一点')
+        self.assertTrue(response.json()['reply_style_applied'], response.content)
+        run.refresh_from_db()
+        self.assertEqual((run.status, run.calls_used, run.decision_state), ('awaiting_input', initial_calls, initial_state))
+        self.assertFalse(run.interjections.exists())
+        self.assertIsNone(process_next_run())
+
     def answer(self, run, text):
         return self.client.post(self.url, json.dumps({'run_id': str(run.id), 'answer': text,
                                 'confirm_continue': True, 'expected_max_calls': run.max_calls}),

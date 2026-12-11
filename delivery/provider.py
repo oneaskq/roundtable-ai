@@ -612,6 +612,10 @@ def generate_reply(messages, connection=None, *, max_output_tokens=None, system_
     prepared = _prepare_messages(messages, connection)
     if system_instruction is not None:
         prepared[0] = {'role': 'system', 'content': system_instruction}
+    from workspace.reply_style import style_instruction
+    style = style_instruction()
+    if style:
+        prepared[0]['content'] += '\n' + style
     from workspace.personal_memory import active_memories
     memories = active_memories.get() if include_memories else ()
     if memories and prepared[-1]['role'] == 'user':

@@ -207,18 +207,22 @@ class ParallelDatabaseTests(TransactionTestCase):
         Message.objects.create(conversation=conversation, role='user', content='比较方案')
         task = Task.objects.create(owner=user, conversation=conversation, goal='比较方案', status='waiting')
         team = connections()
+        team['reviewer'] = replace(team['reviewer'], model='qwen3.7-plus')
         barrier = threading.Barrier(3, timeout=3)
         worker_threads = []
+        payload_styles = {}
 
-        def generate(messages, **kwargs):
-            if '只依据同一份问题说明独立分析' in kwargs['system_instruction']:
+        def transport(connection, endpoint, payload, **kwargs):
+            system = payload['messages'][0]['content']
+            if '只依据同一份问题说明独立分析' in system:
                 worker_threads.append(threading.get_ident())
                 barrier.wait()
-                part = {'deepseek': 'p1', 'kimi': 'p2', 'qwen': 'p3'}[kwargs['connection'].provider]
-                value = fixture('analysis_' + part)
+                stage = 'analysis_' + {'deepseek': 'p1', 'kimi': 'p2', 'qwen': 'p3'}[connection.provider]
             else:
-                value = fixture(AgentStep.objects.get(status='running').role)
-            return json.dumps(value, ensure_ascii=False)
+                stage = AgentStep.objects.get(status='running').role
+            payload_styles[stage] = '用英文回复、回答简短一些' in system
+            return {'choices': [{'finish_reason': 'stop', 'message': {
+                'role': 'assistant', 'content': json.dumps(fixture(stage), ensure_ascii=False)}}]}
 
         body = {'background': True, 'client_request_id': str(uuid.uuid4()), 'confirm_cost': True,
                 'expected_team': 'a' * 64, 'workflow': 'decision_v1', 'delivery_mode': 'text',
@@ -227,12 +231,15 @@ class ParallelDatabaseTests(TransactionTestCase):
                 'expected_sources': sources_revision(SourceMaterial.objects.filter(conversation=conversation))}
         with patch('delivery.team_views.resolve_team', return_value=team), \
              patch('delivery.team_views.team_summary', return_value={'readiness': 'available', 'revision': 'a' * 64}), \
-             patch('delivery.decision_team_engine.generate_reply', side_effect=generate):
+             patch('delivery.provider._request', side_effect=transport):
             response = self.client.post(f'/api/conversations/{conversation.id}/collaborate',
                                         json.dumps(body), content_type='application/json')
             self.assertEqual(response.status_code, 202)
             process_next_run()
             run = TeamRun.objects.get()
+            self.assertEqual(self.client.post(f'/api/conversations/{conversation.id}', {
+                'content': '用英文回答，回答短一点', 'client_message_id': str(uuid.uuid4())},
+                content_type='application/json').status_code, 201)
             response = self.client.post(f'/api/conversations/{conversation.id}/confirm-decision',
                 json.dumps({'run_id': str(run.id), 'answer': '优先速度', 'confirm_continue': True,
                             'expected_max_calls': 14}), content_type='application/json')
@@ -242,3 +249,7 @@ class ParallelDatabaseTests(TransactionTestCase):
         self.assertEqual((run.status, run.calls_used), ('completed', 12))
         self.assertEqual(len(set(worker_threads)), 3)
         self.assertEqual(run.steps.filter(role__startswith='analysis_', status='completed').count(), 3)
+        self.assertFalse(payload_styles['clarifier'])
+        for stage in ('analysis', 'review', 'response'):
+            self.assertTrue(all(payload_styles[f'{stage}_p{n}'] for n in (1, 2, 3)))
+        self.assertTrue(payload_styles['synthesizer'])

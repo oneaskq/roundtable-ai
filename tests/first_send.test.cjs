@@ -59,6 +59,16 @@ function setup({loseAck = false, beforeResponse, formatCheck = () => ({requested
 const workbookGoal = '生成一份 XLSX 工作簿';
 const csvOffer = {requested_formats:['XLSX'], replacement_formats:['CSV'], replacement_goal:'生成一份 CSV 表格'};
 
+test('a standalone communication preference skips fee confirmation and never starts a round', async () => {
+  const f = setup();
+  f.$('#message-input').dataset = {replyStyle: '^说中文$'};
+  f.$('#message-input').value = '说中文';
+  await f.submit();
+  assert.equal(f.posts.length, 1);
+  assert.equal(f.runs.length, 0);
+  assert.equal(f.state.consentAction, null);
+});
+
 test('a restricted round confirms its scope and reuses it when the same submission is retried', async () => {
   const f = setup();
   vm.runInContext(section('$("#round-sources-only").addEventListener', '$("#logout").addEventListener'), f.context);
@@ -270,7 +280,7 @@ test('the saved start button becomes available at reset without starting a run',
   state.conversation = {id:'saved'};
   state.tasks = [{id:'t',status:'waiting'}];
   $('#reply-feedback').classList = {toggle(){}};
-  vm.runInContext(section('function renderReplyFeedback()', 'function stopReplyWaiting('), context);
+  vm.runInContext(section('let watchedRecovery', 'function stopReplyWaiting('), context);
   context.renderModelControls = context.renderReplyFeedback;
   let now = Date.now();
   context.Date = class extends Date { static now() { return now; } };
@@ -345,7 +355,7 @@ test('a saved question opens setup directly and can start in place once its memb
   const initial = state.capabilities.team;
   state.capabilities.team = {revision:'', default_member_ids:[], members:[]};
   $('#reply-feedback').classList = {toggle(){}};
-  vm.runInContext(section('function renderReplyFeedback()', 'function stopReplyWaiting('), context);
+  vm.runInContext(section('let watchedRecovery', 'function stopReplyWaiting('), context);
   vm.runInContext(section('$("#refresh-connection").addEventListener', '$("#request-reply").addEventListener'), context);
   context.busy = (_button, action) => action();
   await f.submit();
