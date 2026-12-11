@@ -322,7 +322,8 @@ def _member_turn_candidates(step, state, rows, review):
         checked = {}
         for finding in findings:
             if finding.get('reviewer') == speaker:
-                checked.setdefault((finding.get('claim_id'), finding.get('reason')), []).append(finding)
+                submitted = finding.get('submitted_reason', finding.get('reason'))
+                checked.setdefault((finding.get('claim_id'), submitted), []).append(finding)
     else:
         challenges = {f['id']: (f.get('reviewer'), f.get('reason')) for f in findings
                       if f.get('id') and f.get('author') == speaker}
@@ -349,6 +350,8 @@ def _member_turn_candidates(step, state, rows, review):
                 reference = {'kind': 'member', 'label': person['label'], 'text': source_text}
                 if review and len(matches) == 1 and matches[0].get('author') == peer and matches[0].get('evidence_ids'):
                     reference['evidence_ids'] = matches[0]['evidence_ids']
+                if review and len(matches) == 1 and matches[0].get('submitted_reason'):
+                    row = {**row, 'reason': matches[0]['reason']}
                 linked.append((row, reference))
     if linked or (review and excluded):
         return linked
@@ -398,7 +401,35 @@ def _discussion_turn(step, value, state, notes):
     return turn
 
 
+def _step_sendable_text(step, output, turn, goal, user_notes, prior_order, state):
+    from .draft_wording import sendable_draft
+
+    # A note arriving while the model was already answering cannot authorize
+    # its promises. Independent analyses shared a frozen input. Later stages
+    # can use notes received by the previous stage, or acknowledged directly.
+    receipts = state.get('user_replies', {}).get(step.role, {}).get('interjection_ids', [])
+    words_then = [goal]
+    later_words = []
+    for note, text in user_notes:
+        received = note['id'] in receipts or (not step.role.startswith('analysis_')
+                   and note['order'] is not None and note['order'] <= prior_order)
+        (words_then if received else later_words).append(text)
+    texts = [(turn or {}).get('text')]
+    if step.role == 'synthesizer':
+        summary = state.get('summary', {})
+        texts.extend(summary.get('next_steps', []))
+        texts.append(summary.get('recommendation'))
+    if isinstance(output, dict):
+        texts.extend(output.get(k) for k in ('user_reply', 'reply', 'quick_reply', 'recommendation'))
+    draft = sendable_draft(output, words_then, texts)
+    if draft and later_words:
+        # Later user statements may revoke an offer, never retroactively grant it.
+        draft = sendable_draft({}, words_then + later_words, ['可原样发送：' + draft])
+    return draft
+
+
 def serialize_run(run):
+    from .report_followups import split_report_quote
     discussion = [
         {'id': str(item.id), 'kind': 'user', 'provider': '', 'role': 'user',
          'content': item.content, 'created_at': item.created_at.isoformat(),
@@ -407,6 +438,10 @@ def serialize_run(run):
         for item in run.interjections.all()
     ]
     notes = {item['id']: item['content'] for item in discussion}
+    goal = split_report_quote(run.task.goal)[2] if run.workflow == 'decision_v1' else ''
+    user_notes = [(item, split_report_quote(item['content'])[2]) for item in discussion]
+    final_draft = ''
+    prior_order = 0
     for step in run.steps.all():
         if (step.status != 'completed' or not step.output or step.role == 'planner'
                 or (run.delivery_mode == 'files' and step.role in ('synthesizer', 'repair'))):
@@ -427,6 +462,13 @@ def serialize_run(run):
                 output = _decision_step_output(step)
                 turn = _discussion_turn(step, output, run.decision_state, notes)
         content = discussion_output(step, output)
+        draft = ''
+        if run.workflow == 'decision_v1':
+            draft = _step_sendable_text(step, output, turn, goal, user_notes, prior_order, run.decision_state)
+            if step.public_order and not step.role.startswith('mention_'):
+                prior_order = max(prior_order, step.public_order)
+            if role == 'synthesizer' and run.status == 'completed':
+                final_draft = draft
         if isinstance(output, dict) and output.get('responses') == [] and content.startswith('最终意见：'):
             role, label = 'opinion_update', '意见更新'
         if turn and turn.get('reply_to', {}).get('kind') == 'user':
@@ -440,13 +482,16 @@ def serialize_run(run):
         discussion.append({'id': str(step.id), 'kind': 'assistant', 'provider': step.provider,
             'role': role, 'label': label, 'model': step.model, 'content': content,
             'created_at': step.updated_at.isoformat(), 'target_provider': '', 'status': step.status,
-            'order': step.public_order, **({'turn': turn} if turn is not None else {})})
+            'order': step.public_order, **({'turn': turn} if turn is not None else {}),
+            **({'sendable_text': draft} if draft else {})})
     # Historical steps can share a timestamp. Their stored position already
     # supplies the tie-breaker, whereas sorting UUIDs can put a reply first.
     discussion.sort(key=lambda item: (item['order'] is not None,
         item['order'] if item['order'] is not None else item['created_at']))
     decision = {key: value for key, value in run.decision_state.items()
                 if key not in ('sources', 'followup_report', 'token_usage') and not key.startswith('_')}
+    if final_draft:
+        decision['sendable_text'] = final_draft
     if recovery := retry_details(run):
         decision['recovery'] = recovery
         recovery['budget'] = RequestBudget.snapshot(run.task.owner, uses_server_key=decision.get('key_source') != 'personal')
@@ -1702,8 +1747,8 @@ def _execute_team_run_tracked(run, run_usage, *, context=None):
                 step = run.steps.get(role=stage)
                 parsed = cached_response(step, value, source_map, claims)
                 if parsed is not None:
-                    from .draft_wording import guard_decision_wording
-                    output = (json.dumps(parsed, ensure_ascii=False) if guard_decision_wording(
+                    from .decision_team_engine import guard_public_wording
+                    output = (json.dumps(parsed, ensure_ascii=False) if guard_public_wording(
                         parsed, {'conversation':stage_checkpoint['public']}) else step.output)
                     with transaction.atomic():
                         lock_conversation(request.user, conversation_id)

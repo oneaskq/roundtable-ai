@@ -97,6 +97,24 @@ class DecisionEngineTests(TestCase):
         pass
 
     @patch('delivery.decision_team_engine.generate_reply')
+    def test_standalone_question_survives_saved_report_without_an_unsigned_deposit(self, generate):
+        question = '请问报价最晚几点能确认？'
+        self.context[0]['content'] += '给一句可以原样发给对方的问题。不要同意付订金。'
+
+        def generated(*args, **kwargs):
+            value = fixture(self.stage)
+            if self.stage == 'synthesizer':
+                value['sendable_text'] = question + '如果有，我们今天就付订金。'
+            return json.dumps(value, ensure_ascii=False)
+
+        generate.side_effect = generated
+        self.prepared()
+        report = run_decision(self.context, self.connections, self.state, self.before, self.after, lambda _: None)
+        self.assertIn('可原样发送：' + question, self.state['summary']['next_steps'])
+        self.assertEqual(report.count(question), 1)
+        self.assertNotIn('我们今天就付订金', report)
+
+    @patch('delivery.decision_team_engine.generate_reply')
     def test_reviewers_can_compare_their_own_basis_with_their_peers_and_check_peer_citations(self, generate):
         def generated(messages, **kwargs):
             self.packets[self.stage] = json.loads(messages[0]['content'])
@@ -212,7 +230,10 @@ class DecisionEngineTests(TestCase):
         self.assertIn('补充：费用包含税费', json.dumps(self.packets['review_p1'], ensure_ascii=False))
         self.assertEqual(self.packets['synthesizer']['conversation'][-1], {'role': 'user', 'content': '补充：费用包含税费'})
         self.assertEqual(self.state['phase'], 'completed')
-        self.assertIn('待核实主张', result)
+        # An unsupported verdict about a model's arithmetic remains in the
+        # review history. The actionable unknown is the user's preference.
+        self.assertIn('偏好尚未确定', self.state['unresolved'])
+        self.assertFalse(any('六个月费用为500元' in note for note in self.state['unresolved']))
         self.assertIn('意见分布', result)
         self.assertIn('成本和速度哪个更重要', json.dumps(self.state['brief'], ensure_ascii=False))
         self.assertEqual(len(self.calls), 11)

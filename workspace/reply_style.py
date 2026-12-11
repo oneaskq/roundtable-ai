@@ -9,16 +9,33 @@ from .models import Message
 
 # Full commands only. A question, quoted command or request to do additional work
 # must stay on the normal conversation path. The composer uses the same grammar.
+def _language(name):
+    return (rf'(?:(?:说|讲|改用|换成|用){name}(?:回答|回复|交流|说|讲)?'
+            rf'|(?:回答|回复)(?:时)?用{name}|{name}(?:回答|回复))')
+
+
+def _length(adjective):
+    return rf'(?:(?:回答|回复|说|讲|写)(?:得)?)?(?:再|稍微)?{adjective}(?:一?点(?:儿)?|一些)'
+
+
 _FORMS = {
-    'zh': (r'(?:说中文|用中文(?:回答|回复|交流)?|用中文说)', 'language', '用中文回复'),
-    'en': (r'(?:说英语|说英文|用(?:英文|英语)(?:回答|回复|交流)?)', 'language', '用英文回复'),
-    'brief': (r'(?:(?:回答|回复|说)(?:再)?(?:短|简短|简洁)(?:一?点|一些)|(?:简短|简洁)(?:一?点|一些))', 'length', '回答简短一些'),
-    'detail': (r'(?:(?:回答|回复|说)(?:再)?详细(?:一?点|一些)|详细(?:一?点|一些))', 'length', '回答详细一些'),
+    'zh': (_language('中文'), 'language', '用中文回复'),
+    'en': (_language('(?:英文|英语)'), 'language', '用英文回复'),
+    'brief': (_length('(?:短|简短|简洁|简单)'), 'length', '回答简短一些'),
+    'detail': (_length('(?:详细|具体)'), 'length', '回答详细一些'),
 }
-_PREFIX = r'(?:(?:请|麻烦)(?:你们|你)?|你们|你)?'
-_PIECE = _PREFIX + '(?:' + '|'.join(item[0] for item in _FORMS.values()) + ')'
-_SEPARATOR = r'[，,、。；;]\s*'
-COMMAND_PATTERN = '^' + _PIECE + '(?:' + _SEPARATOR + _PIECE + ')*[。.!！]?$'
+# Only allow known conversational introductions, never an arbitrary clause
+# before the comma: “帮我审合同，说中文” also contains work for the model.
+_OPENING = r'(?:(?:鸡毛的|真是的|拜托了|谢谢|哎呀|哎|唉)\s*[，,！!]\s*)?'
+_MODIFIER = (r'(?:请|麻烦|拜托|你们|你|'
+             r'后面|以后|之后|今后|后续|接下来|下次)')
+_PREFIX = rf'(?:{_MODIFIER}(?:\s*[，,])?\s*){{0,4}}(?:都|就)?'
+_ENDING = r'(?:就(?:好|行)(?:了)?|即可)?(?:吧|啊|哈)?'
+_ACTION = '(?:' + '|'.join(item[0] for item in _FORMS.values()) + ')'
+_PIECE = _PREFIX + _ACTION + _ENDING
+_SEPARATOR = r'(?:\s*(?:[，,、。；;！!](?:\s*(?:并且|并|也))?|并且|并|也)\s*|\s+)'
+COMMAND_PATTERN = '^' + _OPENING + _PIECE + '(?:' + _SEPARATOR + _PIECE + r')*(?:[，,]\s*谢谢)?[。.!！]*$'
+_ACTIONS = re.compile('|'.join(f'(?P<{code}>{item[0]})' for code, item in _FORMS.items()))
 active_style = ContextVar('roundtable_reply_style', default=None)
 
 
@@ -26,11 +43,11 @@ def parse_style(text):
     if not isinstance(text, str) or len(text) > 96 or not re.fullmatch(COMMAND_PATTERN, text.strip()):
         return {}
     result = {}
-    for part in re.split(_SEPARATOR, text.strip().rstrip('。.!！')):
-        for code, (pattern, key, _) in _FORMS.items():
-            if re.fullmatch(_PREFIX + pattern, part):
-                result[key] = code
-                break
+    # The whole input has matched. Extract its actions in order; wrappers and
+    # separators can also contain commas, so splitting on punctuation loses them.
+    for match in _ACTIONS.finditer(text):
+        code = match.lastgroup
+        result[_FORMS[code][1]] = code
     return result
 
 

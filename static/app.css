@@ -2256,6 +2256,26 @@ article.message[data-report-id]::before {
   font-size: 11px;
 }
 .message-code-copy:hover { background: var(--surface-active); color: var(--ink); }
+.sendable-draft {
+  margin: 0.65em 0;
+  padding: 10px 14px;
+  border-left: 2px solid var(--line-strong);
+  background: var(--surface-subtle);
+  color: var(--ink);
+}
+.sendable-draft .sendable-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.sendable-copy {
+  margin-top: 6px;
+  min-height: 32px;
+  padding: 3px 9px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-xs);
+  background: var(--paper);
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+}
+.sendable-copy:hover { background: var(--surface-active); }
 .message-code-block pre {
   max-width: 100%;
   margin: 0;

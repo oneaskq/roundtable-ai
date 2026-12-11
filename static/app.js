@@ -1313,7 +1313,7 @@ function renderChat(preserveArtifacts = false) {
       && state.messages.some(message => message.id === run.decision.result_message_id && !message.superseded_by));
     if (report) state.reportScrollTarget = {conversationId: state.conversation?.id, messageId: report.decision.result_message_id};
   }
-  const signature = JSON.stringify([state.messages.map((item) => [item.id, item.role, item.content, item.created_at, item.superseded_by, item.edited_from]), state.messageEdit?.id, task?.status, bundles.map(file => file.id), runsForChat.map(run => [run.id, run.status, run.decision?.response_kind, run.decision?.result_message_id, run.discussion])]);
+  const signature = JSON.stringify([state.messages.map((item) => [item.id, item.role, item.content, item.created_at, item.superseded_by, item.edited_from]), state.messageEdit?.id, task?.status, bundles.map(file => file.id), runsForChat.map(run => [run.id, run.status, run.decision?.response_kind, run.decision?.result_message_id, run.decision?.sendable_text, run.discussion])]);
   if (signature !== state.messageSignature || switched) {
     state.messageSignature = signature;
     const archived = state.messages.filter(message => message.superseded_by);
@@ -1327,9 +1327,10 @@ function renderChat(preserveArtifacts = false) {
       if (['quick_group', 'direct_member'].includes(resultRun?.decision?.response_kind)) return null;
       const report = message.role === "assistant" && resultRun && resultRun.decision?.response_kind !== "quick" ? resultRun : null;
       const content = el("div", {class: report ? "message-content report-content" : "message-content"});
-      if (message.role === "assistant" && window.RoundtableMessage) content.append(window.RoundtableMessage.render(message.content || "", report?.decision, openReports.has(report?.id)));
+      if (message.role === "assistant" && window.RoundtableMessage) content.append(window.RoundtableMessage.render(message.content || "", report?.decision, openReports.has(report?.id), resultRun?.decision?.sendable_text));
       else content.textContent = message.content || "";
-      const copy = el("button", {type: "button", class: "message-copy message-action", title: "复制", "aria-label": message.role === "user" ? "复制消息" : "复制回复"}, [messageIcon("copy")]);
+      const copyLabel = message.role === "user" ? "复制消息" : report ? "复制完整报告" : "复制回复";
+      const copy = el("button", {type: "button", class: "message-copy message-action", title: copyLabel, "aria-label": copyLabel}, [messageIcon("copy")]);
       copy.addEventListener("click", async () => {
         try { await navigator.clipboard.writeText(message.content || ""); showToast("已复制"); }
         catch { showToast("复制失败，请选中文字复制。", true); }
@@ -1488,7 +1489,7 @@ function renderDiscussionTimeline(timeline) {
       while (output && index + 1 < timeline.length) {
         const next = timeline[index + 1];
         if (next.run !== run || !next.item.role.startsWith(phase + "_p") || next.item.content !== item.content ||
-            JSON.stringify(next.item.turn) !== JSON.stringify(item.turn) ||
+            next.item.sendable_text !== item.sendable_text || JSON.stringify(next.item.turn) !== JSON.stringify(item.turn) ||
             identity(next.item) !== output) break;
         members.push(next.item); index++;
       }
@@ -1526,7 +1527,10 @@ function teamChatMessage(item, run, stage = null, members = [item]) {
     if (turn.reference) text.append(el("details", {class: "turn-reference", dataset: {analysisKey: key + "/source"}}, [
       el("summary", {text: turn.reference.label}), el("blockquote", {text: turn.reference.text}),
     ]));
-    if (turn.text) text.append(el("p", {class: "discussion-turn-text"}, [
+    if (item.sendable_text && window.RoundtableMessage) {
+      if (turn.decision) text.append(el("span", {class: "turn-decision", text: turn.decision}));
+      text.append(window.RoundtableMessage.render(turn.text, null, false, item.sendable_text));
+    } else if (turn.text) text.append(el("p", {class: "discussion-turn-text"}, [
       turn.decision ? el("span", {class: "turn-decision", text: turn.decision}) : null, document.createTextNode(turn.text),
     ]));
     if (item.turn?.reply_to?.evidence_ids) {
@@ -1535,8 +1539,11 @@ function teamChatMessage(item, run, stage = null, members = [item]) {
     if (turn.detail) text.append(el("details", {class: "full-analysis", dataset: {analysisKey: key}}, [
       el("summary", {text: turn.detailLabel}), el("div", {class: "analysis-original"}, [renderText(turn.detail)]),
     ]));
+  } else if (!isUser && item.sendable_text && window.RoundtableMessage) {
+    text.append(window.RoundtableMessage.render(item.content, null, false, item.sendable_text));
   } else text.append(renderText(item.content || ""));
-  const copy = el("button", {type:"button", class:"message-action", title:"复制", "aria-label":"复制回复"}, [messageIcon("copy")]);
+  const copyLabel = isUser ? "复制消息" : item.sendable_text ? "复制完整回复" : "复制回复";
+  const copy = el("button", {type:"button", class:"message-action", title:copyLabel, "aria-label":copyLabel}, [messageIcon("copy")]);
   const copyText = turn?.text && !turn.detail ? [turn.decision, turn.text].filter(Boolean).join("。") : item.content || "";
   copy.addEventListener("click", async () => { try { await navigator.clipboard.writeText(copyText); showToast("已复制"); } catch { showToast("复制失败，请选中文字复制。", true); } });
   const receipts = {included: "已纳入讨论", answered: "成员已回应", mention_failed: "点名回复未完成，你的消息已保留。"};
@@ -2517,11 +2524,12 @@ $("#composer").addEventListener("submit", async (event) => {
   const choice = confirmed?.choice;
   const authorized = () => choice ? choice.identity === modelIdentity() : hasTeamConsent();
   const acceptedGoal = confirmed?.format?.replacement_goal;
-  if (acceptedGoal) setDeliveryMode("files");
-  else setRequestedDeliveryMode(content);
-  const saveOnly = event.submitter?.id === "ai-consent-save";
   const stylePattern = $("#message-input").dataset?.replyStyle;
-  const receiptOnly = acknowledgesReport(content) || (stylePattern && content.length <= 96 && new RegExp(stylePattern, "u").test(content));
+  const styleOnly = stylePattern && content.length <= 96 && new RegExp(stylePattern, "u").test(content);
+  if (acceptedGoal) setDeliveryMode("files");
+  else if (!styleOnly) setRequestedDeliveryMode(content);
+  const saveOnly = event.submitter?.id === "ai-consent-save";
+  const receiptOnly = acknowledgesReport(content) || styleOnly;
   if (saveOnly) {
     if (state.consentAction !== "send") return;
     closeAiConsent();

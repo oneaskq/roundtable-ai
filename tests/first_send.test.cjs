@@ -59,14 +59,34 @@ function setup({loseAck = false, beforeResponse, formatCheck = () => ({requested
 const workbookGoal = '生成一份 XLSX 工作簿';
 const csvOffer = {requested_formats:['XLSX'], replacement_formats:['CSV'], replacement_goal:'生成一份 CSV 表格'};
 
-test('a standalone communication preference skips fee confirmation and never starts a round', async () => {
-  const f = setup();
-  f.$('#message-input').dataset = {replyStyle: '^说中文$'};
-  f.$('#message-input').value = '说中文';
-  await f.submit();
-  assert.equal(f.posts.length, 1);
-  assert.equal(f.runs.length, 0);
-  assert.equal(f.state.consentAction, null);
+test('a conversational style command uses the provided grammar and skips consent at any budget', async () => {
+  // Django renders the grammar on the composer. The submit handler must use
+  // it even if an active task is waiting or the hourly allowance is exhausted.
+  const input = '后面都用中文，短一点就好。';
+  const pattern = '^后面都用中文，短一点就好。$';
+  for (const remaining of [0, 20]) {
+    const f = setup();
+    f.state.capabilities.hourly_budget = {remaining, resets_at:new Date(Date.now()+60000).toISOString()};
+    f.state.conversation = {id:'chat'};
+    f.state.tasks = [{id:'old', status:'waiting', goal:'做一份场地报价表'}];
+    f.state.deliveryMode = 'files';
+    f.state.aiConsentFor = 'files:team';
+    f.$('#message-input').dataset = {replyStyle: pattern};
+    f.$('#message-input').value = input;
+    await f.submit();
+    assert.equal(f.posts.length, 1);
+    assert.equal(f.posts[0].body.content, input);
+    assert.deepEqual(f.runs, []);
+    assert.ok(!f.state.consentAction);
+    assert.equal(f.state.deliveryMode, 'files');
+    assert.equal(f.state.aiConsentFor, 'files:team');
+  }
+  const mixed = setup();
+  mixed.$('#message-input').dataset = {replyStyle: pattern};
+  mixed.$('#message-input').value = input + '再帮我比较场地价格。';
+  await mixed.submit();
+  assert.equal(mixed.state.consentAction, 'send');
+  assert.deepEqual(mixed.posts, []);
 });
 
 test('a restricted round confirms its scope and reuses it when the same submission is retried', async () => {

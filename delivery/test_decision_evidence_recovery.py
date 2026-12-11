@@ -65,7 +65,8 @@ class CorrectedPreferenceReportTests(SimpleTestCase):
     open_fact = 'B 是否安排每周复盘仍待确认'
     correction = '我已经决定，优先通勤短。'
 
-    def replay(self, *, categories=('preference',), reported=('P1C1',), later_message=False, accepted=True):
+    def replay(self, *, categories=('preference',), reported=('P1C1',), later_message='', accepted=True,
+               unchanged_after=None):
         routes = connections()
         state = make_state(routes, [], 2)
         state.update(phase='confirmed', brief={'goal': '比较实习选择', 'unknowns': self.original},
@@ -79,7 +80,7 @@ class CorrectedPreferenceReportTests(SimpleTestCase):
 
         def interject(key, public, history):
             if key == 'response_p1' or (later_message and key == 'synthesizer'):
-                message = self.correction if key == 'response_p1' else '补充：通勤和导师我还要再想想。'
+                message = self.correction if key == 'response_p1' else later_message
                 public.append({'role': 'user', 'content': message})
                 history.append({'member': '用户', 'content': message})
 
@@ -109,7 +110,7 @@ class CorrectedPreferenceReportTests(SimpleTestCase):
                 self.assertEqual(stage, 'synthesizer')
                 summaries.append(json.loads(messages[0]['content']))
                 result = {'recommendation': '通勤优先时，先考虑更近的 B。', 'unknowns': [self.open_fact],
-                          'resolved_user_decisions': list(reported)}
+                          'resolved_user_decisions': list(reported), 'unchanged_after': unchanged_after}
             return json.dumps(result, ensure_ascii=False)
 
         with patch('delivery.decision_team_engine.generate_reply', side_effect=generate):
@@ -129,8 +130,16 @@ class CorrectedPreferenceReportTests(SimpleTestCase):
 
     def test_partial_answer_mixed_fact_disputed_or_superseded_correction_stays_open(self):
         for condition in [{'reported': ()}, {'categories': ('fact', 'preference')},
-                          {'accepted': False}, {'later_message': True}]:
+                          {'accepted': False}, {'later_message': '补充：通勤和导师我还要再想想。'}]:
             with self.subTest(condition=condition):
                 state, summary, _ = self.replay(**condition)
                 self.assertIn(self.original, '\n'.join(state['unresolved']))
                 self.assertNotIn('resolved_user_decisions', state)
+
+    def test_later_request_for_sendable_question_preserves_reviewed_preference(self):
+        followup = '另一个小要求：请给一句可以原样发给场地方的问题。'
+        state, summary, _ = self.replay(later_message=followup, unchanged_after={'P1C1': ['U3']})
+        self.assertEqual(summary['later_user_turns'], {'P1C1': {'U3': followup}})
+        self.assertEqual(state['resolved_user_decisions'], ['P1C1'])
+        self.assertFalse(any(self.original in n for n in state['unresolved']))
+        self.assertEqual(sum(self.open_fact in n for n in state['unresolved']), 1)

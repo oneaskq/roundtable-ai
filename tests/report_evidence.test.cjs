@@ -8,6 +8,7 @@ const read = name => fs.readFileSync(path.join(__dirname, '..', 'static', name),
 class Element {
   constructor(tag, text = '') { this.tag = tag; this.textContent = text; this.children = []; }
   append(...nodes) { this.children.push(...nodes); }
+  addEventListener(name, handler) { this[name] = handler; }
   setAttribute(key, value) { this[key] = value; }
   find(tag) { return this.children.flatMap(child => [...(child.tag === tag ? [child] : []), ...child.find(tag)]); }
 }
@@ -26,6 +27,31 @@ const state = {
     {section: '重要分歧与核验', line: '计算有误', ids: ['E2'], legacy_match: true},
   ],
 };
+
+test('the dedicated copy control contains only the displayed outbound wording', async () => {
+  const copied = [];
+  const context = {document, window: {}, URL, clearTimeout() {}, setTimeout() {},
+    navigator: {clipboard: {writeText: async text => copied.push(text)}}};
+  vm.runInNewContext(read('message-format.js'), context);
+  const show = context.window.RoundtableMessage.render;
+  const draft = '请问最晚几点能确认场地是否可用？';
+  const reason = '按新取舍，先联系河西书屋。';
+  const memberText = reason + '可单独复制这一行：' + draft;
+  const view = show(memberText, null, false, draft);
+  const button = view.find('button').find(node => node.textContent === '复制这段话');
+  assert.ok(button);
+  assert.equal(view.find('p').find(node => node.className === 'sendable-text').textContent, draft);
+  assert.equal(view.find('text').map(node => node.textContent).join(''), reason);
+  await button.click();
+  assert.deepEqual(copied, [draft]);
+  assert.equal(show(memberText).find('button').length, 0);
+
+  const saved = {summary: {recommendation: reason, next_steps: [draft]}, sendable_text: draft};
+  const report = show('## 当前建议与条件\n' + reason + '\n\n## 下一步\n- ' + draft, saved);
+  assert.equal(report.find('p').filter(node => node.className === 'sendable-text').length, 1);
+  await report.find('button').find(node => node.textContent === '复制这段话').click();
+  assert.deepEqual(copied, [draft, draft]);
+});
 
 test('a decision immediately shows its conditions, action, disagreement and checked sources', () => {
   const advice = '先向供应商确认报价。\n总价在预算内，再决定是否采购。';

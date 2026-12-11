@@ -1,89 +1,193 @@
-"""Keep proposed messages in the user's voice grounded in their own words."""
+"""Ground copyable third-party messages in the user's words, independently of model prose."""
 import re
 
 
 WORDING_GUIDANCE = (
     '替用户拟可直接发给第三方的话时，只写用户明确给出的事实、意愿与承诺。'
-    '把对方的未知条件写成问题。用户未确认的远程、调班、预算、时间或让步不能写成用户能做到的事，'
-    '包括括号里的补充。核验他人的话术时也要核对这一点。'
+    '把对方的未知条件写成问题。用户未确认的远程、调班、预算、时间或付款让步不能写成用户能做到的事，'
+    '包括括号和条件句里的补充。核验他人的话术时也要核对这一点。'
+)
+SENDABLE_INSTRUCTION = (
+    '用户要可直接发给第三方的话时，可在 JSON 的独立字符串字段 sendable_text 给出一段纯正文，'
+    '不含引号、说明或“可原样发送”等前缀。只要一句问题时只给这一句。其余情况省略这个字段。'
 )
 
-_DRAFT_REQUEST = re.compile(r'原样发|直接发给|可直接发|代写|帮我写.{0,12}(?:消息|回信|邮件)|怎么(?:开口|问对方)|给.{0,10}一句.{0,12}(?:问题|问话)')
-_DRAFT_LABEL = re.compile(r'(?:原样|直接)(?:复制|转)?发(?:送|给)|(?:可以|直接|开口)(?:这样|这么)?问[：:]')
-_QUOTE = re.compile(r'“([^”]+)”|「([^」]+)」|"([^"\n]+)"')
+_DRAFT_REQUEST = re.compile(r'原样发|直接发给|可直接发|代写|帮我写.{0,12}(?:消息|回信|邮件)|怎么(?:开口|问对方)|给.{0,12}一句.{0,18}(?:问题|问话|发给)|单独.{0,8}复制')
+_DRAFT_LABEL = re.compile(
+    r'(?:可(?:以)?(?:单独)?复制(?:这一[句行]|的(?:问句|话术))?|(?:可(?:以)?)?(?:原样|直接)(?:复制|转)?'
+    r'发(?:送|给)(?:给)?(?:招聘方|场地方|对方)?|(?:可以|直接|开口)(?:这样|这么)?问(?:对方)?'
+    r'|发送这句(?:[（(][^（）()\n]{1,90}[）)])?)\s*[：:]')
+_QUOTE = re.compile(r'“([^”]+)”|「([^」]+)」|『([^』]+)』|‘([^’]+)’|"([^"\n]+)"')
 _ASIDE = re.compile(r'[（(]([^（）()\n]+)[）)]')
-# Review concrete offers. Questions about the recipient's policy are legitimate.
-_OFFER = re.compile(
-    r'^(?:另外|此外|同时|而且|但(?:是)?)?(?:(?:我(?:们|方)?|本人)\s*(?:也|都|还|随时)?'
-    r'(?:可以|能够|愿意|承诺|保证|同意|接受|负责|会|能)'
-    r'|(?:其余|其他|剩余)的?(?:时间|日子|日期|工作日|几天)(?:我也?|也)?(?:可以|可|能|配合)'
-    r'|也?可(?:以)?|愿意)')
-_COMMITMENT = re.compile(r'远程|调班|排班|加班|出差|到岗|到场|到职|入职|垫付|付费|承担|降薪|让步')
-_QUESTION = re.compile(r'请问|能否|能不能|是否|可不可以|[吗么呢][？?]?$')
-_CLAUSES = re.compile(r'[^，,。！？!?；;\n]+[，,。！？!?；;]?')
 _SENTENCES = re.compile(r'[^。！？!?；;\n]+[。！？!?；;]?')
-_PUNCTUATION = ' ，,。！？!?；;：:'
+_CLAUSES = re.compile(r'[^，,。！？!?；;\n]+[，,。！？!?；;]?')
+_PUNCTUATION = ' \t\r\n，,。！？!?；;：:'
 _CONFIRM = '这项承诺需要你先确认，才能写入对外回复。'
 
+# A reference to a fee or schedule is not itself an offer. Check for an action
+# by the sender and distinguish inquiries about the recipient's arrangements.
+_ACTION = re.compile(r'远程|调班|排班|加班|出差|到岗|到场|到职|入职|垫付|付费|付款|支付|缴纳|'
+                     r'交钱|付钱|打款|转账|承担|降薪|让步|预[订定]|下单|签约|签署|'
+                     r'(?:付|交|缴|转|汇)(?:给你们?|给贵方)?(?:[一二三四五六七八九十百千万\d.]+元?)?'
+                     r'(?:订金|定金|押金|租金|尾款|全款|预付款|费用|款)')
+_PAYMENT = re.compile(r'钱|订金|定金|押金|付款|支付|付费|预付|垫付|交费|转账|打款|费用|全款|尾款|承担.{0,8}费')
+_OFFER = re.compile(r'(?:我(?:们|方)?|本人|本方).{0,14}(?:可以|能够|愿意|承诺|保证|同意|接受|负责|会|能|就|先|'
+                    r'付|交|缴|转|预订|承担|签约|垫付)|(?:其余|其他|剩余)的?(?:时间|日子|日期|工作日|几天)'
+                    r'.{0,5}(?:可以|可|能|配合)|^(?:(?:也?可(?:以)?|愿意|今天|马上|立刻|到时|届时|现在|明天|就|先))+')
+_ASK = re.compile(r'请问|能否|能不能|是否|可不可以|要不要|需不需要|[吗么呢][？?]?$')
+_NEGATED = re.compile(r'(?:不(?:会|能|可|必|打算|准备|同意|接受|承诺|愿意|想|要)?|(?:没(?:有)?|未)(?:曾|确认|答应|同意|承诺|准备)?|无须|无法)(?:先|再)?$')
+_REPORTED = re.compile(r'(?:对方|他|她|场方|招聘方|同学|朋友).{0,5}(?:说|写|表示)|例如|举例|假设我|比如|原话')
+_RETRACT_ALL = re.compile(r'(?:撤回|收回|取消)(?:刚才|之前|前面)?(?:说的|的)?(?:所有|全部)?承诺|(?:刚才|之前)(?:说的)?(?:全部|都)不算')
+_DIRECT = re.compile(r'^(?:您好|你好|请问|请确认|请告知|请提供|能否|是否|我(?:们)?(?:可以|愿意|能|会))')
+_META = re.compile(r'可(?:以)?(?:单独)?复制|可原样发送|先联系|主办方已|不要替|用户已|根据(?:以上|材料)|先确认，才能写入')
+_NEGATIVE_LABEL = re.compile(r'(?:不要|不可|不能|不建议|避免|不宜)\s*$|(?:反例|错误示范)[：:]\s*$')
+_TRAILING_REQUEST = re.compile(r'[,，](?:但|不过)?请(?:先)?(?:确认|问|说明|告知)')
+_NEW_RECIPIENT = re.compile(r'另一(?:家|位|个对象)|换(?:一家|一位|个对象)|换成.{1,8}(?:方|公司)|改问')
 
-def guard_draft(text, packet):
-    """Remove unsupported offers from copyable wording, keeping grounded questions.
 
-    Operate only on public wording, never on stored source excerpts or claims.
-    Prefer losing an unconfirmed offer over putting it in a sendable message.
-    """
+def _draft_words(words):
+    # A new drafting task cannot inherit a concession made to a previous
+    # recipient. Keep subsequent clarifications for the current draft.
+    start, had_request = 0, False
+    for index, turn in enumerate(words):
+        requested = bool(_DRAFT_REQUEST.search(turn))
+        if _NEW_RECIPIENT.search(turn) or (had_request and requested):
+            start = index
+        had_request = had_request or requested
+    return words[start:]
+
+
+def _draft_label(text):
+    for label in _DRAFT_LABEL.finditer(text):
+        prefix = text[:label.start()]
+        context = re.split(r'[。！？!?\n]', prefix)[-1]
+        if (prefix.rsplit('\n', 1)[-1].lstrip().startswith('>') or prefix.count('```') % 2 or
+                _NEGATIVE_LABEL.search(prefix) or _REPORTED.search(context) or
+                any(m.start() <= label.start() < m.end() for m in _QUOTE.finditer(text))):
+            continue
+        return label
+    return None
+
+
+def _user_words(packet):
     words = [turn['content'] for turn in packet.get('conversation', [])
              if isinstance(turn, dict) and turn.get('role') == 'user' and isinstance(turn.get('content'), str)]
     words.extend(turn for turn in packet.get('earlier_user_interjections', []) if isinstance(turn, str))
-    if question := packet.get('question_to_you'):
-        words.append(question)
-    label = _DRAFT_LABEL.search(text)
+    if isinstance(packet.get('question_to_you'), str):
+        words.append(packet['question_to_you'])
+    return words
+
+
+def _authorized(statement, whole_sentence, actions, words):
+    """Only affirmations in user-authored prose count. Keep limits and conditions attached."""
+    monetary = _PAYMENT.search(statement)
+    for turn in reversed(words):
+        # Report followups embed quoted report text after a Markdown '>' marker.
+        own = '\n'.join(line for line in turn.splitlines() if not line.lstrip().startswith('>'))
+        for sentence in reversed(_SENTENCES.findall(_QUOTE.sub('', own))):
+            if _RETRACT_ALL.search(sentence):
+                return False
+            if not (any(action in sentence for action in actions) or monetary and _PAYMENT.search(sentence)):
+                continue
+            # An independent request following the offer is not a condition
+            # on it. Every other qualifier stays attached, including caps,
+            # prerequisites and restrictions after a comma.
+            affirmation = _TRAILING_REQUEST.split(sentence, maxsplit=1)[0]
+            if _ASK.search(affirmation) or affirmation.endswith(('?', '？')) or _REPORTED.search(sentence):
+                return False
+            return affirmation.strip(_PUNCTUATION) in (statement, whole_sentence.strip(_PUNCTUATION))
+    return False
+
+
+def _unsupported(sentence, words):
+    for clause in _CLAUSES.findall(sentence):
+        statement = clause.strip(_PUNCTUATION)
+        actions = list(_ACTION.finditer(statement))
+        if not actions or not _OFFER.search(statement):
+            continue
+        actions = [action for action in actions if not _NEGATED.search(statement[:action.start()])]
+        if not actions or _ASK.search(clause) or clause.endswith(('?', '？')):
+            continue
+        if not _authorized(statement, sentence, [action[0] for action in actions], words):
+            return True
+    return False
+
+
+def _clean(body, words):
+    body = _ASIDE.sub(lambda m: '' if _unsupported(m[1], words) else m[0], body)
+    # Removing half of an if/then sentence could turn the condition into a new
+    # promise. Remove the entire affected sentence, keeping independent questions.
+    return _SENTENCES.sub(lambda m: '' if _unsupported(m[0], words) else m[0], body)
+
+
+def _has_message(body):
+    return body.strip(_PUNCTUATION) not in ('', '您好', '你好', _CONFIRM.strip(_PUNCTUATION))
+
+
+def guard_draft(text, packet):
+    words = _draft_words(_user_words(packet))
+    label = _draft_label(text)
     if not label and not any(_DRAFT_REQUEST.search(turn) for turn in words):
         return text
-
-    def unsupported(clause):
-        statement = clause.strip(_PUNCTUATION)
-        topics = _COMMITMENT.findall(statement)
-        if not topics or not _OFFER.match(statement) or _QUESTION.search(clause) or clause.rstrip().endswith(('?', '？')):
-            return False
-        # A later correction on the same subject supersedes an earlier offer.
-        # Quoted speech and questions are never evidence of user consent.
-        for turn in reversed(words):
-            for piece in reversed(_SENTENCES.findall(_QUOTE.sub('', turn))):
-                if any(topic in piece for topic in topics):
-                    return piece.rstrip().endswith(('?', '？')) or piece.strip(_PUNCTUATION) != statement
-        return True
-
-    def clean(body):
-        body = _ASIDE.sub(lambda m: '' if any(unsupported(c) for c in _CLAUSES.findall(m[1])) else m[0], body)
-        # Removing one half of a conditional can turn its other half into a new
-        # promise. Withhold the sentence as a unit and keep separate questions.
-        return _SENTENCES.sub(
-            lambda m: '' if any(unsupported(c) for c in _CLAUSES.findall(m[0])) else m[0], body)
-
-    def has_message(body):
-        return body.strip(_PUNCTUATION).strip() not in ('', '您好', '你好')
+    prefix = text[:label.end()] if label else ''
+    body = text[len(prefix):]
 
     def clean_quote(match):
-        body = next(part for part in match.groups() if part is not None)
-        revised = clean(body)
-        if revised == body:
+        original = next(part for part in match.groups() if part is not None)
+        result = _clean(original, words)
+        if original == result:
             return match[0]
-        if not has_message(revised):
-            return _CONFIRM
-        return match[0].replace(body, revised)
+        return match[0].replace(original, result) if _has_message(result) else _CONFIRM
 
-    # An introductory paragraph can quote evidence before offering the draft.
-    # Keep that paragraph verbatim, including quoted first-person statements.
-    prefix = text[:label.end()] if label else ''
-    draft = text[len(prefix):]
-    if _QUOTE.search(draft):
-        return prefix + _QUOTE.sub(clean_quote, draft)
-    # Direct replies can be the message itself without an introductory label.
-    separator = re.match(r'^[\s：:]*', draft)[0]
-    body = draft[len(separator):]
-    revised = clean(body)
-    return prefix + separator + revised if revised == body or has_message(revised) else _CONFIRM
+    if matches := list(_QUOTE.finditer(body)):
+        pieces, end = [], 0
+        for match in matches:
+            pieces.extend((_clean(body[end:match.start()], words), clean_quote(match)))
+            end = match.end()
+        return prefix + ''.join(pieces) + _clean(body[end:], words)
+    revised = _clean(body, words)
+    return prefix + revised if revised == body or _has_message(revised) else _CONFIRM
+
+
+def sendable_draft(value, words, texts):
+    """Return a single bounded third-party message, or nothing when ambiguous.
+
+    For historical answers prefer an explicit label or self-contained draft.
+    Never infer a draft from an evidence quotation or a substring of a report.
+    """
+    words = _draft_words(words)
+    requested = any(_DRAFT_REQUEST.search(turn) for turn in words)
+    explicit = value.get('sendable_text') if isinstance(value, dict) else None
+    candidates = []
+    if requested and isinstance(explicit, str) and 0 < len(explicit) <= 1200:
+        candidates.append(explicit.strip())
+    for text in texts:
+        if not isinstance(text, str):
+            continue
+        if label := _draft_label(text):
+            tail = text[label.end():].strip()
+            if quoted := _QUOTE.match(tail):
+                candidates.append(next(part for part in quoted.groups() if part is not None))
+            elif tail:
+                # An unquoted legacy question can share its line with the
+                # member's explanation. End at the question's own punctuation.
+                line = tail.splitlines()[0]
+                question = re.search(r'[？?]', line)
+                candidates.append(line[:question.end()] if question else line)
+        elif requested and len(text) <= 1200:
+            if quoted := _QUOTE.fullmatch(text.strip()):
+                candidates.append(next(part for part in quoted.groups() if part is not None))
+            elif _DIRECT.match(text.strip()) and len(text.strip().splitlines()) == 1:
+                candidates.append(text)
+    for candidate in candidates:
+        if not candidate or len(candidate) > 1200 or _META.search(candidate) or '```' in candidate:
+            continue
+        if quoted := _QUOTE.fullmatch(candidate):
+            candidate = next(part for part in quoted.groups() if part is not None)
+        revised = _clean(candidate, words).strip()
+        if _has_message(revised):
+            return revised
+    return ''
 
 
 def guard_decision_wording(value, packet):
@@ -98,5 +202,29 @@ def guard_decision_wording(value, packet):
             continue
         if revised != original:
             value[field] = revised
+            changed = True
+    # Members sometimes include a clearly labelled draft inside their final
+    # stance or review instead of the intended user_reply field. Leave source
+    # excerpts, claims and any reported speech intact.
+    explanations = [value]
+    for field in ('findings', 'responses'):
+        if isinstance(value.get(field), list):
+            explanations.extend(item for item in value[field] if isinstance(item, dict))
+    for item in explanations:
+        for field in ('reason', 'stance_reason'):
+            text = item.get(field)
+            if isinstance(text, str) and _draft_label(text):
+                revised = guard_draft(text, packet)
+                if revised != text:
+                    item[field] = revised
+                    changed = True
+    if 'sendable_text' in value:
+        original = value['sendable_text']
+        revised = sendable_draft(value, _user_words(packet), [])
+        if not revised:
+            del value['sendable_text']
+            changed = True
+        elif revised != original:
+            value['sendable_text'] = revised
             changed = True
     return changed
