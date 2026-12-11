@@ -4,7 +4,7 @@ from unittest.mock import Mock, patch
 from django.test import SimpleTestCase
 
 from .decision_team_engine import _call
-from .draft_wording import guard_decision_wording, guard_draft
+from .draft_wording import guard_decision_wording, guard_draft, sendable_draft
 
 
 class DraftWordingTests(SimpleTestCase):
@@ -14,6 +14,51 @@ class DraftWordingTests(SimpleTestCase):
 
     def packet(self, *turns):
         return {'conversation': [{'role': 'user', 'content': turn} for turn in (self.request, *turns)]}
+
+    def test_question_is_publishable_without_an_unsolicited_deposit(self):
+        words = ['给一句可原样发给场地方的问题。预算没批，不要答应付订金。']
+        question = '您好，请问周六上午还有空场吗？'
+        unsafe = question + '如果有，我们今天就付订金。'
+        value = {'user_reply': '可原样发送：“' + unsafe + '”', 'sendable_text': unsafe}
+        self.assertTrue(guard_decision_wording(value, self.packet(*words)))
+        self.assertEqual(value, {'user_reply': '可原样发送：“' + question + '”', 'sendable_text': question})
+        self.assertEqual(sendable_draft({}, words, ['可原样发送：“' + unsafe + '”']), question)
+        self.assertEqual(sendable_draft({}, words, ['可原样发送：“如果有，我们今天就付订金。”']), '')
+
+    def test_explicit_fee_and_its_restrictions_survive_punctuation(self):
+        offer = '我可以承担清洁费'
+        question = '请问包含哪些项目？'
+        copy = offer + '。' + question
+        for separator in ('，但', '。'):
+            word = offer + separator + '请先确认包含哪些项目。'
+            self.assertEqual(guard_draft(copy, self.packet(word)), copy)
+        conditional = '如果不超过五十元，' + offer + '。'
+        self.assertEqual(guard_draft(copy, self.packet(conditional)), question)
+        self.assertEqual(guard_draft(conditional + question, self.packet(conditional)), conditional + question)
+        self.assertEqual(guard_draft(copy, self.packet(offer + '，需等审批。')), question)
+        self.assertEqual(guard_draft(copy, self.packet(offer, '之前的承诺都撤回，我不承担清洁费。')), question)
+
+    def test_copy_has_no_explanation_and_ignores_quoted_or_negative_example_labels(self):
+        question = '请问最晚几点能确认场地是否可用？'
+        before = '按新取舍，先联系河西书屋。可单独复制这一行：'
+        self.assertEqual(sendable_draft({}, [self.request], [before + question]), question)
+        self.assertEqual(sendable_draft({}, [self.request], [before + question + '等他们回复后再决定。']), question)
+        self.assertEqual(sendable_draft({}, [], ['对方的邮件写：“可原样发送：这只是示范。”']), '')
+        for text in ['引用材料：\n> 可原样发送：请问几点确认？', '```\n可原样发送：请问几点确认？\n```',
+                     '例句是『可原样发送：请问几点确认？』']:
+            self.assertEqual(sendable_draft({}, [], [text]), '')
+        self.assertEqual(sendable_draft({}, [self.request], ['不建议原样发送：“我们今天就付订金。”']), '')
+        self.assertEqual(sendable_draft({}, [], ['发送这句（不附加未确认的承诺）：“' + question + '”']), question)
+        self.assertEqual(sendable_draft({'sendable_text': '没有人要求拟稿。'}, [], []), '')
+
+    def test_one_recipient_cannot_inherit_another_recipients_authorization(self):
+        words = ['帮我给甲方写一封邮件。我可以承担清洁费。',
+                 '现在问另一家乙方，给我一句可直接发给对方的问题，只想问周六有没有空位。']
+        copy = '我可以承担清洁费。请问周六还有空位吗？'
+        value = {'sendable_text': copy, 'user_reply': '可以这样问：“' + copy + '”'}
+        self.assertTrue(guard_decision_wording(value, self.packet(*words)))
+        self.assertEqual(value['sendable_text'], '请问周六还有空位吗？')
+        self.assertNotIn('清洁费', value['user_reply'])
 
     def test_member_publishes_the_same_grounded_reply_that_the_next_stage_receives(self):
         evidence = {'source': 'U2', 'quote': self.request, 'scope': '返校安排'}

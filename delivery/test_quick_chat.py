@@ -218,7 +218,7 @@ class QuickChatTests(TestCase):
             step = AgentStep.objects.get(status='running')
             if step.role == 'clarifier':
                 url = f'/api/conversations/{self.conversation.id}/team-messages'
-                payload = {'run_id': str(step.run_id), 'content': '说中文', 'client_request_id': str(uuid.uuid4())}
+                payload = {'run_id': str(step.run_id), 'content': '鸡毛的，说中文', 'client_request_id': str(uuid.uuid4())}
                 for _ in range(2):
                     response = self.client.post(url, payload, content_type='application/json')
                     self.assertTrue(response.json()['reply_style_applied'], response.content)

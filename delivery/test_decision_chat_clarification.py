@@ -356,7 +356,7 @@ class ChatClarificationTests(TestCase):
         run = self.start()
         initial_calls = run.calls_used
         initial_state = run.decision_state
-        response = self.answer(run, '回答短一点')
+        response = self.answer(run, '后面都用中文，短一点就好。')
         self.assertTrue(response.json()['reply_style_applied'], response.content)
         run.refresh_from_db()
         self.assertEqual((run.status, run.calls_used, run.decision_state), ('awaiting_input', initial_calls, initial_state))
@@ -530,8 +530,9 @@ class ChatClarificationTests(TestCase):
         self.assertEqual(len(run.decision_state['analyses']), 3)
         self.assertIn('预算现在改为 500 元', json.dumps(packets['synthesizer'], ensure_ascii=False))
         self.assertTrue(run.decision_state['user_updates_during_discussion'])
-        self.assertTrue(any('重新开展独立分析' in item for item in run.decision_state['unresolved']))
+        self.assertFalse(any('重新开展独立分析' in item for item in run.decision_state['unresolved']))
         result = Message.objects.get(conversation=self.conversation, role='assistant').content
+        self.assertIn('部分意见可能基于补充前的条件', result)
         self.assertIn('独立分析时的初始建议，未作回应后表态', result)
         self.assertIn('p1 的条件建议', result)
 

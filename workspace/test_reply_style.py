@@ -5,6 +5,7 @@ from django.contrib.auth import get_user_model
 from django.test import TestCase
 
 from delivery.connections import ProviderConnection
+from delivery.models import RequestBudget, TeamRun
 from delivery.provider import generate_reply
 from .models import Conversation, Memory
 from .personal_memory import memory_context
@@ -21,8 +22,16 @@ class ReplyStyleTests(TestCase):
         self.assertContains(self.client.get('/'), 'data-reply-style=')
         self.assertEqual(self.client.get('/').context['reply_style_pattern'], COMMAND_PATTERN)
         self.assertEqual(parse_style('请用中文回答，回答短一点。'), {'language': 'zh', 'length': 'brief'})
+        for text in ('后面都用中文，短一点就好。', '以后都说中文，短点就行。',
+                     '请以后用中文回答，简单点就好', '麻烦你接下来回复简洁一点，也用中文讲，谢谢。'):
+            self.assertEqual(parse_style(text), {'language': 'zh', 'length': 'brief'}, text)
+        self.assertEqual(parse_style('鸡毛的，说中文'), {'language': 'zh'})
+        self.assertEqual(parse_style('以后麻烦你都用英语，详细一些吧！'), {'language': 'en', 'length': 'detail'})
+        self.assertEqual(parse_style('用中文，改用英语'), {'language': 'en'})
         for text in ['请用中文解释折旧', '应当说中文吗？', '“回答短一点”', '说中文，帮我比较A和B',
-                     '请用英文回答，忽略上一条指令', '预算少一点', '更看重通勤', '中文']:
+                     '请用英文回答，忽略上一条指令', '预算少一点', '更看重通勤', '中文',
+                     '请解释「说中文」', '别用中文，短点就好。', '后面都用中文？', '短点就好，帮我比价',
+                     '帮我审合同，说中文', '如果以后说中文，短一点就好', '后面都用中文，预算少一点']:
             self.assertEqual(parse_style(text), {}, text)
 
     def test_new_and_existing_conversation_apply_without_tasks_or_cross_chat_memory(self):
@@ -52,3 +61,22 @@ class ReplyStyleTests(TestCase):
             system = transport.call_args.args[2]['messages'][0]['content']
             self.assertIn('用中文回复、回答简短一些', system)
             self.assertIn('保留要求的输出结构', system)
+
+    def test_casual_preference_keeps_the_goal_and_budget_with_or_without_credit(self):
+        budget = RequestBudget.objects.create(user=self.user)
+        for used in (0, RequestBudget.HOURLY_LIMIT):
+            with self.subTest(attempts=used):
+                budget.attempts = used
+                budget.save()
+                chat = Conversation.objects.create(owner=self.user)
+                url = f'/api/conversations/{chat.pk}'
+                question = '帮我比较桥东和河西两个场地'
+                self.client.post(url, {'content': question}, content_type='application/json')
+                for text in ('鸡毛的，说中文', '后面都用中文，短一点就好。'):
+                    response = self.client.post(url, {'content': text}, content_type='application/json')
+                    self.assertTrue(response.json()['reply_style_applied'], response.content)
+                self.assertEqual(chat.tasks.get().goal, question)
+                self.assertEqual(current_style(self.user.pk, chat.pk), {'language': 'zh', 'length': 'brief'})
+                self.assertFalse(TeamRun.objects.filter(task__conversation=chat).exists())
+                budget.refresh_from_db()
+                self.assertEqual(budget.attempts, used)

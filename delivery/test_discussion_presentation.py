@@ -32,6 +32,29 @@ class DiscussionPresentationTests(TestCase):
         self.assertEqual(data['discussion'], [])
         self.assertEqual([step['role'] for step in data['steps']], ['review_p1', 'response_p1'])
 
+    def test_sendable_fields_keep_legacy_output_and_use_only_permissions_received_by_each_stage(self):
+        self.run.task.goal = '给我一句可以原样发给场地方的问题。'
+        self.run.task.save(update_fields=['goal'])
+        q = '请问周六还有空位吗？'
+        offer = '我们今天就付订金。'
+        note = TeamInterjection.objects.create(run=self.run, client_request_id=uuid.uuid4(),
+            content=offer, public_order=1, status='included')
+        step = self.step('analysis_p1', {'recommendation': '可原样发送：“' + q + offer + '”'}, 1)
+        step.public_order = 2
+        step.save(update_fields=['public_order'])
+        final = self.step('synthesizer', {'recommendation': '先问场地。', 'sendable_text': q + offer}, 2)
+        final.public_order = 3
+        final.save(update_fields=['public_order'])
+        data = serialize_run(self.run)
+        member = next(item for item in data['discussion'] if item['role'] == 'analysis_p1')
+        self.assertEqual(member['sendable_text'], q)
+        self.assertIn(offer, member['content'])
+        self.assertEqual(data['decision']['sendable_text'], q + offer)
+        TeamInterjection.objects.create(run=self.run, client_request_id=uuid.uuid4(),
+            content='现在不付订金。', public_order=4, status='included')
+        self.assertEqual(serialize_run(self.run)['decision']['sendable_text'], q)
+        self.assertNotIn('sendable_text', next(item for item in data['discussion'] if item['id'] == str(note.pk)))
+
     def test_real_findings_responses_and_changed_stance_are_retained(self):
         self.step('review_p1', {'findings': [{'reason': '预算未核实'}]}, 1)
         self.step('response_p2', {'responses': [{'reason': '需要复核', 'decision': 'reject', 'changed': True}]}, 2)

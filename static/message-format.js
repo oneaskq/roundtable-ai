@@ -141,12 +141,9 @@
     flush();
   }
 
-  function codeBlock(source, language) {
-    const block = node("section", "message-code-block");
-    const header = node("div", "message-code-header");
-    const copy = node("button", "message-code-copy", "复制代码");
+  function copyButton(source, label, className) {
+    const copy = node("button", className, label);
     copy.type = "button";
-    copy.setAttribute("aria-label", "复制代码");
     copy.setAttribute("aria-live", "polite");
     let resetTimer;
     copy.addEventListener("click", async () => {
@@ -160,9 +157,16 @@
       } catch { copy.textContent = "复制失败，请选中文本"; }
       finally {
         copy.disabled = false;
-        resetTimer = setTimeout(() => { copy.textContent = "复制代码"; }, 3000);
+        resetTimer = setTimeout(() => { copy.textContent = label; }, 3000);
       }
     });
+    return copy;
+  }
+
+  function codeBlock(source, language) {
+    const block = node("section", "message-code-block");
+    const header = node("div", "message-code-header");
+    const copy = copyButton(source, "复制代码", "message-code-copy");
     const label = language.trim().split(/\s+/)[0].slice(0, 40) || "代码";
     header.append(node("span", "message-code-language", label), copy);
     const pre = node("pre");
@@ -431,7 +435,23 @@
     return content;
   }
 
-  function reportPreview(decision, cited) {
+  function draftCard(draft) {
+    const card = node("div", "sendable-draft");
+    card.append(node("p", "sendable-text", draft), copyButton(draft, "复制这段话", "sendable-copy"));
+    return card;
+  }
+
+  function withoutTrailingDraft(text, draft) {
+    if (!draft || !text) return text;
+    const end = text.trimEnd();
+    const suffix = [draft, "“" + draft + "”", "「" + draft + "」", '"' + draft + '"'].find(s => end.endsWith(s));
+    if (!suffix) return text;
+    const before = end.slice(0, end.length - suffix.length);
+    // Remove only an introduction immediately preceding this exact, server-checked draft.
+    return before.replace(/(?:可(?:以)?(?:原样发送|直接发送|单独复制这(?:一)?行)|(?:可以|你可以|直接)(?:这样|这么)问)[：:]\s*$/u, "").trimEnd();
+  }
+
+  function reportPreview(decision, cited, draft) {
     const preview = node("dl", "report-preview");
     const add = (title, content) => {
       if (!content) return;
@@ -442,7 +462,7 @@
     if (decision.participants?.length && Array.isArray(decision.final_opinions)) add("成员意见", opinionPreview(decision));
     const firstText = items => Array.isArray(items) && items.find(item => typeof item === "string" && item.trim());
     const condition = firstText(decision.summary.conditions);
-    const next = firstText(decision.summary.next_steps);
+    const next = withoutTrailingDraft(firstText(decision.summary.next_steps), draft);
     if (condition) add("成立条件", blocks(condition.split("\n")));
     if (next) add("下一步", blocks(next.split("\n")));
     // Use an actual matched report citation. A member's stance alone provides no source link.
@@ -461,8 +481,9 @@
       if (!decision || !ids?.length) return [];
       return resolveEvidence(evidenceIndex(decision), ids).map(sourceDetail);
     },
-    render(text, decision = null, expanded = false) {
+    render(text, decision = null, expanded = false, sendableText = decision?.sendable_text) {
       const source = String(text ?? "").replace(/\r\n?/g, "\n");
+      const draft = typeof sendableText === "string" && sendableText.trim() ? sendableText : "";
       const references = decision ? reportSources(decision) : null;
       const recommendation = decision?.summary?.recommendation;
       if (typeof recommendation === "string" && recommendation.trim()) {
@@ -470,7 +491,6 @@
         const lead = "## 当前建议与条件\n" + advice;
         // Only fold the remainder when the saved advice matches this message.
         if (source.startsWith(lead + "\n\n") && source.slice(lead.length).trim()) {
-          const result = blocks(advice.split("\n"));
           const remainder = source.slice(lead.length);
           // Older records can have the saved report without its structured summary fields.
           // Keep their original conditions, steps and opinions visible.
@@ -478,11 +498,15 @@
               (remainder.includes("\n## 下一步\n") && !Array.isArray(decision.summary.next_steps)) ||
               (remainder.includes("\n## 成员意见分布\n") &&
                (!Array.isArray(decision.final_opinions) || !decision.participants?.length))) {
-            return blocks(source.split("\n"), 0, references);
+            const legacy = blocks(source.split("\n"), 0, references);
+            if (draft) legacy.append(draftCard(draft));
+            return legacy;
           }
+          const result = blocks(withoutTrailingDraft(advice, draft).split("\n"));
+          if (draft) result.append(draftCard(draft));
           const cited = [];
           const full = blocks(remainder.split("\n"), 0, references, cited);
-          const preview = reportPreview(decision, cited);
+          const preview = reportPreview(decision, cited, draft);
           if (preview.children.length) result.append(preview);
           const detail = node("details", "report-details");
           detail.open = expanded;
@@ -491,7 +515,9 @@
           return result;
         }
       }
-      return blocks(source.split("\n"), 0, references);
+      const result = blocks(withoutTrailingDraft(source, draft).split("\n"), 0, references);
+      if (draft) result.append(draftCard(draft));
+      return result;
     },
   });
 })();
