@@ -416,6 +416,7 @@ function showAuth() {
   $("#auth-password").value = ""; $("#auth-code").value = ""; $("#auth-code-field").hidden = true;
   if ($("#auth-invite")) $("#auth-invite").value = "";
   applyRegistrationPolicy(state.registrationMode);
+  if ($(".account-settings")) $(".account-settings").open = false;
   closeSidebar();
 }
 function applyRegistrationPolicy(mode) {
@@ -521,7 +522,9 @@ function updateChatSearch() {
   const input = $("#conversation-search"), results = $("#search-results");
   const query = input.value.trim();
   if (!query) {
-    results.replaceChildren(...conversationLinks(state.conversations.slice(0, 12), true));
+    results.replaceChildren(...(state.conversations.length
+      ? conversationLinks(state.conversations.slice(0, 12), true)
+      : [el("p", { class: "search-note", text: "还没有历史对话，发起第一次提问后会显示在这里。" })]));
     return;
   }
   results.replaceChildren();
@@ -698,6 +701,7 @@ function renderModelControls() {
   $("#home-team-settings").textContent = needsModelSetup()
     ? (names.length ? "已就绪 · " + names.join("、") + " · 去配置" : "配置圆桌成员")
     : (names.length ? "本轮成员 · " + names.join("、") : "选择讨论成员");
+  if ($("#composer-options-label")) $("#composer-options-label").textContent = names.length ? names.join(" · ") : "讨论成员";
   $("#starter-prompts").hidden = Boolean($("#message-input").value || $("#message-input").disabled || state.activeSave);
   const scope = $("#round-sources-only");
   scope.parentElement.hidden = state.deliveryMode !== "text";
@@ -1431,8 +1435,8 @@ function acceptanceExecution(report, expectedCount = 0) {
 }
 
 function teamChatAvatar(provider, isUser) {
-  const avatar = el("span", { class: "team-chat-avatar", "aria-hidden": "true" });
-  const fallback = el("span", { class: "team-chat-avatar-fallback", text: isUser ? "你" : ({deepseek: "D", kimi: "K", qwen: "千"})[provider] || "AI" });
+  const avatar = el("span", { class: "team-chat-avatar", dataset: { provider: isUser ? "user" : (provider || "ai") }, "aria-hidden": "true" });
+  const fallback = el("span", { class: "team-chat-avatar-fallback", text: isUser ? "你" : ({deepseek: "D", kimi: "K", qwen: "千", gateway: "G"})[provider] || "AI" });
   avatar.append(fallback);
   return avatar;
 }
@@ -1981,7 +1985,7 @@ async function memoriesPage() {
     finally { toggle.disabled = false; }
   });
   const nodes = [heading("个人记忆", "可以随时修改或删除圆桌记住的内容。", button("＋ 添加记忆", () => edit(), "button primary")),
-    row("跨对话记忆", "开启后，圆桌会记住你提过的长期偏好和背景，聊到相关话题时提供给参与模型。", toggle)];
+    el("section", { class: "card" }, [row("跨对话记忆", "开启后，圆桌会记住你提过的长期偏好和背景，聊到相关话题时提供给参与模型。", toggle)])];
   if (!data.memories?.length) { nodes.push(empty("让圆桌慢慢了解你", "可以先记下沟通偏好、工作习惯或项目背景。")); return nodes; }
   nodes.push(el("div", { class: "card-grid" }, data.memories.map((memory) => el("article", { class: "card" }, [el("p", { text: memory.content }), el("div", { class: "card-footer" }, [el("small", { text: `${memory.source === "conversation" ? "从对话记住" : "手动保存"} · ${dateText(memory.updated_at)}` }), el("div", {}, [button("修改", () => edit(memory)), document.createTextNode(" "), button("删除", () => openForm("删除这条记忆", [], "确认删除", async () => { await api(`/api/memories/${encodeURIComponent(memory.id)}`, { method: "DELETE" }); await switchView("memories"); showToast("记忆已删除"); }, "之后的新对话将不再引用这条记忆。"), "button danger")])])]))));
   return nodes;
@@ -1995,7 +1999,7 @@ async function dataPage() {
   if (data.counts?.quality_rounds > 0) names.quality_rounds = "历史评估记录";
   const nodes = [heading("数据中心", "查看你的数据，决定如何保存和带走。", exportLink("/api/data/export", "↓ 导出全部数据")), el("div", { class: "stat-grid" }, Object.entries(data.counts || {}).filter(([key]) => names[key]).map(([key, count]) => el("div", { class: "stat-card" }, [el("strong", { text: String(count) }), el("span", { text: names[key] })])))];
   const policy = data.policy || {}; const retention = el("select", { "aria-label": "数据保留期限" }, [{ value: 0, title: "长期保留" }, { value: 30, title: "30 天" }, { value: 90, title: "90 天" }, { value: 365, title: "365 天" }].map((item) => el("option", { value: item.value, text: item.title }))); retention.value = String(policy.retention_days || 0);
-  const automatic = el("input", { type: "checkbox", "aria-label": "自动清理超期对话" }); automatic.checked = Boolean(policy.auto_cleanup);
+  const automatic = el("input", { type: "checkbox", role: "switch", "aria-label": "自动清理超期对话" }); automatic.checked = Boolean(policy.auto_cleanup);
   const autoChoice = el("label", { class: "retention-choice" }, [automatic, "自动清理超期对话"]);
   nodes.push(el("section", { class: "card" }, [row("数据保留偏好", "设置对话及其消息、任务和成果的保留期限。", [retention, autoChoice, button("保存", async () => {
     if (automatic.checked && Number(retention.value) === 0) throw new Error("请先选择 30、90 或 365 天的保留期限。");
@@ -2027,7 +2031,7 @@ async function dataPage() {
     };
   }, "注销后，当前数据库中的账号及其全部关联数据都会删除，无法撤销。会保留不含账号内容的核对记录。历史备份、已导出文件及外部模型已收到的数据不会自动删除；恢复旧备份前需处理已注销账号。建议先导出需要保留的数据。"), "button danger");
   removeAccount.disabled = deletion.available === false;
-  nodes.push(el("section", { class: "card" }, [row("立即注销并删除当前数据", deletion.available === false ? "当前是最后一名管理员，请先设置另一名管理员。" : "删除当前数据库中的账号及关联记录；历史备份仍需人工处理。", removeAccount)]));
+  nodes.push(el("section", { class: "card card-danger" }, [row("立即注销并删除当前数据", deletion.available === false ? "当前是最后一名管理员，请先设置另一名管理员。" : "删除当前数据库中的账号及关联记录；历史备份仍需人工处理。", removeAccount)]));
   nodes.push(notice(deletion.backup_notice || "历史备份、已导出文件和外部服务的数据不会自动删除。"));
   return nodes;
 }
@@ -2083,10 +2087,19 @@ function changePassword() {
   }, "修改后，其他设备需要重新登录。");
 }
 
+function formatDeviceLabel(device) {
+  const raw = String(device || "").trim();
+  if (!raw) return "浏览器会话";
+  if (!raw.startsWith("Mozilla/")) return raw;
+  const browser = /Edg\//.test(raw) ? "Edge" : /OPR\/|Opera/.test(raw) ? "Opera" : /Firefox\//.test(raw) ? "Firefox" : /Chrome\//.test(raw) ? "Chrome" : /Safari\//.test(raw) ? "Safari" : "浏览器";
+  const os = /Windows/.test(raw) ? "Windows" : /iPhone|iPad|iOS/.test(raw) ? "iOS" : /Android/.test(raw) ? "Android" : /Mac OS X|Macintosh/.test(raw) ? "macOS" : /Linux/.test(raw) ? "Linux" : "";
+  return os ? `${browser} · ${os}` : browser;
+}
+
 async function securityPage() {
   const auth = await api("/api/auth/me"); state.auth = auth;
   const mfa = auth.mfa || {};
-  const nodes = [heading("账号安全", "管理验证方式、登录设备与安全记录。"), el("section", { class: "card" }, [row("当前账号", `${auth.user?.email || ""}${auth.user?.role === "admin" ? " · 管理员" : ""}`, el("span", { class: "tag", text: "邮箱与密码" })), row("多因素认证", mfa.enabled ? "已开启验证器保护，登录时需额外验证。" : auth.user?.role === "admin" ? "管理员必须开启多因素认证后才能继续使用。" : "可使用验证器为账号增加一道保护。", mfa.enabled ? (isMfaBlocked() ? button("完成验证", verifyMfa, "button primary") : el("span", { class: "tag", text: "已开启" })) : button("设置验证器", startMfaSetup, "button primary"))])];
+  const nodes = [heading("账号安全", "管理验证方式、登录设备与安全记录。"), el("section", { class: "card" }, [row("当前账号", `${auth.user?.email || ""}${auth.user?.role === "admin" ? " · 管理员" : ""}`, el("span", { class: "tag", text: "邮箱与密码" })), row("多因素认证", mfa.enabled ? "已开启验证器保护，登录时需额外验证。" : auth.user?.role === "admin" ? "管理员必须开启多因素认证后才能继续使用。" : "可使用验证器为账号增加一道保护。", mfa.enabled ? (isMfaBlocked() ? button("完成验证", verifyMfa, "button primary") : el("span", { class: "tag tag-ok", text: "已开启" })) : button("设置验证器", startMfaSetup, "button primary"))])];
   if (isMfaBlocked()) { nodes.push(notice("请先完成多因素认证设置或验证，之后即可使用圆桌并管理设备。")); return nodes; }
   nodes.push(el("section", { class: "card" }, [row("登录密码", "建议使用至少 12 位的独立密码。", button("修改密码", changePassword))]));
   if (mfa.enabled) nodes.push(el("section", { class: "card" }, [row("恢复码", "验证器不可用时可使用，每个恢复码只能使用一次。", button("更换恢复码", rotateRecoveryCodes))]));
@@ -2094,7 +2107,7 @@ async function securityPage() {
   nodes.push(el("h2", { class: "section-title", text: "登录设备" }));
   if (results[0].status === "fulfilled") {
     const sessions = results[0].value.sessions || [];
-    nodes.push(sessions.length ? el("section", { class: "card" }, sessions.map((session) => el("div", { class: "list-row" }, [el("div", {}, [el("h3", { text: session.device || "浏览器会话" }), el("p", { text: `${session.ip_address || ""} · 最近活动 ${dateText(session.last_seen_at || session.created_at)}` })]), session.current ? el("span", { class: "tag", text: "当前设备" }) : session.active === false ? el("span", { class: "tag", text: "已失效" }) : button("退出此设备", async () => { await api(`/api/auth/sessions/${encodeURIComponent(session.id)}/revoke`, { method: "POST", body: {} }); await switchView("security"); showToast("该设备已退出"); })]))) : empty("暂无其他设备", "设备登录后会在这里显示。", "⊙"));
+    nodes.push(sessions.length ? el("section", { class: "card" }, sessions.map((session) => el("div", { class: "list-row" }, [el("div", {}, [el("h3", { text: formatDeviceLabel(session.device), title: session.device || "" }), el("p", { text: `${session.ip_address || ""} · 最近活动 ${dateText(session.last_seen_at || session.created_at)}` })]), session.current ? el("span", { class: "tag tag-ok", text: "当前设备" }) : session.active === false ? el("span", { class: "tag", text: "已失效" }) : button("退出此设备", async () => { await api(`/api/auth/sessions/${encodeURIComponent(session.id)}/revoke`, { method: "POST", body: {} }); await switchView("security"); showToast("该设备已退出"); })]))) : empty("暂无其他设备", "设备登录后会在这里显示。", "⊙"));
   } else nodes.push(notice(results[0].reason.message, true));
   nodes.push(el("h2", { class: "section-title", text: "近期安全记录" }));
   if (results[1].status === "fulfilled") {
