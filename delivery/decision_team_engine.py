@@ -168,6 +168,15 @@ def planned_steps(state):
 
 def _call(stage, label, connection, packet, instruction, before_step, after_step, *, skip=(), include_memories=True):
     encoded = _json(packet)
+    if stage.startswith('review_') and len(encoded) > MAX_PACKET_CHARS:
+        # At the limit keep the original sources, peer claims and user messages.
+        # Their optional cross-references must not displace the primary material.
+        compact = dict(packet)
+        for field in ('evidence', 'own_basis'):
+            compact.pop(field, None)
+            encoded = _json(compact)
+            if len(encoded) <= MAX_PACKET_CHARS:
+                break
     if len(encoded) > MAX_PACKET_CHARS:
         raise ProviderError('本轮讨论资料超过上下文上限，请拆分任务后继续。')
     before_step(stage, label, connection)
@@ -712,7 +721,9 @@ def run_decision(context, connections, state, before_step, after_step, persist, 
     analysis_prompt = '''只依据同一份问题说明独立分析，不存在其他成员结果。像刚在群里听到用户提问那样开口。
 recommendation 用一两句直接回应用户关心的具体事：说出你倾向怎么做，再给一个贴近对方情况的理由。
 不复述题目，不介绍职责，不使用报告标题、编号或长清单，不假装听过其他人的意见。
-在 claims 单独列出一两个最值得核查的具体主张。把必要的前提和未知项留在相应字段，不在开场铺陈。
+在 stance_reason 说明你用什么标准评价选项、为什么适合用户的目标。把影响结论的默认前提写进
+一两个可核查的 claims，未经确认的条件写进 unknowns，让其他成员能检查这个标准和前提。
+用用户最新明确的目标、条件和偏好检查这个标准，包括 brief.answers 已经纠正的旧假设。
 输出 {"recommendation":"...", "stance":"support|oppose|conditional", "stance_reason":"...",
 "claims":[{"text":"...","proposal":"...","metric":"...",
 "evidence":[{"source":"S1或U1或B1","quote":"逐字原文","scope":"适用范围"}]}],
@@ -723,9 +734,14 @@ recommendation 用一两句直接回应用户关心的具体事：说出你倾�
             raise ProviderError('本轮讨论达到10分钟时间上限；尚未完成的核验保留在记录中。')
 
     pending_user_messages = []
+    discussion_has_updates = False
 
     def call(stage, label, source, packet, instruction, new_messages=()):
         check_deadline()
+        if discussion_has_updates:
+            instruction += ('\n按时间核对用户插话，包括其他成员已经答复的内容。用用户最新明确的目标和约束复核'
+                            '本阶段涉及的前提、评判标准和结论。指出受影响的判断及其理由，后续不再沿用已纠正的前提。'
+                            '区分用户陈述、引用他人发言和仍待核实的事实。质疑本身不能作为改口的依据。')
         if new_messages:
             packet = {**packet, 'new_user_messages': new_messages}
             instruction += ('\n用户刚插话。先在独立字符串字段 user_reply 里用一两句直接回答 new_user_messages 中的新问题，'
@@ -744,6 +760,7 @@ recommendation 用一两句直接回应用户关心的具体事：说出你倾�
         return value
 
     def discussion_step(stage):
+        nonlocal discussion_has_updates
         if not before_discussion:
             return []
         check_deadline()
@@ -754,8 +771,10 @@ recommendation 用一两句直接回应用户关心的具体事：说出你倾�
         source_map.update(_sources(public, state))
         base_packet['sources'] = _model_sources(source_map)
         check_deadline()
-        pending_user_messages.extend(msg for msg in discussion[start:] if msg.get('member') == '用户'
-                                     and (not msg.get('target_provider') or msg.get('reply_deferred')))
+        user_turns = [msg for msg in discussion[start:] if msg.get('member') == '用户']
+        if user_turns or public != original:
+            discussion_has_updates = True
+        pending_user_messages.extend(msg for msg in user_turns if not msg.get('target_provider') or msg.get('reply_deferred'))
         return pending_user_messages.copy()
 
     validated = {}
@@ -797,22 +816,31 @@ recommendation 用一两句直接回应用户关心的具体事：说出你倾�
     member_labels = {p['id']: p['label'] for p in state['participants']}
     review_prompt = '''核验其他成员的具体主张。看对方实际说了什么，只挑一条最能推进眼前决定的观点接话。
 claim_id 必须逐字取自 review_targets 的键。对应的值是发言者名字，原话在输入的主张中。
-reason 是直接发给那位成员的一两句：指出对应观点的具体条件、依据或你会怎样调整建议。
-无需逐条点评或重复上一个人说过的质疑。没有实质补充时返回空 findings。不要假装掌握用户没有说过的情况。
+如有 own_basis，对照自己与对方分析中的评价标准、主张和未知项，检查双方是否沿用了同一个未经确认的前提。
+即使结论听起来合理，也要检查评价标准是否切合用户目标，引文的适用范围能否支持从前提到结论的推断。
+按主张的 evidence_ids 对照 evidence 和来源原文；上下文有限时以收到的材料为准，不能声称核验了缺失内容。
+reason 直接回复那位成员。认可时给出理由和成立条件；质疑时指出哪一步推断或哪项依据会改变建议。
+无需制造对立或重复已有核验。没有实质补充时返回空 findings。不要假装掌握用户没有说过的情况。
 输出 {"findings":[{"claim_id":"从 review_targets 选择","categories":["fact|reasoning|preference|information"],
 "verdict":"supported|refuted|unverified|user_decision","reason":"具体理由","impact":"受影响指标",
 "important":true,"evidence":[{"source":"S1","quote":"逐字原文","scope":"适用范围"}],
 "calculation":{"expression":"100*6","scope":"算式范围"}}]}。
-没有证据时 evidence 为空、verdict 为 unverified；不需要计算时 calculation 为 null。
+涉及用户尚未确定的取舍时用 user_decision。事实或推断缺少支持时用 unverified；不需要计算时 calculation 为 null。
 少数意见若涉及硬约束、关键遗漏或实质错误应标 important。重复质疑合并，不以无关要求触发追加。'''
-    for part in state['participants']:
+    for part, own in zip(state['participants'], analyses):
         stage = f'review_{part["id"]}'
         new_messages = discussion_step(stage)
         others = [a for a in analyses if a['participant'] != part['id']]
         eligible = {c['id']: c for a in others for c in a['claims']}
+        cited_ids = {ref for claim in eligible.values() for ref in claim['evidence_ids']}
+        cited_evidence = [{key: item[key] for key in ('id', 'source', 'type', 'excerpt', 'scope')}
+                          for item in state['evidence'] if item['id'] in cited_ids]
         value = call(stage, '交叉核验 · ' + part['label'], part['role'],
                      {'conversation': public, 'brief': state['brief'], 'other_analyses': others,
+                      'own_basis': {'stance_reason': own['stance_reason'], 'unknowns': own['unknowns'],
+                                    'claims': [claim['text'] for claim in own['claims']]},
                       'review_targets': {key: member_labels[c['author']] for key, c in eligible.items()},
+                      'evidence': cited_evidence,
                       'discussion': _compact_discussion(discussion, [a['recommendation'] for a in others]),
                       'sources': base_packet['sources']}, review_prompt, new_messages)
         linked = _linked_findings(value, part, eligible, state, source_map, len(findings), stage)
@@ -836,7 +864,8 @@ reason 是直接发给那位成员的一两句：指出对应观点的具体条�
 仅 verdict 为 supported 且 important 为 false 的普通正向核对可以省略回应；其余各项均须逐条回应。
 无需回应时 responses 返回空数组，不必重复他人的肯定。
 finding_id 只从 response_targets 的键选，对应的值是真正向你提问的成员。
-reason 直接回答对方刚才的具体理由，一两句说清你因此会改哪一点，或为什么仍保留原判断。不要重发整份方案。
+reason 直接回答对方刚才的具体理由。若对方指出你的评价标准或前提有误，重新判断它对建议的影响；
+一两句说清你改了哪一点，或原判断在哪些条件下仍然成立。不要重发整份方案。
 输出 {"stance":"support|oppose|conditional","stance_subject":"表态的方案或问题","stance_reason":"最终意见理由",
 "responses":[{"finding_id":"从 response_targets 选择","decision":"accept|reject|undetermined","reason":"理由",
 "changed":false,"change_basis":"none|new_evidence|corrected_reasoning","new_evidence":[],"calculation":null,
@@ -931,7 +960,9 @@ reason 直接回答对方刚才的具体理由，一两句说清你因此会改�
     persist(state)
     new_messages = discussion_step('synthesizer')
     summary_prompt = '''用用户最后澄清的意思回答原问题。更新早先的假设，不把缺乏依据的猜测当成用户的打算。
-recommendation 会单独显示在聊天里。日常选择通常用一两句话。第一句直接给建议，第二句只说最能改变选择的条件或一个具体的下一步。
+recommendation 会单独显示在聊天里。日常选择通常用一两句话。证据足够时直接给建议和理由；
+存在会改变选择的真实分歧时，说明各方判断分别在哪些条件下成立。依据不足时指出最值得核实的一点。
+把影响选择的取舍留给用户，避免迎合用户或替用户决定。无需统一各方立场。
 像当面对用户说话，省去复述题目、介绍讨论过程和逐一转述成员意见的铺垫。观念问题直接给判断和理由。
 复杂问题在这段建议里交代会改变结论的重要分歧、限制或不确定性。详细推导和用户要求的比较放在展开后的报告里。
 conflicting_claim_groups 每组编号指向同一项有正反依据的主张。将该主张保留为待核实，
@@ -952,6 +983,9 @@ claim_id 可省略。标为 supported 或 refuted 时，优先给出实际受核
 status 和 evidence_ids 必须与该主张的核验记录相符，系统将展示该主张原文。
 若省略 claim_id，text 必须逐字使用对应被核验的主张原文，不得改写或扩大范围。
 材料支持只是模型对可追溯材料范围的判断，计算只证明实际表达式的结果。'''
+    if discussion_has_updates:
+        summary_prompt += ('\n将 brief 的每项假设、未知项和补问与用户后续发言对照。仍会影响判断且尚未回答的部分'
+                           '逐项保留在 unknowns；日常插话或对其他事项的回答不能解决这些问题。')
     value = call('synthesizer', '整理讨论结果', 'synthesizer',
                  {'conversation': public, 'brief': state['brief'], 'analyses': analyses, 'reviews': findings,
                   'responses': responses, 'final_opinions': state['final_opinions'],
@@ -1020,13 +1054,20 @@ status 和 evidence_ids 必须与该主张的核验记录相符，系统将展�
         else:
             raise ProviderError('依据摘要格式无效，本轮未标记完成。')
         state['summary']['basis'].append(basis)
+    # Keep the original brief available for comparison. After an interjection,
+    # the synthesis identifies which parts remain open under the latest terms.
+    brief_notes = []
     for key in ('unknowns', 'assumptions'):
         # When someone answers in chat, the draft predates their answer.
         # The synthesis above reassesses its unknowns against the actual reply.
         if state['brief'].get(key) and (state.get('brief_user_confirmed', True) or not state['brief'].get('answers')):
-            state['unresolved'].append(('用户尚未确定：' if key == 'unknowns' else '待核实假设：') + state['brief'][key])
+            brief_notes.append(('用户尚未确定：' if key == 'unknowns' else '待核实假设：') + state['brief'][key])
     if not state['brief'].get('answers'):
-        state['unresolved'].extend('用户未回答：' + question for question in state['brief'].get('questions', []))
+        brief_notes.extend('用户未回答：' + question for question in state['brief'].get('questions', []))
+    if discussion_has_updates:
+        state['initial_brief_notes'] = brief_notes
+    else:
+        state['unresolved'].extend(brief_notes)
     state['unresolved'].extend(state['summary']['unknowns'])
     if public != original:
         state['unresolved'].append('独立分析基于插话前的条件；如果补充改变了目标或硬约束，需要重新开展独立分析。')
@@ -1148,6 +1189,9 @@ def render_result(state):
         lines.append('- 交叉审查未记录重要质疑；独立建议仍可能不同，结论也未必经过外部核实。')
     if state['unresolved']:
         lines += ['\n未决事项：'] + ['- ' + x for x in state['unresolved']]
+    if state.get('initial_brief_notes'):
+        lines += ['\n## 插话前的问题说明', '以下是补充前的记录，其中仍可能有未解决的问题，请对照最新条件和本轮未决事项。']
+        lines.extend('- ' + note for note in state['initial_brief_notes'])
     lines += ['\n## 成员意见分布']
     if state.get('user_updates_during_discussion'):
         lines.append('讨论中收到补充，部分意见可能基于补充前的条件。')
