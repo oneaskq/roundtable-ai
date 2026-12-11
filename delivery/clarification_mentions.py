@@ -150,7 +150,7 @@ def process_waiting_mention():
             from workspace.personal_memory import memory_context
             with usage_tracking() as tracker:
                 try:
-                    with memory_context(owner, item.run.task.goal + '\n' + item.content):
+                    with memory_context(owner, item.run.task.goal + '\n' + item.content, conversation_id):
                         reply, failure = _reply(item, *claim), ''
                 except ProviderError as error:
                     reply, failure = '', str(error)

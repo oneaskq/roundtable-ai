@@ -10,6 +10,7 @@ from .connections import ProviderConnection
 from .provider import ProviderError, generate_reply, record_reply_usage
 from .team_config import MAX_OUTPUT_TOKENS, ROLES
 from .text_guidance import text_guidance_for_context
+from .draft_wording import WORDING_GUIDANCE
 
 
 MAX_CONTEXT_JSON_CHARS = 28000
@@ -26,7 +27,7 @@ COMMON_INSTRUCTION = """你是圆桌文字协作团队的一名成员。遵守�
 提供公开可读的结论、依据摘要和工作成果，不输出私有思维过程，不要求展示完整思维链。
 不要因模型名称或成员多数赞同而判断正确；以用户要求、可核查材料和明确约束为依据。
 除最终核验的 JSON 外，输出简洁中文或用户指定语言的文本，最多 6000 字符。
-"""
+""" + WORDING_GUIDANCE
 
 ROLE_INSTRUCTIONS = {
     'proposer': "你负责独立方案。仅根据用户对话，整理目标、关键约束，给出可行方案及初稿；区分有依据的结论和待验证事项。",

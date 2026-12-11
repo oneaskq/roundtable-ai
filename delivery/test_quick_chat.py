@@ -211,6 +211,31 @@ class QuickChatTests(TestCase):
         self.assertNotIn('你好！', Message.objects.get(conversation=self.conversation, role='assistant').content)
 
     @patch('delivery.decision_team_engine.generate_reply')
+    def test_reply_style_arriving_during_greeting_keeps_the_quick_route(self, generate):
+        from workspace.reply_style import style_instruction
+
+        def answer(messages, **kwargs):
+            step = AgentStep.objects.get(status='running')
+            if step.role == 'clarifier':
+                url = f'/api/conversations/{self.conversation.id}/team-messages'
+                payload = {'run_id': str(step.run_id), 'content': '说中文', 'client_request_id': str(uuid.uuid4())}
+                for _ in range(2):
+                    response = self.client.post(url, payload, content_type='application/json')
+                    self.assertTrue(response.json()['reply_style_applied'], response.content)
+                return '{"mode":"quick","quick_reply":"你好！"}'
+            self.assertIn('用中文回复', style_instruction())
+            return '{"reply":"你好！"}'
+
+        generate.side_effect = answer
+        self.start('hello')
+        process_next_run()
+        run = TeamRun.objects.get()
+        self.assertEqual((run.status, run.calls_used, run.decision_state['response_kind']), ('completed', 3, 'quick_group'))
+        self.assertEqual(generate.call_count, 3)
+        self.assertFalse(run.interjections.exists())
+        self.assertEqual(self.conversation.messages.filter(reply_style__isnull=False).count(), 1)
+
+    @patch('delivery.decision_team_engine.generate_reply')
     def test_new_interjection_during_quick_call_is_not_lost_or_answered_by_stale_reply(self, generate):
         def reply(messages, **kwargs):
             step = AgentStep.objects.get(status='running')

@@ -46,5 +46,14 @@
       } : null};
   }
 
-  window.RoundtableDiscussion = {waiting, turnPresentation};
+  function recoveryAvailability(recovery) {
+    const {needed, remaining, budget} = recovery;
+    const allowance = `至少需 ${needed} 次调用，本轮剩 ${remaining} 次` +
+      (budget ? `，本小时剩 ${budget.remaining} 次。` : "。");
+    if (remaining < needed) return {enabled: false, allowance, limit: "round"};
+    if (budget && budget.remaining < needed) return {enabled: false, allowance, limit: "hour"};
+    return {enabled: true, allowance};
+  }
+
+  window.RoundtableDiscussion = {waiting, turnPresentation, recoveryAvailability};
 })();

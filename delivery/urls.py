@@ -33,5 +33,6 @@ urlpatterns = [
     path('conversations/<uuid:conversation_id>/runs/<uuid:run_id>/status', team_views.run_status),
     path('conversations/<uuid:conversation_id>/collaborate', team_views.collaborate),
     path('conversations/<uuid:conversation_id>/confirm-decision', team_views.confirm_decision_brief),
+    path('conversations/<uuid:conversation_id>/runs/<uuid:run_id>/continue', team_views.continue_decision),
     path('conversations/<uuid:conversation_id>/team-messages', team_views.team_message),
 ]

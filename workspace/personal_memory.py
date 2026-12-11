@@ -7,6 +7,7 @@ from django.db.models import Q
 
 from .memory_rules import ABOUT, candidates, relevance, terms, topics
 from .models import DataPolicy, Memory
+from .reply_style import active_style, current_style
 
 
 active_memories = ContextVar('roundtable_personal_memories', default=())
@@ -50,9 +51,12 @@ def recall(owner_id, query):
 
 
 @contextmanager
-def memory_context(owner_id, query):
+def memory_context(owner_id, query, conversation_id=None):
+    style = current_style(owner_id, conversation_id) if conversation_id else {}
     token = active_memories.set(recall(owner_id, query))
+    style_token = active_style.set(style)
     try:
         yield
     finally:
+        active_style.reset(style_token)
         active_memories.reset(token)

@@ -875,6 +875,20 @@ function renderClarificationPrompt(visible, run) {
   if ($("#clarification-heading").textContent !== heading) $("#clarification-heading").textContent = heading;
   if ($("#clarification-questions").textContent !== text) $("#clarification-questions").textContent = text;
 }
+let watchedRecovery, recoveryBudgetTimer;
+function watchRecoveryReset(id, recovery, availability) {
+  if (watchedRecovery === recovery) return;
+  watchedRecovery = recovery;
+  clearTimeout(recoveryBudgetTimer);
+  if (availability?.limit !== "hour" || !recovery.budget?.resets_at) return;
+  const reset = Date.parse(recovery.budget.resets_at);
+  if (!Number.isFinite(reset)) return;
+  recoveryBudgetTimer = setTimeout(() => {
+    if (state.view === "roundtable" && state.conversation?.id === id && currentTask()?.runs?.[0]?.decision?.recovery === recovery) {
+      reloadConversation(id).catch(() => showToast("未能更新调用额度，可点「刷新状态」再试。", true));
+    }
+  }, Math.max(0, reset - Date.now() + 1));
+}
 function renderReplyFeedback() {
   const task = currentTask(); const id = state.conversation?.id; const pending = state.activeReply?.conversationId === id && Boolean(id);
   const feedback = id ? state.replyFeedback[id] : null;
@@ -883,6 +897,9 @@ function renderReplyFeedback() {
   if (unresolved && !pending) text = "本次提交的回执尚未确认。请先核对状态；系统不会自动再次提交，已发出的请求可能使用额度。";
   const run = task?.runs?.[0];
   const waiting = run?.status === "awaiting_input" && !feedback?.briefStale;
+  const recovery = run?.decision?.recovery;
+  const availability = recovery && window.RoundtableDiscussion.recoveryAvailability(recovery);
+  watchRecoveryReset(id, recovery, availability);
   const needsBrief = waiting && !lookupOnlyWait(run);
   if (waiting) text = feedback?.error ? text : run.decision?.waiting_for_budget ? "问题说明和回答已保存。额度恢复后可以继续原讨论。" : "";
   else if (task?.runs?.[0]?.status === "needs_review" && !text) text = "核验发现待修订项，可查看协作记录并补充要求。";
@@ -893,6 +910,15 @@ function renderReplyFeedback() {
     } else {
       text = chatAvailable() ? "需求已保存，可以开始团队协作。" : "问题已保存。额度恢复后，点下方按钮开始讨论。";
     }
+  }
+  if (recovery) {
+    const next = availability.limit === "round" ? "本轮额度不足。要继续讨论，可在输入框发送下一轮的问题。" :
+      availability.limit === "hour" ? (recovery.budget.resets_at ?
+        `将在 ${dateText(recovery.budget.resets_at)} 重新检查额度。` : "当前每小时额度不足以完成后续步骤。") :
+        `可从「${recovery.label}」继续。`;
+    text = `${run.error} 已保存：${recovery.saved.join("、")}。${availability.allowance}${next}`;
+  } else if (run?.decision?.recovery_unavailable) {
+    text = `${run.error} ${run.decision.recovery_unavailable}`;
   }
   $("#reply-feedback").hidden = !text; $("#reply-feedback-text").hidden = !text; $("#reply-feedback-text").textContent = text;
   $("#reply-feedback").classList.toggle("has-error", !pending && (feedback?.error || task?.status === "failed"));
@@ -905,10 +931,15 @@ function renderReplyFeedback() {
   $("#skip-clarification").disabled = Boolean(state.activeSave) || Boolean(state.activeReply) || Boolean(needsBrief && interjectionDraft()?.receipt);
   $("#request-reply").textContent = feedback?.briefStale ? "重新整理问题" : task?.status === "failed" || feedback?.error ? "重新协作" : "开始团队协作";
   $("#request-reply").disabled = !chatAvailable() || Boolean(state.activeSave) || Boolean(state.activeReply) || Boolean(sourcesUI?.getState().busy) || Boolean(unresolved);
+  if (recovery) {
+    $("#request-reply").hidden = pending || Boolean(unresolved);
+    $("#request-reply").textContent = "从保存的阶段继续";
+    $("#request-reply").disabled = !availability.enabled || Boolean(state.activeReply || state.activeSave);
+  }
   $("#retry-pending-submission").hidden = !unresolved || pending || !task || !["waiting", "failed"].includes(task.status) || task.id !== unresolved.body.expected_task;
   $("#retry-pending-submission").disabled = Boolean(state.activeSave) || Boolean(state.activeReply);
   $("#stop-waiting").hidden = true;
-  $("#refresh-conversation").hidden = !id || (!unresolved && (!task || !feedback?.error));
+  $("#refresh-conversation").hidden = !id || (!recovery && !unresolved && (!task || !feedback?.error));
   $("#refresh-conversation").textContent = unresolved ? "核对提交状态" : "刷新状态";
   $("#refresh-conversation").disabled = Boolean(state.activeSave);
 }
@@ -1190,6 +1221,7 @@ async function switchView(view) {
 function taskLabel(task) {
   const run = task?.runs?.[0];
   if (run?.status === "queued") return "已排队";
+  if (run?.status === "failed" && run.workflow === "decision_v1") return "讨论中断";
   if (run?.status === "awaiting_input" && !state.replyFeedback[state.conversation?.id]?.briefStale) {
     if (run.decision?.waiting_for_budget) return "等待额度恢复";
     return lookupOnlyWait(run) ? "协作中" : "等你补充";
@@ -1686,7 +1718,7 @@ async function sendInterjection(run, content) {
       input.value = ""; $("#team-chat-target").value = "";
       rememberDraft(); resizeComposer();
     }
-    showToast(result.continuation_required ? "本轮已结束，补充已保存给下一轮。" : "补充已送达团队。");
+    showToast(result.reply_style_applied ? result.message.content : result.continuation_required ? "本轮已结束，补充已保存给下一轮。" : "补充已送达团队。");
     state.conversationRevision++;
     await reloadConversation(conversationId, state.viewVersion).catch(() => {});
   } catch (error) {
@@ -2326,6 +2358,21 @@ async function checkDeliveryFormat(action, content) {
   return false;
 }
 async function startSavedDelivery() {
+  const run = currentTask()?.runs?.[0];
+  const recovery = run?.decision?.recovery;
+  if (recovery) {
+    const availability = window.RoundtableDiscussion.recoveryAvailability(recovery);
+    if (!availability.enabled) return;
+    const id = state.conversation.id;
+    openForm("从保存的阶段继续", [], "确认继续", async () => {
+      await api(`/api/conversations/${encodeURIComponent(id)}/runs/${encodeURIComponent(run.id)}/continue`,
+        {method:"POST", body:{confirm_cost:true, revision:recovery.revision}});
+      delete state.replyFeedback[id];
+      await reloadConversation(id);
+      await refreshCapabilities();
+    }, `从「${recovery.label}」核对并继续。沿用原成员和资料，后续模型调用可能计费。${availability.allowance}`);
+    return;
+  }
   if (!chatAvailable()) return;
   restoreConversationMode();
   const goal = currentTask()?.goal || "";
@@ -2473,7 +2520,8 @@ $("#composer").addEventListener("submit", async (event) => {
   if (acceptedGoal) setDeliveryMode("files");
   else setRequestedDeliveryMode(content);
   const saveOnly = event.submitter?.id === "ai-consent-save";
-  const receiptOnly = acknowledgesReport(content);
+  const stylePattern = $("#message-input").dataset?.replyStyle;
+  const receiptOnly = acknowledgesReport(content) || (stylePattern && content.length <= 96 && new RegExp(stylePattern, "u").test(content));
   if (saveOnly) {
     if (state.consentAction !== "send") return;
     closeAiConsent();
@@ -2512,7 +2560,7 @@ $("#composer").addEventListener("submit", async (event) => {
       rememberDraft(); resizeComposer();
       renderChat();
       try { await reloadConversation(conversationId, operation.version); } catch { /* The saved response already contains the user message and task. */ }
-      shouldReply = contextCurrent() && operation.wantReply && authorized() && chatAvailable() && operation.model === modelIdentity() && currentTask()?.status === "waiting";
+      shouldReply = !saved.reply_style_applied && contextCurrent() && operation.wantReply && authorized() && chatAvailable() && operation.model === modelIdentity() && currentTask()?.status === "waiting";
       if (contextCurrent()) $("#message-input").focus();
     }
     await refreshWorkspace().catch(() => {});

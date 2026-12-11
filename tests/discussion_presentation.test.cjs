@@ -7,6 +7,17 @@ const context = {window: {}};
 vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'static', 'discussion-presentation.js'), 'utf8'), context);
 const {waiting, turnPresentation} = context.window.RoundtableDiscussion;
 
+test('continuation checks both limits, even for a fresh hourly budget with no reset time', () => {
+  const availability = (remaining, budget) => context.window.RoundtableDiscussion.recoveryAvailability(
+    {needed: 2, remaining, budget});
+  assert.equal(availability(7, {remaining: 1, resets_at: null}).limit, 'hour');
+  assert.equal(availability(7, {remaining: 1, resets_at: '2000-01-01T00:00:00Z'}).enabled, false);
+  assert.equal(availability(1, {remaining: 20}).limit, 'round');
+  const ready = availability(7, {remaining: 2});
+  assert.equal(ready.enabled, true);
+  assert.match(ready.allowance, /至少需 2 次调用，本轮剩 7 次，本小时剩 2 次/);
+});
+
 test('the wait uses running members, does not predict unstarted calls, and clears after the run', () => {
   const run = {status:'running', steps:[
     {role:'analysis_p1', provider:'DeepSeek', status:'running'},

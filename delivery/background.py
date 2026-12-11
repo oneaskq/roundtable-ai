@@ -17,6 +17,9 @@ HEARTBEAT_SECONDS = 20
 
 
 def _resuming_decision(run):
+    if (run.workflow == 'decision_v1' and run.decision_state.get('phase') == 'confirmed'
+            and run.decision_state.get('_restart') and run.input_context):
+        return True
     return (run.workflow == 'decision_v1' and run.calls_used == (
                 run.decision_state.get('clarification_calls', 1) + run.decision_state.get('clarification_member_calls', 0))
             and run.decision_state.get('phase') == 'confirmed'
