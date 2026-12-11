@@ -55,7 +55,7 @@ def synthetic_reply(connection, path, payload, **kwargs):
         out = {'goal':'比较报价','questions':['是否维持预算？'],'unknowns':''}
     elif 'existing_questions' in packet:
         out = {'question':''}
-    elif '在 claims' in instruction:
+    elif '"claims"' in instruction:
         out = {'recommendation':'核对报价','stance':'conditional','stance_reason':'以条款为准',
                'claims':[{'text':'需核对报价','proposal':'A','metric':'费用','evidence':[]}],'unknowns':[]}
     elif 'review_targets' in packet:
