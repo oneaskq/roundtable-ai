@@ -239,7 +239,8 @@ def download(request, artifact_id):
             return attachment_response(zip_bundle(bundle), artifact.name, 'application/zip')
         except (ProviderError, BundleError):
             return JsonResponse({'error': '文件成果格式无效，无法安全下载，请重新生成。'}, status=409)
-    return attachment_response(artifact.content, artifact.name)
+    from .published_reports import artifact_report
+    return attachment_response(artifact_report(artifact), artifact.name)
 
 
 @api('GET')
@@ -263,7 +264,8 @@ def artifact_detail(request, artifact_id):
                             'url': f'/api/artifacts/{artifact.id}/files/{index}'}
                            for index, item in enumerate(bundle['files'])]
     else:
-        detail['content'] = artifact.content
+        from .published_reports import artifact_report
+        detail['summary'] = detail['content'] = artifact_report(artifact)
     return JsonResponse({'artifact': detail})
 
 

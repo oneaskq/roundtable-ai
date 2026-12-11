@@ -23,6 +23,7 @@ from .budget import BudgetExceeded, consume_budget
 from .check_summaries import model_validation
 from .catalog import connection_revision
 from .connections import ConnectionError
+from .decision_questions import unique_open_questions
 from .decision_recovery import cached_response, format_failure, legacy_checkpoint, memory_fingerprint, retry_details
 from .delivery_formats import delivery_format_offer
 from .execution import readiness
@@ -402,6 +403,7 @@ def _discussion_turn(step, value, state, notes):
 
 
 def _step_sendable_text(step, output, turn, goal, user_notes, prior_order, state):
+    from .decision_review import deadline_source_texts, draft_deadlines_supported
     from .draft_wording import sendable_draft
 
     # A note arriving while the model was already answering cannot authorize
@@ -425,10 +427,16 @@ def _step_sendable_text(step, output, turn, goal, user_notes, prior_order, state
     if draft and later_words:
         # Later user statements may revoke an offer, never retroactively grant it.
         draft = sendable_draft({}, words_then + later_words, ['可原样发送：' + draft])
+    if draft:
+        answers = (state.get('brief') or {}).get('answers', '')
+        sources = deadline_source_texts([*words_then, answers], evidence=state.get('evidence'))
+        if not draft_deadlines_supported(draft, sources):
+            return ''
     return draft
 
 
 def serialize_run(run):
+    from .draft_wording import public_draft_wording
     from .report_followups import split_report_quote
     discussion = [
         {'id': str(item.id), 'kind': 'user', 'provider': '', 'role': 'user',
@@ -441,6 +449,7 @@ def serialize_run(run):
     goal = split_report_quote(run.task.goal)[2] if run.workflow == 'decision_v1' else ''
     user_notes = [(item, split_report_quote(item['content'])[2]) for item in discussion]
     final_draft = ''
+    updated_replies = {}
     prior_order = 0
     for step in run.steps.all():
         if (step.status != 'completed' or not step.output or step.role == 'planner'
@@ -465,6 +474,14 @@ def serialize_run(run):
         draft = ''
         if run.workflow == 'decision_v1':
             draft = _step_sendable_text(step, output, turn, goal, user_notes, prior_order, run.decision_state)
+            content = public_draft_wording(content, draft)
+            if turn and isinstance(turn.get('text'), str):
+                cleaned = public_draft_wording(turn['text'], draft)
+                if cleaned != turn['text']:
+                    turn = {**turn, 'text': cleaned}
+                    reply = run.decision_state.get('user_replies', {}).get(step.role)
+                    if reply:
+                        updated_replies[step.role] = {**reply, 'text': cleaned}
             if step.public_order and not step.role.startswith('mention_'):
                 prior_order = max(prior_order, step.public_order)
             if role == 'synthesizer' and run.status == 'completed':
@@ -490,6 +507,14 @@ def serialize_run(run):
         item['order'] if item['order'] is not None else item['created_at']))
     decision = {key: value for key, value in run.decision_state.items()
                 if key not in ('sources', 'followup_report', 'token_usage') and not key.startswith('_')}
+    if isinstance(decision.get('unresolved'), list) and all(isinstance(item, str) for item in decision['unresolved']):
+        decision['unresolved'] = unique_open_questions(decision['unresolved'])
+    if updated_replies:
+        decision['user_replies'] = {**decision['user_replies'], **updated_replies}
+    if run.workflow == 'decision_v1' and run.status == 'completed' and decision.get('summary'):
+        from .published_reports import display_summary
+        decision['summary'] = display_summary(run, [text for note, text in user_notes
+                                                    if note['status'] in ('included', 'answered')])
     if final_draft:
         decision['sendable_text'] = final_draft
     if recovery := retry_details(run):
@@ -1747,9 +1772,12 @@ def _execute_team_run_tracked(run, run_usage, *, context=None):
                 step = run.steps.get(role=stage)
                 parsed = cached_response(step, value, source_map, claims)
                 if parsed is not None:
-                    from .decision_team_engine import guard_public_wording
+                    from .decision_team_engine import _decision_conversation, guard_public_wording, round_deadline_sources
+                    public_input = stage_checkpoint['public']
+                    original_size = min(len(_decision_conversation(context)), len(public_input))
+                    deadline_sources = round_deadline_sources(task.goal, public_input, value, original_size)
                     output = (json.dumps(parsed, ensure_ascii=False) if guard_public_wording(
-                        parsed, {'conversation':stage_checkpoint['public']}) else step.output)
+                        parsed, {'conversation': public_input}, deadline_sources=deadline_sources) else step.output)
                     with transaction.atomic():
                         lock_conversation(request.user, conversation_id)
                         check_active()
@@ -1760,7 +1788,7 @@ def _execute_team_run_tracked(run, run_usage, *, context=None):
 
             content = (quick_content if quick_content is not None else
                        run_decision(context, connections, state, before_step, after_step, persist_decision,
-                                    before_discussion=before_discussion, prepare_optional=prepare_optional,
+                                    round_goal=task.goal, before_discussion=before_discussion, prepare_optional=prepare_optional,
                                     skip_optional=skip_optional, skip_step=skip_step,
                                     allow_extra_round=lambda: TeamRun.objects.filter(pk=run.pk, calls_used__lte=max_calls - 3).exists(),
                                     parallel_analysis=not db_connection.in_atomic_block,

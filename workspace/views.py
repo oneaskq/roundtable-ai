@@ -135,13 +135,22 @@ def serialize_artifact(artifact, include_content=False):
     return value
 
 
-def serialize_task(task, detail=False):
+def serialize_task(task, detail=False, *, report_messages=None):
     value = {"id": str(task.id), "conversation_id": str(task.conversation_id), "goal": task.goal,
              "status": task.status, "created_at": timestamp(task.created_at), "updated_at": timestamp(task.updated_at),
              "superseded_by": str(task.superseded_by_message_id) if task.superseded_by_message_id else None}
     if detail:
         from delivery.team_views import serialize_run
-        value["runs"] = [serialize_run(run) for run in task.runs.prefetch_related('steps')]
+        from delivery.published_reports import display_report
+        value["runs"] = []
+        for run in task.runs.prefetch_related('steps', 'interjections'):
+            public = serialize_run(run)
+            value["runs"].append(public)
+            if report_messages is not None and run.workflow == 'decision_v1' and run.status == 'completed':
+                state = run.decision_state
+                message = report_messages.get(state.get('result_message_id'))
+                if message:
+                    message['content'] = display_report(message['content'], state.get('summary'), public['decision'].get('summary'))
         value["events"] = [serialize_event(e) for e in task.events.all()]
         value["artifacts"] = [serialize_artifact(a) for a in task.artifacts.filter(owner=task.owner)]
     return value
@@ -382,9 +391,10 @@ def conversation_detail(request, conversation_id):
         # Progress remains truthful even if the separate queue worker is down.
         from delivery.background import expire_queued_runs
         expire_queued_runs(conversation_id=conversation.id)
-        return JsonResponse({"conversation": serialize_conversation(conversation),
-                             "messages": [serialize_message(m) for m in conversation.messages.all()],
-                             "tasks": [serialize_task(t, detail=True) for t in conversation.tasks.filter(owner=request.user)]})
+        messages = [serialize_message(m) for m in conversation.messages.all()]
+        reports = {m['id']: m for m in messages if m['role'] == 'assistant'}
+        tasks = [serialize_task(t, detail=True, report_messages=reports) for t in conversation.tasks.filter(owner=request.user)]
+        return JsonResponse({"conversation": serialize_conversation(conversation), "messages": messages, "tasks": tasks})
     if request.method == "DELETE":
         from accounts.models import LoginAttempt
         from accounts.views import attempt_key, blocked, count_attempt

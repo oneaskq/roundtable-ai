@@ -10,6 +10,7 @@ WORDING_GUIDANCE = (
 SENDABLE_INSTRUCTION = (
     '用户要可直接发给第三方的话时，可在 JSON 的独立字符串字段 sendable_text 给出一段纯正文，'
     '不含引号、说明或“可原样发送”等前缀。只要一句问题时只给这一句。其余情况省略这个字段。'
+    '页面会直接显示这段正文。建议、回应和报告都不要让用户去某个 JSON 字段查看。'
 )
 
 _DRAFT_REQUEST = re.compile(r'原样发|直接发给|可直接发|代写|帮我写.{0,12}(?:消息|回信|邮件)|怎么(?:开口|问对方)|给.{0,12}一句.{0,18}(?:问题|问话|发给)|单独.{0,8}复制')
@@ -43,6 +44,37 @@ _META = re.compile(r'可(?:以)?(?:单独)?复制|可原样发送|先联系|主�
 _NEGATIVE_LABEL = re.compile(r'(?:不要|不可|不能|不建议|避免|不宜)\s*$|(?:反例|错误示范)[：:]\s*$')
 _TRAILING_REQUEST = re.compile(r'[,，](?:但|不过)?请(?:先)?(?:确认|问|说明|告知)')
 _NEW_RECIPIENT = re.compile(r'另一(?:家|位|个对象)|换(?:一家|一位|个对象)|换成.{1,8}(?:方|公司)|改问')
+
+# Only recognize an entire, formulaic instruction to consult the draft field.
+# Technical discussion of this name, user quotations and code remain verbatim.
+_DRAFT_POINTER = re.compile(
+    r'(?P<lead>^|(?<=[。！？!?；;\n])|[，,])[ \t]*'
+    r'(?P<subject>(?:可(?:以)?)?(?:(?:原样|直接)(?:发(?:送)?给[^\s，。；：、！？“”「」]{1,12}?|发送|复制)的)?'
+    r'(?:问题|问句|话术|措辞|正文|文案|提问)(?:内容)?)?'
+    r'\s*(?:请(?:参|详)?见|参见|详见|见|请查看|(?:已)?(?:放|写|列|附|给出)在|在)\s*(?:字段\s*)?'
+    r'[`“「"]?sendable_text[`”」"]?\s*(?:字段)?(?:中|里|内)?[ \t]*(?=$|[。.!！；;：:\n])'
+    r'(?P<tail>[。.!！；;：:]?)', re.MULTILINE)
+
+
+def public_draft_wording(text, draft=''):
+    """Remove model-to-renderer directions from assistant prose, never from quoted material."""
+    if not isinstance(text, str) or 'sendable_text' not in text:
+        return text
+
+    def replace(match):
+        prefix = text[:match.start()]
+        # A literal description of an interface is valid prose. With no
+        # independently known draft, only an explicit sending direction counts.
+        if (not draft and not re.search(r'原样|直接', match['subject'] or '') or
+                prefix.count('```') % 2 or prefix.rsplit('\n', 1)[-1].lstrip().startswith('>') or
+                any(m.start() <= match.start() < m.end() for m in _QUOTE.finditer(text))):
+            return match[0]
+        return '。' if match['lead'] in ('，', ',') and match['tail'] not in ('：', ':') else ''
+
+    revised = _DRAFT_POINTER.sub(replace, text)
+    if revised == text:
+        return text
+    return revised.strip() or draft
 
 
 def _draft_words(words):
@@ -184,7 +216,13 @@ def sendable_draft(value, words, texts):
             continue
         if quoted := _QUOTE.fullmatch(candidate):
             candidate = next(part for part in quoted.groups() if part is not None)
-        revised = _clean(candidate, words).strip()
+        # Older answers sometimes nest identical quotation marks around a
+        # deadline. A fragment ending inside that quotation is not a message.
+        if any(candidate.count(left) != candidate.count(right) for left, right in (('“', '”'), ('「', '」'), ('‘', '’'))):
+            continue
+        revised = public_draft_wording(_clean(candidate, words).strip())
+        if _DRAFT_POINTER.fullmatch(revised):
+            continue
         if _has_message(revised):
             return revised
     return ''
@@ -192,12 +230,25 @@ def sendable_draft(value, words, texts):
 
 def guard_decision_wording(value, packet):
     changed = False
+    if 'sendable_text' in value:
+        original = value['sendable_text']
+        revised = sendable_draft(value, _user_words(packet), [])
+        if not revised:
+            del value['sendable_text']
+            changed = True
+        elif revised != original:
+            value['sendable_text'] = revised
+            changed = True
+    draft = value.get('sendable_text', '')
     for field in ('reply', 'quick_reply', 'recommendation', 'user_reply', 'next_steps'):
         original = value.get(field)
         if isinstance(original, str):
-            revised = guard_draft(original, packet)
+            revised = public_draft_wording(guard_draft(original, packet), draft)
         elif isinstance(original, list) and all(isinstance(item, str) for item in original):
-            revised = [guard_draft(item, packet) for item in original]
+            revised = [public_draft_wording(guard_draft(item, packet), draft) for item in original]
+            # Omit a step consisting entirely of an empty pointer. Preserve
+            # originally malformed blank entries for the normal shape checks.
+            revised = [text for text, old in zip(revised, original) if text or not old]
         else:
             continue
         if revised != original:
@@ -213,18 +264,9 @@ def guard_decision_wording(value, packet):
     for item in explanations:
         for field in ('reason', 'stance_reason'):
             text = item.get(field)
-            if isinstance(text, str) and _draft_label(text):
-                revised = guard_draft(text, packet)
+            if isinstance(text, str):
+                revised = public_draft_wording(guard_draft(text, packet) if _draft_label(text) else text, draft)
                 if revised != text:
                     item[field] = revised
                     changed = True
-    if 'sendable_text' in value:
-        original = value['sendable_text']
-        revised = sendable_draft(value, _user_words(packet), [])
-        if not revised:
-            del value['sendable_text']
-            changed = True
-        elif revised != original:
-            value['sendable_text'] = revised
-            changed = True
     return changed

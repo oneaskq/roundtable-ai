@@ -4,7 +4,7 @@ from unittest.mock import Mock, patch
 from django.test import SimpleTestCase
 
 from .decision_team_engine import _call
-from .draft_wording import guard_decision_wording, guard_draft, sendable_draft
+from .draft_wording import guard_decision_wording, guard_draft, public_draft_wording, sendable_draft
 
 
 class DraftWordingTests(SimpleTestCase):
@@ -14,6 +14,21 @@ class DraftWordingTests(SimpleTestCase):
 
     def packet(self, *turns):
         return {'conversation': [{'role': 'user', 'content': turn} for turn in (self.request, *turns)]}
+
+    def test_public_reply_does_not_ask_the_user_to_consult_a_json_field(self):
+        intro = '只询问信息，不预订、不付订金。'
+        pointer = '原样发给场地方的问题见 sendable_text。'
+        question = '请问最晚几点能确认场地？'
+        payload = {'user_reply': intro + pointer, 'sendable_text': question}
+        self.assertTrue(guard_decision_wording(payload, self.packet()))
+        self.assertEqual(payload, {'user_reply': intro, 'sendable_text': question})
+        self.assertEqual(public_draft_wording(pointer, question), question)
+        self.assertEqual(public_draft_wording('先确认档期，问句请见 `sendable_text` 字段。', question), '先确认档期。')
+        self.assertEqual(public_draft_wording('文案见 sendable_text：' + question, question), question)
+        self.assertEqual(public_draft_wording('请参见 sendable_text。', question), question)
+        for original in ['问句在 sendable_text 字段中。', 'API 的 sendable_text 是否支持换行？',
+                         '成员原话：“只询问信息。' + pointer + '”', '> ' + pointer, '```\n' + pointer + '\n```']:
+            self.assertEqual(public_draft_wording(original), original)
 
     def test_question_is_publishable_without_an_unsolicited_deposit(self):
         words = ['给一句可原样发给场地方的问题。预算没批，不要答应付订金。']
@@ -43,6 +58,7 @@ class DraftWordingTests(SimpleTestCase):
         before = '按新取舍，先联系河西书屋。可单独复制这一行：'
         self.assertEqual(sendable_draft({}, [self.request], [before + question]), question)
         self.assertEqual(sendable_draft({}, [self.request], [before + question + '等他们回复后再决定。']), question)
+        self.assertEqual(sendable_draft({}, [self.request], ['可原样发送：“请问截止“28号前”指几点？”']), '')
         self.assertEqual(sendable_draft({}, [], ['对方的邮件写：“可原样发送：这只是示范。”']), '')
         for text in ['引用材料：\n> 可原样发送：请问几点确认？', '```\n可原样发送：请问几点确认？\n```',
                      '例句是『可原样发送：请问几点确认？』']:

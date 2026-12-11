@@ -1,6 +1,125 @@
 """Keep the scope of a measurement separate from the decision it is used to support."""
 import re
 
+from .decision_questions import question_key, unique_open_questions
+
+
+def deadline_source_texts(user_statements, materials=(), evidence=()):
+    """Use this round's own input. Forwarded reports and confirmed model summaries are not primary sources."""
+    from .report_followups import split_report_quote
+    texts = [split_report_quote(statement)[2] for statement in user_statements if isinstance(statement, str)]
+    full_sources = set()
+    for rows, ref, field in ((materials, 'reference', 'content'), (evidence, 'source', 'excerpt')):
+        for row in rows or ():
+            if not isinstance(row, dict) or not isinstance(row.get(field), str):
+                continue
+            key = row.get(ref)
+            if not re.fullmatch(r'[SW][1-9]\d*', str(key)) or key in full_sources:
+                continue
+            texts.append(row[field])
+            if field == 'content' and row[field]:
+                full_sources.add(key)
+    return tuple(dict.fromkeys(text for text in texts if text))
+
+
+_QUOTED_TIME = re.compile(r'“([^”\n]{1,60})”|「([^」\n]{1,60})」|‘([^’\n]{1,60})’|"([^"\n]{1,60})"')
+_NUMBER = r'(?:\d{1,4}|[零〇一二三四五六七八九十两]{1,4})'
+_DATE = re.compile(r'(?:' + _NUMBER + r'年)?(?:' + _NUMBER + r'月)?' + _NUMBER + r'(?:日|号)'
+                   r'|(?:周|星期|礼拜)[一二三四五六日天]|' + _NUMBER + r'(?:点|时)|\d{1,2}[:：]\d{2}')
+_DEADLINE_WORD = re.compile(r'截止|截至|最晚|期限|之内|到期')
+_PROPOSAL = re.compile(r'假设|假如|如果|若(?:约定|改为|定在|以)|建议(?:将|把|定在|另约|约定|改为|以|选)|提议'
+                       r'|新约定|(?:能否|能不能|可否|可以)(?:改|定|约)(?:到|在|成|为)?|不妨|我们可以(?:把|将|约)')
+_SCOPE = re.compile(r'取消|报名|付款|交付|签约|发货')
+_DATE_NUMBER = r'[\d零〇一二三四五六七八九十两]'
+_NEEDS_DATE = '（本轮可核对材料尚不能确认这项截止时间）'
+
+
+def _is_cutoff(text):
+    return _DEADLINE_WORD.search(text) or any(
+        re.match(r'(?:以|之)?前', text[d.end():]) for d in _DATE.finditer(text))
+
+
+def _in_deadline_sources(phrase, source_texts, scope):
+    # Check the expression within a source clause. The 8th is not the 28th,
+    # an event date alone is not a deadline, and a payment cutoff with a
+    # known scope cannot establish a different cancellation cutoff.
+    literal = re.compile((r'(?<!' + _DATE_NUMBER + r')' if re.match(_DATE_NUMBER, phrase) else '') + re.escape(phrase))
+    for source in source_texts:
+        if not isinstance(source, str):
+            continue
+        for clause in re.split(r'[。，；！？,;!?\n]', re.sub(r'[ \t]+', '', source)):
+            if phrase not in clause or not _is_cutoff(clause):
+                continue
+            for occurrence in literal.finditer(clause):
+                prefix = clause[:occurrence.start()].rstrip('“「‘"')
+                if re.search(r'(?:不是|并非|不再是|已取消|误写为|原先误写(?:成|的)?)[：:]?$', prefix):
+                    continue
+                source_scope = set(_SCOPE.findall(clause))
+                if not scope or not source_scope or scope & source_scope:
+                    return True
+    return False
+
+
+def guard_quoted_deadlines(text, source_texts, *, sources_complete=True):
+    """Review quoted Chinese deadlines in public advice, without inventing a replacement date."""
+    if not isinstance(text, str):
+        return text
+
+    def qualify(match):
+        phrase = next(field for field in match.groups() if field is not None)
+        if not _DATE.search(phrase):
+            return match[0]
+        before = re.split(r'[。！？!?；;\n]', text[:match.start()])[-1]
+        after = re.split(r'[。！？!?；;\n]', text[match.end():], 1)[0]
+        if not (_is_cutoff(phrase) or _DEADLINE_WORD.search(before[-18:] + after[:12])):
+            return match[0]
+        local_before = re.split(r'[,，]', before)[-1]
+        local_after = re.split(r'[,，]', after)[0]
+        if (_PROPOSAL.search(local_before[-35:]) or re.search(r'建议(?:你们?|我们)?(?:尽量|最晚)?(?:在|于)?$', local_before)
+                or re.match(r'(?:只|仅)?是(?:一个)?(?:建议|假设|提议)', local_after)
+                or after.startswith(_NEEDS_DATE)):
+            return match[0]
+        quote = re.sub(r'\s+', '', phrase)
+        scope = set(_SCOPE.findall(local_before[-16:] + phrase + local_after[:16]))
+        if _in_deadline_sources(quote, source_texts, scope):
+            return match[0]
+        if sources_complete and re.match(r'(?:这类|这种|这样的)(?:相对)?(?:日期|期限|时间|说法|表述)', after):
+            return ''
+        return match[0] + _NEEDS_DATE
+    return _QUOTED_TIME.sub(qualify, text)
+
+
+def draft_deadlines_supported(text, source_texts):
+    """A private qualification belongs in the advice, never in a message to the recipient."""
+    return _NEEDS_DATE not in text and text == guard_quoted_deadlines(text, source_texts)
+
+
+def guard_public_deadlines(value, source_texts):
+    changed = False
+    def check(record, fields):
+        nonlocal changed
+        for key in fields:
+            original = record.get(key)
+            if isinstance(original, str):
+                revised = guard_quoted_deadlines(original, source_texts)
+            elif isinstance(original, list) and all(isinstance(s, str) for s in original):
+                revised = [guard_quoted_deadlines(s, source_texts) for s in original]
+            else:
+                continue
+            if revised != original:
+                record[key] = revised
+                changed = True
+    check(value, ('recommendation', 'reply', 'user_reply', 'stance_reason', 'next_steps', 'conditions', 'unknowns'))
+    for key, fields in (('options', ('tradeoffs', 'conditions')), ('responses', ('reason',)), ('findings', ('reason',))):
+        for item in value.get(key, []) if isinstance(value.get(key), list) else ():
+            if isinstance(item, dict):
+                check(item, fields)
+    draft = value.get('sendable_text')
+    if isinstance(draft, str) and not draft_deadlines_supported(draft, source_texts):
+        del value['sendable_text']
+        changed = True
+    return changed
+
 
 def metric_link(value):
     if not isinstance(value, dict):
@@ -160,17 +279,3 @@ def guard_metric_wording(value, packet):
                 if isinstance(row, dict):
                     check(row, fields)
     return changed
-
-
-def question_key(note):
-    return note.removeprefix('待核实主张：').strip().rstrip('。？?').strip()
-
-
-def unique_open_questions(notes):
-    seen, result = set(), []
-    for note in notes:
-        key = question_key(note)
-        if key not in seen:
-            result.append(note)
-            seen.add(key)
-    return result

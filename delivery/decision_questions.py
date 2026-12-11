@@ -1,0 +1,90 @@
+"""Keep a review's evidence when a synthesis asks about the very same deadline."""
+import re
+
+
+def question_key(note):
+    return note.removeprefix('待核实主张：').strip().rstrip('。？?').strip()
+
+
+_QUOTES = {'“': '”', '‘': '’', '「': '」', '"': '"'}
+_CUTOFF = r'截止(?:时刻|时间|日期)'
+_SHORT = re.compile(
+    r'(?P<owner>[\w· -]{1,32}?)\s*(?P<start>[“‘「"])(?P<term>[^“”‘’「」"\n，。；]{2,60})(?P<end>[”’」"])'
+    r'(?:的)?(?:具体|确切)?' + _CUTOFF + r'(?:[（(](?:具体)?日期(?:及|和|、)(?:当天)?几点[）)])?'
+)
+_CONFLICT = re.compile(r'冲突|不一致|矛盾|分歧|说法不同|各执一词|需核对两方依据的适用条件')
+
+
+def _covered_by_review(short, reviews):
+    match = _SHORT.fullmatch(question_key(short))
+    if not match or _QUOTES[match['start']] != match['end']:
+        return False
+    # Match the *entire* named party and quoted term in the evidence attribution.
+    # In a review mentioning two providers, a bare common policy is ambiguous.
+    owner, term = match['owner'].strip(), match['term']
+    if not owner:
+        return False
+    quoted = r'[“‘「"]' + re.escape(term) + r'[”’」"]'
+    attribution = re.compile(r'(?:^|[：，。；])\s*(?:E\d+\s*)?(?:(?:只|仅)?(?:说明|提到|写明|表明|记载))?'
+                             + re.escape(owner) + r'\s*' + quoted)
+    # “周三前可免费取消” can be restated as “周三前免费取消”. Keep every
+    # other word, in particular negation, clock times and policy qualifiers.
+    restated = re.sub(r'前可(?:以)?免费', '前免费', term)
+    terms = '|'.join(map(re.escape, dict.fromkeys((term, restated))))
+    material = r'(?:(?:这|两|这两|该)(?:份|项)?(?:材料|资料|条款)|原文|材料|资料)?'
+    unknown = r'(?:但)?' + material + r'(?:并)?(?:没有|未)(?:交代|说明|给出|明确)'
+    cutoff = r'(?:具体|确切)?' + _CUTOFF
+    missing = re.compile(r'(?:^|[，。；：])\s*' + unknown + r'(?:' + terms + r')的' + cutoff)
+    immediate = re.compile(r'[，。；]\s*' + unknown + cutoff)
+    matches = []
+    for review in reviews:
+        source = attribution.search(review)
+        if source and len(re.findall(r'[“‘「"](?:' + terms + r')[”’」"]', review)) == 1:
+            if missing.search(review, source.end()) or immediate.match(review, source.end()):
+                matches.append(review)
+    return len(matches) == 1 and not _CONFLICT.search(matches[0])
+
+
+def unique_open_questions(notes):
+    seen, result = set(), []
+    for note in notes:
+        key = question_key(note)
+        if key not in seen:
+            result.append(note)
+            seen.add(key)
+    reviews = [note for note in result if note.startswith('待核实主张：')]
+    if not reviews:
+        return result
+    return [note for note in result if note.startswith('待核实主张：') or not _covered_by_review(note, reviews)]
+
+
+def compact_report_questions(text):
+    """Project just the generated open list in a saved complete Markdown report."""
+    lines = text.splitlines(keepends=True)
+    labels = [line.rstrip('\r\n') for line in lines]
+    sections = [i for i, label in enumerate(labels) if label in ('## 成员核验记录', '## 重要分歧与核验')]
+    if len(sections) != 1 or '## 当前建议与条件' not in labels[:sections[0]]:
+        return text
+    start = sections[0] + 1
+    end = next((i for i in range(start, len(lines)) if labels[i].startswith('## ')), len(lines))
+    if end == len(lines) or labels[end] not in ('## 成员意见分布', '## 插话前的问题说明'):
+        return text
+    section = labels[start:end]
+    if section.count('未决事项：') != 1:
+        return text
+    first = start + section.index('未决事项：') + 1
+    last = end
+    while last > first and not labels[last - 1]:
+        last -= 1
+    if not all(line.startswith('- ') for line in labels[first:last]):
+        return text  # Unknown layout, including multiline quoted material.
+    questions = [line[2:] for line in labels[first:last]]
+    keep = set(unique_open_questions(questions))
+    if len(keep) == len(questions):
+        return text
+    kept_lines = []
+    for index, question in enumerate(questions, first):
+        if question in keep:
+            kept_lines.append(lines[index])
+            keep.remove(question)
+    return ''.join(lines[:first] + kept_lines + lines[last:])

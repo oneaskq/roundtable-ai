@@ -1,0 +1,83 @@
+import json
+from unittest.mock import patch
+
+from django.test import SimpleTestCase
+
+from .decision_review import deadline_source_texts, guard_public_deadlines, guard_quoted_deadlines
+from .decision_team_engine import make_state, run_decision
+from .test_decision_team import connections, fixture
+
+
+ADVICE = '确认费用以及“周三前”免费取消的具体截止时刻；“28号前”这类相对说法要问清到几点。甲可同时问同样的问题。'
+GOAL = '乙表示周三前可以免费取消，具体几点没说。甲可以同时问。'
+
+
+class QuotedDeadlineTests(SimpleTestCase):
+    def test_removes_only_the_unsupported_example(self):
+        revised = guard_quoted_deadlines(ADVICE, [GOAL])
+        self.assertEqual(revised, ADVICE.replace('“28号前”', ''))
+        self.assertEqual(guard_quoted_deadlines(revised, [GOAL]), revised)
+
+    def test_incomplete_archive_or_actual_claim_retains_text_with_uncertainty(self):
+        for text, complete in [(ADVICE, False), ('对方规定了“28号前”免费取消。', True)]:
+            with self.subTest(text=text):
+                revised = guard_quoted_deadlines(text, [GOAL], sources_complete=complete)
+                self.assertIn('“28号前”（本轮可核对材料尚不能确认这项截止时间）', revised)
+                self.assertEqual(guard_quoted_deadlines(revised, [GOAL], sources_complete=complete), revised)
+
+    def test_source_scope_cutoff_negations_and_digit_boundaries(self):
+        for quote, source in [('8号前', '28号前取消'), ('周三前', '实际不是“周三前”，是周四前'),
+                              ('28号前', '28号前付款；20号前取消。'), ('28号前', '活动就在28号举行。'), ('周三', '活动就在周三举行。')]:
+            with self.subTest(quote=quote, source=source):
+                text = f'免费取消的期限是“{quote}”。'
+                self.assertIn('尚不能确认', guard_quoted_deadlines(text, [source]))
+        material = [{'reference': 'S1', 'content': '付款截止时间不是28号前，是30号前。'}]
+        sources = deadline_source_texts([], material, [{'source': 'S1', 'excerpt': '28号前'}])
+        self.assertIn('尚不能确认', guard_quoted_deadlines('付款截止“28号前”。', sources))
+
+    def test_real_materials_or_archived_excerpts_and_round_user_notes_count(self):
+        inputs = deadline_source_texts(['引用第 1 份圆桌报告：\n> 截止是28号前。\n\n补充为9号前。'],
+            [{'reference': 'S1', 'content': '周三前取消。'}, {'reference': 'B1', 'content': '28号前。'}],
+            [{'source': 'W2', 'excerpt': '17号前截止。'}, {'source': 'U1', 'excerpt': '28号前。'}])
+        self.assertNotIn('28号前', ''.join(inputs))
+        for date in ('9号前', '周三前', '17号前'):
+            text = f'确认“{date}”的具体时刻。'
+            self.assertEqual(guard_quoted_deadlines(text, inputs), text)
+
+    def test_explicit_proposals_hypotheticals_and_normal_dates(self):
+        for text in ('建议把反馈期限改为“28号前”。', '建议在“28号前”答复。', '请问可以改到“28号前”回复吗？', '如果截止是“周五下午5点前”，来得及吗？',
+                     '“28号前”只是一个建议。', '约好28号下午见。', '“周三”场的活动是否有空位？'):
+            with self.subTest(text=text):
+                self.assertEqual(guard_quoted_deadlines(text, []), text)
+
+    def test_writes_no_internal_annotation_to_sendable_text_or_source_excerpts(self):
+        draft = {'recommendation': ADVICE, 'sendable_text': '请确认贵方所说的“28号前”指几点？',
+                 'findings': [{'reason': ADVICE, 'evidence': [{'source': 'S1', 'quote': '28号前'}]}]}
+        self.assertTrue(guard_public_deadlines(draft, (GOAL,)))
+        self.assertNotIn('sendable_text', draft)
+        self.assertNotIn('28号前', draft['findings'][0]['reason'])
+        self.assertEqual(draft['findings'][0]['evidence'][0]['quote'], '28号前')
+
+    @patch('delivery.decision_team_engine.generate_reply')
+    def test_run_publishes_checked_steps_and_report_using_only_current_round(self, generate):
+        members = connections()
+        state = make_state(members, [])
+        state.update(phase='confirmed', brief={'goal': '比较场地', 'answers': '', 'questions': []})
+        context = [{'role': 'user', 'content': '上次的条款是28号前取消。'}, {'role': 'user', 'content': GOAL}]
+        stages = []
+        published = {}
+
+        def generated(*args, **kwargs):
+            stage = stages[-1]
+            value = fixture(stage)
+            if stage in ('analysis_p1', 'synthesizer'):
+                value['recommendation'] = ADVICE
+            return json.dumps(value)
+
+        generate.side_effect = generated
+        report = run_decision(context, members, state, lambda stage, *_: stages.append(stage),
+            lambda stage, raw: published.update({stage: json.loads(raw)}), lambda _: None, round_goal=GOAL)
+        for advice in (published['analysis_p1']['recommendation'], published['synthesizer']['recommendation'],
+                       state['summary']['recommendation'], report):
+            self.assertIn('“周三前”免费取消', advice)
+            self.assertNotIn('“28号前”', advice)

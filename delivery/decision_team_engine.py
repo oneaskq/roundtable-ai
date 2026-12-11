@@ -18,7 +18,8 @@ from django.utils import timezone
 from .action_claims import spoken_texts, unperformed_claim_in, unperformed_claim_in_output
 from .connections import ProviderConnection
 from .decision_roles import analysis_input, assign_responsibilities, assignment_prompt
-from .decision_review import (bridge_is_cited, guard_metric_wording, metric_link, question_key,
+from .decision_review import (bridge_is_cited, deadline_source_texts, guard_metric_wording,
+                              guard_public_deadlines, metric_link, question_key,
                               review_contact_inference, unique_open_questions)
 from .draft_wording import SENDABLE_INSTRUCTION, WORDING_GUIDANCE, guard_decision_wording
 from .provider import ProviderError, generate_reply
@@ -169,12 +170,27 @@ def planned_steps(state):
     return steps
 
 
-def guard_public_wording(value, packet):
+def guard_public_wording(value, packet, *, deadline_sources=None):
     scope_changed = guard_metric_wording(value, packet)
-    return guard_decision_wording(value, packet) or scope_changed
+    time_changed = deadline_sources is not None and guard_public_deadlines(value, deadline_sources)
+    return guard_decision_wording(value, packet) or scope_changed or time_changed
 
 
-def _call(stage, label, connection, packet, instruction, before_step, after_step, *, skip=(), include_memories=True):
+def round_deadline_sources(goal, public, state, original_size):
+    from .report_followups import split_report_quote
+    goal_text = split_report_quote(goal)[2]
+    # Search only the original context for this task, even if an interjection
+    # later repeats it. If no anchor is present, the new interjections still
+    # belong to this run but earlier conversation history cannot vouch for it.
+    start_at = next((i for i in range(original_size - 1, -1, -1)
+                     if public[i]['role'] == 'user' and public[i]['content'] == goal_text), original_size)
+    words = [goal_text, state['brief'].get('answers', '')]
+    words.extend(msg['content'] for msg in public[start_at:] if msg.get('role') == 'user')
+    return deadline_source_texts(words, state.get('sources'), state.get('evidence'))
+
+
+def _call(stage, label, connection, packet, instruction, before_step, after_step, *, skip=(), include_memories=True,
+          deadline_sources=None):
     encoded = _json(packet)
     if stage.startswith('review_') and len(encoded) > MAX_PACKET_CHARS:
         # At the limit keep the original sources, peer claims and user messages.
@@ -198,7 +214,7 @@ def _call(stage, label, connection, packet, instruction, before_step, after_step
     # A model may still ignore the prompt. Do not publish its unsupported claim
     # that an unavailable external operation or human review was performed.
     value = _member_output(output, label, skip)
-    if guard_public_wording(value, packet):
+    if guard_public_wording(value, packet, deadline_sources=deadline_sources):
         output = _json(value)
     after_step(stage, output)
     return value
@@ -808,7 +824,7 @@ def _conflict_notice(conflicts, evidence):
 def run_decision(context, connections, state, before_step, after_step, persist, *,
                  before_discussion=None, prepare_optional=None, skip_optional=None, skip_step=None,
                  parallel_analysis=False, allow_extra_round=None, before_batch=None,
-                 restart=None, checkpoint=None, reuse_response=None):
+                 restart=None, checkpoint=None, reuse_response=None, round_goal=None):
     if state.get('version') != VERSION or state.get('phase') != 'confirmed':
         raise ProviderError('问题说明尚未确认，本轮不能开始独立分析。')
     started = time.monotonic()
@@ -816,6 +832,8 @@ def run_decision(context, connections, state, before_step, after_step, persist, 
     restart = restart or {}
     done = set(restart.get('completed', ()))
     public = list(restart.get('public', original))
+    def current_deadlines():
+        return round_deadline_sources(round_goal or original[-1]['content'], public, state, min(len(original), len(public)))
     if any(not part.get('assignment') for part in state['participants']):
         # Rounds already awaiting confirmation at upgrade have no assignments.
         assign_responsibilities(state['participants'], state['brief'].get('goal', '') + '\n' + original[-1]['content'])
@@ -871,7 +889,8 @@ recommendation 用一两句直接回应用户关心的具体事：说出你倾�
                        packet.get('findings', []) if stage == 'extra_response' else [])
         value = reuse_response(stage, state, source_map, claims) if reuse_response else None
         if value is None:
-            value = _call(stage, label, connections[source], _with_report(packet, state), instruction, before_step, after_step)
+            value = _call(stage, label, connections[source], _with_report(packet, state), instruction, before_step, after_step,
+                          deadline_sources=current_deadlines())
         reply = value.pop('user_reply', None)
         if new_messages and isinstance(reply, str) and 0 < len(reply.strip()) <= 2000:
             reply = reply.strip()
@@ -906,7 +925,7 @@ recommendation 用一两句直接回应用户关心的具体事：说出你倾�
 
     def accept_parallel(stage, label, output):
         value = _member_output(output, label)
-        if guard_public_wording(value, base_packet):
+        if guard_public_wording(value, base_packet, deadline_sources=current_deadlines()):
             output = _json(value)
         # Validate the full structure on an isolated evidence list. Final IDs
         # are assigned later in participant order, irrespective of completion.
@@ -1117,6 +1136,7 @@ new_evidence 可用 {"source":"U2","quote":"逐字原文","scope":"适用范围"
     persist(state)
     new_messages = discussion_step('synthesizer')
     summary_prompt = '''用用户最后澄清的意思回答原问题。更新早先的假设，不把缺乏依据的猜测当成用户的打算。
+引用截止时间时逐字核对本轮用户发言或所选材料。时间不清楚时指出应向谁核实哪一部分，不举材料以外的具体日期作类比。
 不要沿用核验标出的 unproven_metric_link。对综合阶段新增的跨指标推断，也要在顶层填写 metric_link
 （measured 和 concluded）与 evidence 中证明两者关系的 bridge_quote。缺少连接依据时避免据此排序。
 recommendation 会单独显示在聊天里。日常选择通常用一两句话。证据足够时直接给建议和理由；
@@ -1386,7 +1406,7 @@ def render_result(state):
     else:
         lines.append('- 交叉审查未记录重要质疑；独立建议仍可能不同，结论也未必经过外部核实。')
     if state['unresolved']:
-        lines += ['\n未决事项：'] + ['- ' + x for x in state['unresolved']]
+        lines += ['\n未决事项：'] + ['- ' + x for x in unique_open_questions(state['unresolved'])]
     if state.get('initial_brief_notes'):
         lines += ['\n## 插话前的问题说明', '以下是补充前的记录，其中仍可能有未解决的问题，请对照最新条件和本轮未决事项。']
         lines.extend('- ' + note for note in state['initial_brief_notes'])
