@@ -132,34 +132,34 @@ def resolve_report(conversation, question, *, selected_sources=None):
         message = messages[ordinal - 1:ordinal].first() if ordinal else messages.last()
     else:
         message = messages.order_by('-created_at', '-id').first()
-    saved = (runs.filter(decision_state__result_message_id=str(message.id))
-             .values('decision_state', 'source_snapshot').first() if message else None)
-    state = saved['decision_state'] if saved else {}
+    saved = runs.filter(decision_state__result_message_id=str(message.id)).select_related('task').first() if message else None
+    state = saved.decision_state if saved else {}
     if state.get('response_kind') in ('quick', 'quick_group', 'direct_member') and state.get('followup_source_message_id'):
         message = messages.filter(pk=state['followup_source_message_id']).first()
-        saved = (runs.filter(decision_state__result_message_id=str(message.id))
-                 .values('decision_state', 'source_snapshot').first() if message else None)
-        state = saved['decision_state'] if saved else {}
+        saved = runs.filter(decision_state__result_message_id=str(message.id)).select_related('task').first() if message else None
+        state = saved.decision_state if saved else {}
     if not state or state.get('response_kind') in ('quick', 'quick_group', 'direct_member'):
         return ({'user_selected_text': excerpt[:2000], 'notice': '用户引述的历史文字，无法定位对应报告，未经核实。'}
                 if ordinal else None)
     # Prior IDs live only in this quote. The current round verifies its own sources and evidence.
-    start = message.content.find(excerpt) if excerpt else -1
+    from .published_reports import report_for_run
+    content = report_for_run(message.content, saved)
+    start = content.find(excerpt) if excerpt else -1
     # Rendering can remove Markdown emphasis and wrap lines. An edited quote which
     # no longer occurs in the saved report must not qualify as a simple lookup.
     selection_in_report = not excerpt or start >= 0
     if not selection_in_report:
         plain = re.compile(r'[\s*_~`]+')
         selected = plain.sub('', excerpt)
-        selection_in_report = bool(selected) and selected in plain.sub('', message.content)
-    report = message.content[:12000]
+        selection_in_report = bool(selected) and selected in plain.sub('', content)
+    report = content[:12000]
     if start >= 0 and start + len(excerpt) > len(report):
-        report = message.content[:8000] + '\n[…]\n' + message.content[max(0, start - 600):start + len(excerpt) + 800]
+        report = content[:8000] + '\n[…]\n' + content[max(0, start - 600):start + len(excerpt) + 800]
     included_ids = set(re.findall(r'\bE\d+\b', excerpt + '\n' + report))
     evidence = [{key: str(item[key])[:600] for key in
                  ('id', 'type', 'status', 'name', 'excerpt', 'scope', 'expression', 'result') if key in item}
                 for item in state.get('evidence', []) if item.get('id') in included_ids][:12]
-    return {'message_id': str(message.id), 'report': report, 'truncated': len(message.content) > 12000,
-            'same_selected_sources': same_selected_sources(saved['source_snapshot'], selected_sources),
+    return {'message_id': str(message.id), 'report': report, 'truncated': len(content) > 12000,
+            'same_selected_sources': same_selected_sources(saved.source_snapshot, selected_sources),
             'selection_in_report': selection_in_report,
             'user_selected_text': excerpt[:2000], 'prior_evidence': evidence}

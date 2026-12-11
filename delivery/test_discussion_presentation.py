@@ -32,6 +32,47 @@ class DiscussionPresentationTests(TestCase):
         self.assertEqual(data['discussion'], [])
         self.assertEqual([step['role'] for step in data['steps']], ['review_p1', 'response_p1'])
 
+    def test_historical_message_does_not_offer_unverified_or_annotated_deadlines_for_copy(self):
+        self.run.task.goal = '给一句可原样发给场地方的问题。'
+        self.run.task.save(update_fields=['goal'])
+        question = '请问免费取消截止“28号前”具体是几点？'
+        step = self.step('analysis_p1', {'recommendation': '可原样发送：' + question}, 1)
+        step.public_order = 1
+        step.save(update_fields=['public_order'])
+        TeamInterjection.objects.create(run=self.run, client_request_id=uuid.uuid4(),
+            content='补充，28号前可免费取消。', public_order=2, status='included')
+
+        def member_draft():
+            return next(item.get('sendable_text') for item in serialize_run(self.run)['discussion']
+                        if item['role'] == 'analysis_p1')
+
+        self.assertIsNone(member_draft())  # The later note cannot warrant the earlier message.
+        self.run.decision_state['brief'] = {'answers': '28号前可免费取消。'}
+        self.assertEqual(member_draft(), question)
+        step.output = json.dumps({'recommendation': '可原样发送：' +
+            question.replace('”', '”（本轮可核对材料尚不能确认这项截止时间）')})
+        step.save(update_fields=['output'])
+        self.assertIsNone(member_draft())
+
+    def test_historical_pointer_is_omitted_from_the_bubble_and_public_reply_metadata(self):
+        note = TeamInterjection.objects.create(run=self.run, client_request_id=uuid.uuid4(), public_order=1,
+            content='给一句可以原样发给场地方的问题。', status='included')
+        question = '请问最晚几点能确认周六场地是否可用？'
+        advice = '先确认取消截止时间。'
+        original = advice + '原样发给场地方的问题见 sendable_text。'
+        self.run.decision_state['user_replies'] = {'review_p1': {'text': original,
+                                                                  'interjection_ids': [str(note.pk)]}}
+        self.run.save(update_fields=['decision_state'])
+        self.step('review_p1', {'user_reply': original, 'findings': [], 'sendable_text': question}, 1)
+        data = serialize_run(self.run)
+        member = next(item for item in data['discussion'] if item['role'] == 'review_p1')
+        self.assertEqual(member['content'], advice)
+        self.assertEqual(member['turn']['text'], advice)
+        self.assertEqual(member['sendable_text'], question)
+        self.assertEqual(data['decision']['user_replies']['review_p1']['text'], advice)
+        self.run.refresh_from_db()
+        self.assertEqual(self.run.decision_state['user_replies']['review_p1']['text'], original)
+
     def test_sendable_fields_keep_legacy_output_and_use_only_permissions_received_by_each_stage(self):
         self.run.task.goal = '给我一句可以原样发给场地方的问题。'
         self.run.task.save(update_fields=['goal'])

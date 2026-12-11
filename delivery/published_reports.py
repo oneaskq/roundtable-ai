@@ -1,0 +1,75 @@
+"""Present older decision reports with current wording checks, leaving their records intact."""
+from .decision_questions import compact_report_questions
+from .decision_review import deadline_source_texts, guard_quoted_deadlines
+from .draft_wording import public_draft_wording
+
+
+def display_summary(run, user_notes):
+    state = run.decision_state
+    summary = state.get('summary')
+    if not isinstance(summary, dict):
+        return summary
+    answers = (state.get('brief') or {}).get('answers', '')
+    sources = deadline_source_texts([run.task.goal, answers, *user_notes], evidence=state.get('evidence', []))
+    # Completed runs discard full material bodies. An excerpt can positively
+    # identify a date but cannot establish its absence from the full document.
+    complete = not (run.source_snapshot or (state.get('public_research') or {}).get('sources'))
+
+    def checked(text):
+        if not isinstance(text, str):
+            return text
+        return guard_quoted_deadlines(public_draft_wording(text), sources, sources_complete=complete)
+
+    result = dict(summary)
+    if 'recommendation' in summary:
+        result['recommendation'] = checked(summary['recommendation'])
+    for field in ('conditions', 'next_steps'):
+        if isinstance(summary.get(field), list):
+            result[field] = [checked(line) for line in summary[field]]
+    return result
+
+
+_REPORT_START = '## 当前建议与条件\n'
+
+
+def display_report(text, original, displayed):
+    """Replace only identified prose at its original location. Keep citations verbatim."""
+    if not text.startswith(_REPORT_START) or not isinstance(original, dict) or not isinstance(displayed, dict):
+        return text
+    advice = original.get('recommendation')
+    if isinstance(advice, str) and advice and text.startswith(_REPORT_START + advice):
+        text = _REPORT_START + displayed['recommendation'] + text[len(_REPORT_START) + len(advice):]
+    for field, heading in (('conditions', '成立条件：'), ('next_steps', '## 下一步')):
+        old, new = original.get(field), displayed.get(field)
+        if old == new or not isinstance(old, list) or not isinstance(new, list):
+            continue
+        before, marker, section = text.partition('\n\n' + heading + '\n')
+        if marker:
+            items, end, rest = section.partition('\n\n')
+            replacements = {'- ' + left: '- ' + right for left, right in zip(old, new)
+                            if isinstance(left, str) and isinstance(right, str) and left != right}
+            text = before + marker + '\n'.join(replacements.get(line, line) for line in items.split('\n')) + end + rest
+    return compact_report_questions(text)
+
+
+def report_for_run(text, run):
+    if not text.startswith(_REPORT_START):
+        return text
+    notes = [note.content for note in run.interjections.all() if note.status in ('included', 'answered')]
+    return display_report(text, run.decision_state.get('summary'), display_summary(run, notes))
+
+
+def artifact_report(artifact):
+    # Older text artifacts predate a run FK. Require an exact match to that
+    # task's saved assistant result before applying any report presentation.
+    text = artifact.content
+    if artifact.kind != 'text' or not text.startswith(_REPORT_START) or artifact.name != '圆桌协作成果.md':
+        return text
+    from workspace.models import Message
+    from .models import TeamRun
+    runs = TeamRun.objects.filter(task_id=artifact.task_id, task__owner_id=artifact.owner_id,
+                                  workflow='decision_v1', status='completed').select_related('task')
+    ids = {str(mid) for mid in Message.objects.filter(conversation_id=artifact.task.conversation_id,
+           role='assistant', content=text).values_list('id', flat=True)}
+    matching = [run for run in runs if run.decision_state.get('result_message_id') in ids]
+    return report_for_run(text, matching[0]) if len(matching) == 1 else text
