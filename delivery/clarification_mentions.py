@@ -118,7 +118,8 @@ def _reply_packet(item):
 
 def _reply(item, connection, packet):
     instruction = ('用户在等待澄清时单独点名你。请用一两句话回应 question_to_you，可以说明你的看法或补问。'
-                   '回复“千问呢”等点名时，要接住本次讨论的话题。不要替用户确认草稿、代替其他成员发言或宣布结论。'
+                   '回复“千问呢”等点名时，要接住本次讨论的话题。若用户纠正目标、前提或适用条件，'
+                   '按最近的说明重新审视相关判断。不要替用户确认草稿、代替其他成员发言或宣布结论。'
                    '只输出 {"reply":"你的简短回应"}。')
     result = _call(_role(item), '回应点名', connection, packet, instruction, lambda *_: None, lambda *_: None)
     return _text(result.get('reply', ''), '点名回应', 2000, required=True)

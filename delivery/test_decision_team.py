@@ -13,7 +13,7 @@ from workspace.sources import sources_revision
 from workspace.views import export_data
 from .background import process_next_run
 from .connections import ProviderConnection
-from .decision_team_engine import (_calculate, _summarize_claim_reviews, confirm_brief, make_state, prepare_brief,
+from .decision_team_engine import (_calculate, _call, _summarize_claim_reviews, confirm_brief, make_state, prepare_brief,
                                    report_references, run_decision)
 from .models import AgentStep, RequestBudget, TeamInterjection, TeamRun
 from .provider import ProviderError
@@ -95,6 +95,54 @@ class DecisionEngineTests(TestCase):
 
     def after(self, stage, output):
         pass
+
+    @patch('delivery.decision_team_engine.generate_reply')
+    def test_reviewers_can_compare_their_own_basis_with_their_peers_and_check_peer_citations(self, generate):
+        def generated(messages, **kwargs):
+            self.packets[self.stage] = json.loads(messages[0]['content'])
+            value = fixture(self.stage)
+            quotes = {'analysis_p1': ('额外费用200元', '附加费用'), 'analysis_p2': ('报价有效30天', '有效期')}
+            if self.stage.startswith('analysis_'):
+                participant = self.stage[-2:]
+                value['stance_reason'] = f'{participant} 假定总价最低优先'
+                value['unknowns'] = [f'{participant} 尚未确认用户的优先级']
+            if self.stage in quotes:
+                excerpt, scope = quotes[self.stage]
+                value['claims'][0]['evidence'] = [{'source': 'S1', 'quote': excerpt, 'scope': scope}]
+            return json.dumps(value, ensure_ascii=False)
+
+        generate.side_effect = generated
+        self.prepared()
+        run_decision(self.context, self.connections, self.state, self.before, self.after, lambda _: None)
+        for member, expected in [('p1', {'报价有效30天': '有效期'}), ('p2', {'额外费用200元': '附加费用'}),
+                                 ('p3', {'额外费用200元': '附加费用', '报价有效30天': '有效期'})]:
+            with self.subTest(member=member):
+                packet = self.packets[f'review_{member}']
+                self.assertEqual(packet['own_basis'], {
+                    'stance_reason': f'{member} 假定总价最低优先', 'unknowns': [f'{member} 尚未确认用户的优先级'],
+                    'claims': [f'{member} 主张：六个月费用为500元']})
+                self.assertEqual([peer['stance_reason'] for peer in packet['other_analyses']],
+                                 [f'{other} 假定总价最低优先' for other in ('p1', 'p2', 'p3') if other != member])
+                refs = {ref for peer in packet['other_analyses'] for claim in peer['claims']
+                        for ref in claim['evidence_ids']}
+                self.assertEqual({e['id'] for e in packet['evidence']}, refs)
+                self.assertEqual({e['excerpt']: e['scope'] for e in packet['evidence']}, expected)
+                self.assertTrue(all(e['source'] == 'S1' and e['type'] == 'file' for e in packet['evidence']))
+
+    @patch('delivery.decision_team_engine.generate_reply', return_value='{"findings":[]}')
+    def test_optional_review_context_preserves_packet_limit_and_primary_inputs(self, generate):
+        primary = {'other_analyses': [{'claims': ['六个月多少钱']}], 'sources': ['每月100元'],
+                   'new_user_messages': ['费用含税']}
+        own_basis = {'stance_reason': '原先按不含税的总价评估'}
+        packet = {**primary, 'own_basis': own_basis, 'evidence': [{'excerpt': '每月100元'}]}
+        for keep in ({**primary, 'own_basis': own_basis}, primary):
+            limit = len(json.dumps(keep, ensure_ascii=False, separators=(',', ':')))
+            with self.subTest(limit=limit), patch('delivery.decision_team_engine.MAX_PACKET_CHARS', limit):
+                _call('review_p1', '交叉核验', self.connections['proposer'], packet, '', self.before, self.after)
+                sent = json.loads(generate.call_args.args[0][0]['content'])
+                self.assertEqual(sent, keep)
+        with patch('delivery.decision_team_engine.MAX_PACKET_CHARS', 1), self.assertRaisesRegex(ProviderError, '上下文上限'):
+            _call('review_p1', '交叉核验', self.connections['proposer'], packet, '', self.before, self.after)
 
     @patch('delivery.decision_team_engine.lookup_public_sources')
     @patch('delivery.decision_team_engine.generate_reply')
@@ -274,6 +322,48 @@ class DecisionEngineTests(TestCase):
         self.assertEqual(self.state['user_replies'], {
             'review_p2': {'text': '那周末先用一半预算试一次。', 'interjection_ids': ['a', 'c']}})
         self.assertEqual(len(self.calls), 11)
+
+    @patch('delivery.decision_team_engine.generate_reply')
+    def test_answered_correction_still_guides_later_members_and_the_report(self, generate):
+        instructions = {}
+        correction = '更正：预算只有500元，优先成本；方案的交付日期尚未确定。'
+
+        def interject(stage, public, discussion):
+            if stage == 'review_p1':
+                public.append({'role': 'user', 'content': correction})
+                discussion.append({'member': '用户', 'content': correction, 'interjection_id': 'budget'})
+
+        def generated(messages, **kwargs):
+            self.packets[self.stage] = json.loads(messages[0]['content'])
+            instructions[self.stage] = kwargs['system_instruction']
+            value = fixture(self.stage, extra=True)
+            if self.stage == 'review_p1':
+                value['user_reply'] = '将按500元预算重新比较。'
+            if self.stage == 'synthesizer':
+                value['unknowns'] = ['方案的交付日期尚未确定']
+            return json.dumps(value, ensure_ascii=False)
+
+        generate.side_effect = generated
+        self.prepared()
+        self.state['brief']['assumptions'] = '暂按1000元预算评估'
+        self.state['brief']['questions'].append('方案何时交付？')
+        result = run_decision(self.context, self.connections, self.state, self.before, self.after,
+                              lambda _: None, before_discussion=interject)
+        self.assertNotIn(correction, str(self.packets['analysis_p1']))
+        for stage in ('review_p2', 'response_p1', 'extra_review', 'extra_response', 'synthesizer'):
+            with self.subTest(stage=stage):
+                packet = self.packets[stage]
+                self.assertNotIn('new_user_messages', packet)
+                self.assertEqual(packet['conversation'][-1]['content'], correction)
+                self.assertIn('用用户最新明确的目标和约束复核', instructions[stage])
+        unresolved = '\n'.join(self.state['unresolved'])
+        self.assertIn('方案的交付日期尚未确定', unresolved)
+        self.assertNotIn('暂按1000元预算评估', unresolved)
+        self.assertNotIn('成本和速度哪个更重要', unresolved)
+        initial_notes = result.split('## 插话前的问题说明')[1].split('## 成员意见分布')[0]
+        self.assertIn('暂按1000元预算评估', initial_notes)
+        self.assertIn('成本和速度哪个更重要', initial_notes)
+        self.assertIn('方案何时交付', initial_notes)
 
     @patch('delivery.decision_team_engine.generate_reply')
     def test_unlinked_reviews_and_unanswered_synthesis_remain_explicitly_unresolved(self, generate):

@@ -1249,7 +1249,8 @@ def _execute_team_run_tracked(run, run_usage, *, context=None):
                 answer = _public_output(generate_reply([{'role': 'user', 'content': encoded}],
                     connection=connection, max_output_tokens=MAX_OUTPUT_TOKENS, fast_reasoning=True,
                     system_instruction=COMMON_INSTRUCTION + '\n用户明确点名你。直接回答他刚问的事，若有 reply_to，'
-                    '请接着那条真实发言中的具体观点答。一两句话说清你的判断和理由，用户要求展开时再详说。'))
+                    '请接着那条真实发言中的具体观点答。若用户纠正了目标或前提，按新条件重看被点名的判断，'
+                    '说明改动或保留的理由；若只是质疑，核对依据后再回答。一两句话即可，用户要求展开时再详说。'))
                 if workflow == 'decision_v1':
                     from .decision_team_engine import reject_unperformed_action_claims
                     reject_unperformed_action_claims(answer)
