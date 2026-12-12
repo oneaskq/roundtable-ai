@@ -26,6 +26,25 @@ class DraftWordingTests(SimpleTestCase):
         for text in ('不要' + request, '示例：“' + request + '”', '刚才的问题不用问了。', '请问退票政策？'):
             self.assertEqual(requested_reply_question(text, question), '')
 
+    def test_sole_peer_review_can_supply_a_question_only_for_the_current_group_note(self):
+        from .run_presentation import _reply_question
+        latest = ({'status': 'included', 'id': 'latest', 'target_provider': ''}, '帮我用一句话问场地方最晚几点能免费取消。')
+        state = {'participants': [{'id': 'p1', 'label': '甲'}, {'id': 'p2', 'label': '乙'}],
+                 'user_replies': {'review_p1': {'interjection_ids': ['latest']}}, 'last_update': 'U4',
+                 '_update_notes': {'U4': 'latest'}, '_review_through': {'p2': 'U4'},
+                 'reassessments': {'p2': {'through': 'U4'}}}
+        question = '请问乙场地周三前免费取消的具体最晚时间是几点？'
+        review = {'kind': 'assistant', 'role': 'review_p2', 'sendable_text': question}
+        response = dict(review, role='response_p2', sendable_text='请问周三前免费取消具体最晚到几点？')
+        self.assertEqual(_reply_question(state, [review, response], latest), ('乙', question))
+        self.assertIsNone(_reply_question(state, [response], latest))
+        self.assertIsNone(_reply_question(state, [review, review], latest))
+        for change in ({'_update_notes': {'U4': 'old'}}, {'_review_through': {'p2': 'U3'}},
+                       {'reassessments': {'p2': {'through': 'U3'}}}, {'last_update': 'U5'}):
+            self.assertIsNone(_reply_question({**state, **change}, [review], latest))
+        direct = dict(response, role='review_p1')
+        self.assertEqual(_reply_question(state, [review, direct], latest), ('甲', direct['sendable_text']))
+
     def test_one_sentence_request_to_ask_a_recipient_survives_an_earlier_preference_change(self):
         message = '请问乙场地免费取消的最晚截止时间具体是几点？'
         for request in ('帮我用一句话问场地方具体最晚几点能免费取消。',

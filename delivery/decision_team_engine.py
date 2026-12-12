@@ -842,7 +842,10 @@ class _Discussion:
         record_summary(state, reviewed, request, value, source_map=self.sources, user_statements=user_statements,
                        pending_count=len(self.pending), user_updated=self.public != self.original)
         state.pop('sources', None)  # Keep traceable excerpts, not another copy of the selected files.
-        state.pop('_review_through', None)
+        # Keep only the per-member source numbers needed to confirm that a
+        # review's draft was written after the last request for wording.
+        if not state.get('_update_notes'):
+            state.pop('_review_through', None)
         state.pop('_recheck_targets', None)
         self._enter('completed')
         return render_result(state)

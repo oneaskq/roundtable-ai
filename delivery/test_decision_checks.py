@@ -299,6 +299,8 @@ class CheckWorkflowTests(TestCase):
         self.assertEqual([i['number'] for i in changes], [3, 3, 3])
         self.assertEqual([i['note'] for i in changes], [notes[-1]] * 3)
         self.assertNotIn('_update_notes', snapshot)
+        self.assertNotIn('_review_through', snapshot)
+        self.assertEqual(run.decision_state['_review_through'], {'p1': 'U4', 'p2': 'U4', 'p3': 'U4'})
         self.assertEqual(len(set(run.decision_state['_update_notes'].values())), 3)
         self.assertEqual(run.decision_state['_update_notes']['U4'],
                          str(run.interjections.order_by('public_order').last().pk))

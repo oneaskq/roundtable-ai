@@ -350,24 +350,36 @@ def _member_turns(run, steps, discussion, goal, user_notes):
 
 
 def _reply_question(decision, discussion, latest):
-    """Recover only a checked question from the direct reply to the last turn."""
+    """Prefer a direct answer, then a sole review that saw the same request."""
     from .draft_wording import requested_reply_question
     note, text = latest
     if note['status'] not in ('included', 'answered') or note['target_provider']:
         return None
-    candidates = []
+    direct, reviewed = [], []
+    through = decision.get('last_update')
+    known = through and decision.get('_update_notes', {}).get(through) == note['id']
+    names = {m['id']: m['label'] for m in decision.get('participants', [])}
     for item in discussion:
         if (item['kind'] != 'assistant' or not item.get('sendable_text')
                 or not item['role'].startswith(('review_', 'response_'))):
             continue
-        reply = decision.get('user_replies', {}).get(item['role'], {})
-        if note['id'] not in reply.get('interjection_ids', []):
+        role = item['role']
+        member = role.split('_', 1)[1]
+        if member not in names:
             continue
-        if question := requested_reply_question(text, item['sendable_text']):
-            member = item['role'].split('_', 1)[1]
-            label = next((m['label'] for m in decision['participants'] if m['id'] == member), None)
-            if label:
-                candidates.append((label, question))
+        question = requested_reply_question(text, item['sendable_text'])
+        if not question:
+            continue
+        reply = decision.get('user_replies', {}).get(role, {})
+        if note['id'] in reply.get('interjection_ids', []):
+            direct.append((names[member], question))
+        elif (known and role.startswith('review_')
+              and decision.get('_review_through', {}).get(member) == through
+              and decision.get('reassessments', {}).get(member, {}).get('through') == through):
+            # A group note is answered once. A peer can still have supplied a
+            # checked draft in its own review of that exact batch of messages.
+            reviewed.append((names[member], question))
+    candidates = direct or reviewed
     return candidates[0] if len(candidates) == 1 else None
 
 
@@ -398,7 +410,7 @@ def _timeline(run, steps, decision):
         if requests_short_answer(latest_request):
             decision['short_delivery'] = True
             if not final_draft and user_notes:
-                if fallback := _reply_question(decision, discussion, user_notes[-1]):
+                if fallback := _reply_question(run.decision_state, discussion, user_notes[-1]):
                     decision['draft_from'], final_draft = fallback
     if final_draft:
         if requests_short_answer(latest_request):
