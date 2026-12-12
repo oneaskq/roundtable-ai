@@ -421,7 +421,7 @@
       content.append(node("div", "report-opinion-tally", title + " · " + counts.join("，")));
       const reasons = new Map();
       for (const opinion of opinions) {
-        if (!opinion.reason || (opinion.stance === "support" && subjects.size === 1)) continue;
+        if (!opinion.reason) continue;
         const description = stanceLabels.get(opinion.stance) + "：" + opinion.reason;
         if (!reasons.has(description)) reasons.set(description, []);
         reasons.get(description).push(opinion.name);
@@ -431,12 +431,55 @@
       }
     }
     if (missing.length) content.append(node("div", "report-opinion-note", missing.join("、") + "未作最终表态"));
-    if (decision.user_updates_during_discussion) content.append(node("div", "report-opinion-note", "部分意见基于你补充前的条件。"));
+    if (decision.user_updates_during_discussion) content.append(node("div", "report-opinion-note",
+      decision.discussion_checks ? "部分意见可能基于补充前的条件，请对照复评。" : "部分意见基于你补充前的条件。"));
     return content;
   }
 
-  function draftCard(draft) {
+  function disclosure(label, ...contents) {
+    const detail = node("details", "report-check");
+    detail.append(node("summary", "", label), ...contents);
+    return detail;
+  }
+
+  function checkPreview(checks, add) {
+    if (!checks) return;
+    const {changes = [], missing = [], premises = []} = checks;
+    // Use only the server's matched note and author's original claim. Model
+    // text is never interpreted as a source link, markup, or another vote.
+    if (changes.length || missing.length) {
+      const group = document.createDocumentFragment();
+      const seen = new Set();
+      for (const change of changes) {
+        if (change.note && !seen.has(change.number)) {
+          group.append(node("div", "report-check-note", "你的第 " + change.number + " 条补充 · " + change.note));
+          seen.add(change.number);
+        }
+        const item = node("div", "report-check-item");
+        item.append(node("strong", "", change.by + " · " + change.label + "（补充 " + change.number + "）"),
+          node("div", "report-check-original", "原判断 · " + change.claim), node("div", "", change.reason));
+        group.append(item);
+      }
+      if (missing.length) group.append(node("div", "report-opinion-note",
+        missing.join("、") + "没有单独记录对最新补充的复评。"));
+      const label = changes.map(item => item.by + " " + item.label);
+      if (missing.length) label.push(missing.join("、") + " 未记录复评");
+      add("补充后的复评", disclosure(label.join(" · "), group));
+    }
+    if (premises.length) {
+      const items = premises.map(check => {
+        const item = node("div", "report-check-item");
+        item.append(node("strong", "", check.premise), node("div", "", check.effect),
+          node("div", "report-check-original", check.by + " 核对 " + check.about + " 的判断 · " + check.claim));
+        return item;
+      });
+      add("关键前提", disclosure("哪些条件会改变建议？", ...items));
+    }
+  }
+
+  function draftCard(draft, author) {
     const card = node("div", "sendable-draft");
+    if (author) card.append(node("small", "report-check-original", "来自 " + author + " 对你的回复"));
     card.append(node("p", "sendable-text", draft), copyButton(draft, "复制这段话", "sendable-copy"));
     return card;
   }
@@ -459,14 +502,7 @@
       value.append(content);
       preview.append(node("dt", "", title), value);
     };
-    if (decision.participants?.length && Array.isArray(decision.final_opinions)) {
-      const opinions = opinionPreview(decision);
-      if (compact) {
-        const details = node("details");
-        details.append(node("summary", "", "查看各成员支持的方案"), opinions);
-        add("成员意见", details);
-      } else add("成员意见", opinions);
-    }
+    checkPreview(decision.discussion_checks, add);
     const firstText = items => Array.isArray(items) && items.find(item => typeof item === "string" && item.trim());
     const condition = firstText(decision.summary.conditions);
     const next = withoutTrailingDraft(firstText(decision.summary.next_steps), draft);
@@ -480,6 +516,10 @@
       appendInline(evidence, first.line);
       evidence.append(...first.entries.map(sourceDetail));
       add("报告依据", evidence);
+    }
+    if (decision.participants?.length && Array.isArray(decision.final_opinions)) {
+      const opinions = opinionPreview(decision);
+      add("成员意见", compact || decision.discussion_checks ? disclosure("查看立场和理由", opinions) : opinions);
     }
     return preview;
   }
@@ -512,14 +552,17 @@
           }
           const draftFirst = Boolean(draft && decision.draft_first);
           const result = draftFirst ? document.createDocumentFragment() : blocks(withoutTrailingDraft(advice, draft).split("\n"));
-          if (draft) result.append(draftCard(draft));
+          if (draft) result.append(draftCard(draft, decision.draft_from));
+          else if (decision.short_delivery) result.append(copyButton(advice, "复制结论", "sendable-copy"));
           const cited = [];
           const full = blocks((draftFirst ? source : remainder).split("\n"), 0, references, cited);
           const opinions = decision.final_opinions || [];
           const compact = draftFirst && opinions.length === decision.participants?.length &&
             opinions.every(opinion => opinion.stance === "support");
-          const preview = reportPreview(decision, cited, draft, compact);
-          if (preview.children.length) result.append(preview);
+          if (!decision.short_delivery) {
+            const preview = reportPreview(decision, cited, draft, compact);
+            if (preview.children.length) result.append(preview);
+          }
           const detail = node("details", "report-details");
           detail.open = expanded;
           detail.append(node("summary", "", "查看完整报告"), full);

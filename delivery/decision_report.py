@@ -1,5 +1,8 @@
 """Render decision reports and map their display lines to recorded evidence."""
 
+import re
+
+from .decision_checks import current_premises, current_rechecks
 from .decision_questions import unique_open_questions
 from .provider import ProviderError
 from .public_research import research_note
@@ -31,6 +34,69 @@ def _finding_line(finding, participants, claims):
 
 def _citation_suffix(refs):
     return '（依据 ' + '、'.join(refs) + '）' if refs else ''
+
+
+_CHECK_REFERENCE = re.compile(
+    r'“[^”]*”|「[^」]*」|"[^"]*"|‘[^’]*’|『[^』]*』'
+    r'|(?<![a-zA-Z0-9_])(?P<member>p[1-3])(?=\s*(?:都|也|共同|的(?:主张|建议|判断|分析)|认为|提出|指出|默认|假设))'
+    r'|(?<![a-zA-Z0-9_])(?P<update>U\d+)(?=\s*(?:又|已|说明|明确|更正|纠正|补充|确认|要求))', re.I)
+
+
+def _check_wording(text, people, updates):
+    """Resolve references in commentary only. Preserve quotes and product codes."""
+    def readable(match):
+        if member := match['member']:
+            return people.get(member.lower(), member)
+        if update := match['update']:
+            return updates.get(update.upper(), update)
+        return match[0]
+    return _CHECK_REFERENCE.sub(readable, text)
+
+
+def discussion_checks(state, notes=None):
+    """One projection for the report and the chat preview. Don't relabel older decisions."""
+    if not state.get('last_update') and not state.get('premise_checks'):
+        return {}
+    people = {p['id']: p['label'] for p in state['participants']}
+    claims = {c['id']: c for a in state['analyses'] for c in a['claims']}
+    premises, changes, missing = [], [], []
+    checks = current_premises(state)
+    revisions = current_rechecks(state)
+    updates = {item['source']: f'第{item["update_number"]}条补充' for item in revisions.values()}
+    for member, name in people.items():
+        if check := checks.get(member):
+            claim = claims[check['claim_id']]
+            premises.append({'by': name, 'about': people[claim['author']], 'claim': claim['text'],
+                             'premise': _check_wording(check['premise'], people, updates),
+                             'effect': _check_wording(check['effect'], people, updates)})
+        if revision := revisions.get(member):
+            changes.append({'by': name, 'claim': claims[revision['claim_id']]['text'],
+                            'label': {'revise': '修正原主张', 'retain': '维持原主张', 'open': '原主张待定'}[revision['decision']],
+                            'number': revision['update_number'],
+                            'reason': _check_wording(revision['reason'], people, updates)})
+            note_id = state.get('_update_notes', {}).get(revision['source'])
+            if note_id and notes and note_id in notes:
+                changes[-1]['note'] = notes[note_id]
+        elif state.get('last_update'):
+            missing.append(name)
+    return {'premises': premises, 'changes': changes, 'missing': missing}
+
+
+def _check_sections(state):
+    trace = discussion_checks(state)
+    lines = []
+    if trace.get('changes') or trace.get('missing'):
+        lines.append('\n## 补充后的复评')
+        for item in trace['changes']:
+            lines.append(f'- {item["by"]} · {item["label"]}（独立分析后的第{item["number"]}条补充）'
+                         f'：{item["reason"]}')
+        if trace['missing']:
+            lines.append('- ' + '、'.join(trace['missing']) + '未单独记录针对最新补充的复评。')
+    if trace.get('premises'):
+        lines.append('\n## 影响判断的前提')
+        for item in trace['premises']:
+            lines.append(f'- {item["by"]} 核对 {item["about"]} 的判断：{item["premise"]} {item["effect"]}')
+    return lines
 
 
 def _grouped_finding_line(group, participants, claims):
@@ -106,8 +172,9 @@ def render_result(state):
         for option in summary['options']:
             line = f'- {option["name"]}：{option["tradeoffs"]}'
             if option['conditions']:
-                line += f'；适用条件或未知项：{option["conditions"]}'
+                line = line.rstrip('。；') + f'；适用条件或未知项：{option["conditions"]}'
             lines.append(line)
+    lines.extend(_check_sections(state))
     lines += ['\n## ' + state.get('review_section_title', LEGACY_REVIEW_TITLE)]
     important = [group for group in finding_groups(state) if group[0][0]['important']
                  or group[0][0]['verdict'] in ('refuted', 'unverified', 'user_decision')]
@@ -119,7 +186,8 @@ def render_result(state):
             lines.append('- ' + _grouped_finding_line(group, participants_by_id, claims) + _citation_suffix(finding['evidence_ids']))
             if response:
                 decision = {'accept': '接受', 'reject': '不接受', 'undetermined': '待确定'}.get(response.get('decision'), '')
-                lines.append('  回应：' + (decision + '。' if decision else '') + response['reason'])
+                prefix = decision + '。' if decision else ''
+                lines.append('  回应：' + prefix + response['reason'].removeprefix(prefix))
     else:
         lines.append('- 交叉审查未记录重要质疑；独立建议仍可能不同，结论也未必经过外部核实。')
     if state['unresolved']:

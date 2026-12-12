@@ -7,9 +7,11 @@ from decimal import Decimal, DivisionByZero, InvalidOperation, localcontext
 
 from django.utils import timezone
 
+from .decision_checks import answer_required, current_rechecks
 from .decision_review import bridge_is_cited, metric_link, review_contact_inference
 from .provider import ProviderError
 from .team_engine import _public_context
+from .user_basis import basis_quote
 
 CATEGORIES = {'fact', 'reasoning', 'preference', 'information'}
 VERDICTS = {'supported', 'refuted', 'unverified', 'user_decision'}
@@ -132,7 +134,15 @@ def _recorded_citation(item, allowed, source_map):
     if fields.get('scope', entry['scope']) != entry['scope']:
         return None
     if entry['type'] == 'calculation':
-        if entry.get('status') != 'executed' or set(fields) - {'id', 'evidence_id', 'source', 'scope'}:
+        # Some providers echo the expression in quote. Never parse a model's
+        # explanation as a new calculation, or accept a different scope/result.
+        if (entry.get('status') != 'executed' or 'excerpt' in fields
+                or 'quote' in fields and fields['quote'] != entry.get('expression')):
+            return None
+        try:
+            if _calculate(entry.get('expression')) != entry.get('result'):
+                return None
+        except ProviderError:
             return None
         return ref if fields.get('source', ref) == ref else None
     source = source_map.get(entry.get('source'))
@@ -215,7 +225,9 @@ def _analysis_result(part, value, state, source_map):
         claim = {'id': f'{part["id"].upper()}C{index}', 'author': part['id'],
                  'text': _text(item.get('text', ''), '主张', required=True),
                  'proposal': _text(item.get('proposal', ''), '所属方案', 500),
-                 'metric': _text(item.get('metric', ''), '相关指标', 500),
+                 # A qualitative claim may have no metric. Explicit JSON null
+                 # has the same meaning as omission, never stringify it.
+                 'metric': '' if item.get('metric') is None else _text(item['metric'], '相关指标', 500),
                  'evidence_ids': _evidence(item.get('evidence', []), state, source_map)}
         if link := metric_link(item.get('metric_link')):
             claim['metric_link'] = link
@@ -275,6 +287,10 @@ def _finding(item, reviewer, claim, state, source_map, sequence):
     question = item.get('open_question')
     if verdict in ('unverified', 'user_decision') and isinstance(question, str) and 0 < len(question.strip()) <= 600:
         result['open_question'] = question.strip()
+    elif verdict == 'unverified' and question == '':
+        # An explicitly empty field is not a missing legacy field. Never
+        # overwrite a question already raised by the metric-link check.
+        result.setdefault('open_question', '')
     return result
 
 
@@ -299,10 +315,55 @@ def _linked_findings(value, reviewer, eligible, state, source_map, offset, stage
     return findings
 
 
+def _confirmed_correction(value, finding, state, source_map):
+    """A sole reply can accept a correction already quoted by the reviewer.
+
+    Require three matching records: this author's revision, the peer's
+    refutation and the actual quote. Never promote a new scope or infer an
+    addressee across multiple findings.
+    """
+    revision = current_rechecks(state).get(finding['author'])
+    if (not revision or revision['decision'] != 'revise' or revision['claim_id'] != finding['claim_id']
+            or revision['kind'] not in ('fact', 'priority') or revision['source'] != state.get('last_update')
+            or finding.get('verdict') != 'refuted'):
+        return []
+    allowed = {e['id']: e for e in state['evidence'] if e['id'] in finding['evidence_ids'] and e['type'] == 'user'}
+    if 'evidence' not in value:
+        # The author's accepted finding must have exactly one source: a
+        # complete statement in the same user update the author cited.
+        if len(finding['evidence_ids']) != 1 or len(allowed) != 1:
+            return []
+        key, evidence = next(iter(allowed.items()))
+        if (evidence['source'] == revision['source'] and _recorded_citation(key, allowed, source_map)
+                and basis_quote(evidence['excerpt'], [source_map[evidence['source']]['content']]) == evidence['excerpt']):
+            return [key]
+        return []
+    citations = value['evidence']
+    if not isinstance(citations, list) or not 0 < len(citations) <= 8:
+        return []
+    matched = []
+    for citation in citations:
+        if not isinstance(citation, dict) or set(citation) != {'source', 'quote', 'scope'}:
+            return []
+        quote = citation['quote']
+        if not isinstance(quote, str) or not quote.strip() or len(quote) > 1000:
+            return []
+        ids = [key for key, e in allowed.items() if e['source'] == citation['source']
+               and _recorded_citation(key, allowed, source_map)
+               and (quote == e['excerpt'] or basis_quote(quote, [e['excerpt']]) == quote)]
+        if len(ids) != 1:
+            return []
+        if citation['source'] == revision['source']:
+            matched.append(ids[0])
+    return matched if len(matched) == 1 else []
+
+
 def _responses(value, author, findings, state, source_map, *, claims=None):
     expected = {f['id']: f for f in findings if f['author'] == author}
+    required = {key for key, finding in expected.items() if answer_required(finding)}
     result, seen = [], set()
-    for item in _items(value.get('responses', []), '回应', 30):
+    replies = _items(value.get('responses', []), '回应', 30)
+    for item in replies:
         if not isinstance(item, dict) or item.get('finding_id') not in expected or item['finding_id'] in seen:
             raise ProviderError('回应没有对应有效质疑，本轮未标记完成。')
         decision = item.get('decision')
@@ -317,8 +378,15 @@ def _responses(value, author, findings, state, source_map, *, claims=None):
         claim = (claims or {}).get(finding['claim_id'], {})
         related_ids = set(finding['evidence_ids']) | set(claim.get('evidence_ids', []))
         refs = _review_evidence(item, 'new_evidence', related_ids, state, source_map)
-        new_evidence = any(e['id'] in refs and e['key'] not in previous_keys for e in state['evidence'])
         change_basis = item.get('change_basis', 'none')
+        reused_correction = False
+        if (changed and change_basis == 'new_evidence' and decision == 'accept'
+                and len(replies) == 1 and not refs
+                and (len(expected) == 1 or 'evidence' not in value and required == {finding['id']})
+                and item.get('new_evidence', []) == [] and item.get('calculation') is None):
+            refs = _confirmed_correction(value, finding, state, source_map)
+            reused_correction = bool(refs)
+        new_evidence = any(e['id'] in refs and e['key'] not in previous_keys for e in state['evidence'])
         if change_basis not in ('none', 'new_evidence', 'corrected_reasoning'):
             raise ProviderError('观点修改依据无效，本轮未标记完成。')
         if changed and (change_basis == 'none' or (change_basis == 'new_evidence' and not refs)):
@@ -328,11 +396,11 @@ def _responses(value, author, findings, state, source_map, *, claims=None):
                        'reason': reason, 'changed': changed, 'change_basis': change_basis, 'new_evidence_ids': refs,
                        'important_new_evidence': bool(item.get('important_new_evidence') is True and new_evidence and impact),
                        'new_evidence_impact': impact})
+        if reused_correction:
+            result[-1]['reused_correction'] = True
         seen.add(item['finding_id'])
     # A routine positive check is already recorded as the reviewer's finding.
     # Its author need not echo it. Never infer agreement from an omitted reply.
-    required = {key for key, finding in expected.items()
-                if finding.get('verdict') != 'supported' or finding.get('important') is not False}
     if required - seen:
         raise ProviderError('仍有质疑没有得到逐项回应，本轮未标记完成。')
     return result

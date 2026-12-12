@@ -1,0 +1,176 @@
+"""Keep peer checks and the effect of user corrections attributable to their authors.
+
+These are conditional judgments, never new evidence or votes. The model cannot
+supply an author, resurrect another round's claim, or assert that a peer agreed.
+"""
+import re
+
+from . import decision_prompts as prompts
+from .decision_questions import unquoted_request
+
+
+# These are hints to verify against the original wording, not an exhaustive
+# parser. In particular, "only use this information" is not an option limit.
+_CHOICE_LIMIT = re.compile(
+    r'(?:只|仅)(?:能|可|允许|需|要)?(?:在[^，。；]{1,20}(?:中|里|之间))?(?:选|比较|对比|考虑|讨论)'
+    r'(?!总价|价格|费用|成本|时间|速度|效率|质量|差价|距离|预算)'
+    r'|(?:必须|只能|务必|只许)(?:[^，。；]{0,18})?(?:[二三两]选一|选其一|选一个)'
+    r'|(?:不考虑|排除|不接受)(?:其他|其它|额外|第三)(?:种|个)?(?:选项|方案|选择|办法|路径)'
+    r'|\b(?:only (?:compare|consider|choose)|must choose between|no other options)\b', re.I)
+_REPORTED_OR_NEGATED = re.compile(
+    r'不要只|不用只|不必只|没有要求|不限制|并非|不是|不想只|是否|能否|别人说|有人说|他说|她说|不只|不要求|不一定'
+    r'|(?:do not|don.t|not) only\b', re.I)
+
+
+def choice_scope(statements, *, sources_only):
+    """Only quote current user clauses, never a paraphrase from the brief."""
+    limits = []
+    for statement in dict.fromkeys(text for text in statements if isinstance(text, str)):
+        for part in re.split(r'[，,。；;！!\n]', unquoted_request(statement)):
+            # A hint must itself be a contiguous user quote.
+            if (0 < len(part) <= 120 and _CHOICE_LIMIT.search(part)
+                    and part.strip() in statement and not _REPORTED_OR_NEGATED.search(part)
+                    and not re.search(r'[?？]', part)):
+                if part.strip() not in limits:
+                    limits.append(part.strip())
+    return {'only_provided_sources': bool(sources_only), 'possible_option_limits': limits[-3:]}
+
+
+def member_brief(packet, state):
+    """Don't let one clarifier turn a non-exclusive list into a binding choice."""
+    if 'brief' not in packet or state.get('brief_user_confirmed') is not False:
+        return packet
+    draft = packet['brief']
+    # The original user wording is in conversation. Retain questions so a short
+    # answer can be understood. The draft itself remains available in the log.
+    brief = {k: draft[k] for k in ('questions', 'answers') if draft.get(k)}
+    if state.get('_resolves_reference') and (goal := draft.get('goal') or draft.get('unconfirmed_reference')):
+        brief['unconfirmed_reference'] = goal
+    return {**packet, 'brief': brief, 'brief_user_confirmed': False}
+
+
+def update_sources(original, public):
+    """U numbers have the same meaning as in decision_evidence._sources."""
+    if len(public) <= len(original) or public[:len(original)] != original:
+        return []
+    offset = sum(row['role'] == 'user' for row in original)
+    count = sum(row['role'] == 'user' for row in public[len(original):])
+    return [f'U{n}' for n in range(offset + 1, offset + count + 1)]
+
+
+def link_updates(state, original, public, discussion):
+    """Use the same ordered inputs for fresh rounds and restored checkpoints."""
+    sources = update_sources(original, public)
+    if not sources:
+        return []
+    state['last_update'] = sources[-1]
+    rows = [row for row in public[len(original):] if row['role'] == 'user']
+    turns = [item for item in discussion if item.get('member') == '用户']
+    # A pending note can already be part of the initial question. It is not
+    # another correction. Only the subsequent turns belong to these sources.
+    turns = turns[-len(rows):]
+    if len(turns) == len(rows):
+        links = {}
+        for source, row, turn in zip(sources, rows, turns):
+            text = turn.get('content')
+            target = f'，指定 {turn["target_provider"]}' if turn.get('target_provider') else ''
+            if not text or row.get('content') not in (text, f'【协作过程中的用户发言{target}】\n{text}'):
+                break
+            if note_id := turn.get('interjection_id'):
+                links[source] = note_id
+        else:
+            # Never guess by matching similar (even identical) earlier notes.
+            if links and len(set(links.values())) == len(links):
+                state['_update_notes'] = links
+    return sources
+
+
+def _line(value, limit):
+    if not isinstance(value, str):
+        return ''
+    value = value.strip()
+    if not value or len(value) > limit or '\n' in value or '\r' in value:
+        return ''
+    return value
+
+
+def record_premise(state, value, reviewer, eligible):
+    item = value.get('premise_check')
+    if not isinstance(item, dict):
+        return
+    claim = eligible.get(_line(item.get('claim_id'), 12).upper())
+    premise = _line(item.get('premise'), 180)
+    effect = _line(item.get('effect'), 240)
+    if not claim or claim['author'] == reviewer or not premise or not effect or premise == effect:
+        return
+    state.setdefault('premise_checks', {})[reviewer] = {
+        'claim_id': claim['id'], 'author': claim['author'], 'premise': premise, 'effect': effect,
+        'through': state.get('last_update'),
+    }
+
+
+def review_update_request(packet, instruction, own, updates):
+    if not updates:
+        return packet, instruction
+    own_claims = {claim['id']: claim['text'] for claim in own['claims']}
+    return {**packet, 'updates_after_analysis': updates, 'recheck_own_claims': own_claims}, instruction + prompts.RECHECK
+
+
+def current_rechecks(state):
+    return {member: check for member, check in state.get('reassessments', {}).items()
+            if check['through'] == state.get('last_update')}
+
+
+def record_recheck(state, value, own, updates):
+    """A self-assessment belongs to one of this author's claims and a real new user turn."""
+    item = value.get('reassessment')
+    if not isinstance(item, dict) or not updates:
+        return
+    claim_id = _line(item.get('claim_id'), 12).upper()
+    source = _line(item.get('source'), 12).upper()
+    kind, decision = item.get('kind'), item.get('decision')
+    reason = _line(item.get('reason'), 360)
+    if (source not in updates or not reason or claim_id not in {claim['id'] for claim in own['claims']}
+            or kind not in ('fact', 'priority', 'challenge', 'request', 'reasoning')
+            or decision not in ('revise', 'retain', 'open')
+            or decision == 'revise' and kind in ('challenge', 'request')):
+        return
+    state.setdefault('reassessments', {})[own['participant']] = {
+        'claim_id': claim_id, 'source': source, 'through': updates[-1],
+        'update_number': updates.index(source) + 1,
+        'kind': kind, 'decision': decision, 'reason': reason,
+    }
+
+
+def response_evidence(findings, claims, evidence):
+    """Send the same scope per finding that the response validator will accept."""
+    allowed = {}
+    for item in findings:
+        ids = item['evidence_ids'] + claims[item['claim_id']]['evidence_ids']
+        allowed[item['id']] = list(dict.fromkeys(ids))
+    linked = {ref for refs in allowed.values() for ref in refs}
+    fields = ('id', 'source', 'type', 'excerpt', 'scope', 'expression', 'status', 'result')
+    rows = [{k: entry[k] for k in fields if k in entry} for entry in evidence if entry['id'] in linked]
+    return {'evidence': rows, 'allowed_evidence_ids': allowed}
+
+
+def answer_required(finding):
+    return finding.get('verdict') != 'supported' or finding.get('important') is not False
+
+
+def ordinary_agreements(findings):
+    return bool(findings) and all(not answer_required(f) and f.get('evidence_ids') for f in findings)
+
+
+def current_premises(state):
+    return {member: check for member, check in state.get('premise_checks', {}).items()
+            if check.get('through') == state.get('last_update')}
+
+
+def add_synthesis_checks(packet, state):
+    checks = current_premises(state)
+    if checks:
+        packet['premise_checks'] = checks
+    if state.get('last_update'):
+        packet['last_update'] = state['last_update']
+        packet['reassessments'] = current_rechecks(state)

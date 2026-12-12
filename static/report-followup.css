@@ -58,6 +58,32 @@
   overflow-wrap: anywhere;
 }
 .report-preview dd > p { margin: 0; }
+.report-check > summary {
+  width: fit-content;
+  cursor: pointer;
+  color: var(--ink-secondary, #3a3a40);
+  font-weight: 500;
+}
+.report-check > summary:hover { text-decoration: underline; text-underline-offset: 3px; }
+.report-check > summary:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+.report-check[open] > summary { margin-bottom: 8px; }
+.report-check-item { padding: 4px 0; }
+.report-check-item + .report-check-item {
+  margin-top: 6px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line, #eaeaed);
+}
+.report-check-note {
+  margin: 8px 0 5px;
+  padding-left: 10px;
+  border-left: 2px solid var(--line-strong, #d4d4d9);
+  white-space: pre-wrap;
+}
+.report-check-original {
+  font-size: 12px;
+  margin: 3px 0;
+  color: var(--muted, #6e6e76);
+}
 .report-opinion-tally { font-weight: 600; color: var(--ink, #111113); }
 .report-opinion-reason, .report-opinion-note { margin-top: 4px; font-size: 13px; }
 .report-opinion-reason { color: var(--ink-secondary, #3a3a40); }

@@ -496,6 +496,10 @@ def continue_decision(request, conversation_id, run_id):
             run.steps.filter(status='completed').exclude(pk=step.pk).values_list('role', flat=True)
         )
         pending = run.steps.filter(position__gte=step.position).exclude(role__startswith='mention_')
+        if step.role.startswith('analysis_'):
+            # Parallel siblings can finish out of order. Keep their places on
+            # the timeline and never reserve a second call for a saved result.
+            pending = pending.exclude(role__startswith='analysis_', status='completed')
         pending.update(status='pending', error='', public_order=None)
         state['_restart'] = {**cp, 'completed': completed}
         state['phase'] = 'confirmed'
@@ -666,7 +670,8 @@ def confirm_decision_brief(request, conversation_id):
                 if report:
                     state['followup_report'] = report
             entry = note_entry(item)
-            if entry not in context:
+            cutoff = state.get('_analysis_input_order')
+            if (type(cutoff) is int and item.public_order is not None and item.public_order > cutoff) or entry not in context:
                 context.append(entry)
         input_order = run.discussion_counter
         if conversational and answer and not resuming_saved:

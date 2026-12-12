@@ -108,6 +108,47 @@ test('a requested short draft leads the report and the complete advice remains a
   assert.ok(!tree.find('dl')[0].find('dt').some(item => item.textContent === '下一步'));
 });
 
+test('a short conclusion copies only the requested answer, while the report stays available', async () => {
+  const answer = '选乙，能坐下所有人且没有超预算。';
+  const report = '## 当前建议与条件\n' + answer + '\n\n## 下一步\n- 带上名单';
+  const copied = [];
+  const context = {document, window: {}, URL, clearTimeout() {}, setTimeout() {},
+    navigator: {clipboard: {writeText: async text => copied.push(text)}}};
+  vm.runInNewContext(read('message-format.js'), context);
+  const show = context.window.RoundtableMessage.render;
+  const d = {short_delivery: true, summary: {recommendation: answer, next_steps: ['带上名单']}};
+  const short = show(report, d);
+  assert.equal(short.find('dl').length, 0);
+  assert.equal(short.find('details')[0].open, false);
+  assert.ok(short.find('details')[0].find('text').some(item => item.textContent.includes('带上名单')));
+  const copy = short.find('button')[0];
+  assert.equal(copy.textContent, '复制结论');
+  await copy.click();
+  assert.deepEqual(copied, [answer]);
+  const draft = show(report, {...d, draft_first:true, draft_from:'甲', sendable_text:'请帮我确认能坐下24人吗？'});
+  assert.equal(draft.find('small')[0].textContent, '来自 甲 对你的回复');
+  assert.deepEqual(draft.find('button').map(item => item.textContent), ['复制这段话']);
+  assert.equal(show('另一条消息', d).find('button').length, 0);
+});
+
+test('reviews link the actual note, prior claim and peer check without inferring consensus', () => {
+  const raw = '<img src=invalid> [点此](https://example.invalid)';
+  const change = {by:'甲', claim:'原来选乙', note:raw, number:2, reason:'总价已变', label:'修正判断'};
+  const d = {summary:{recommendation:'重算后选甲。', next_steps:['查报价']}, participants:[{id:'p1',label:'甲'},{id:'p2',label:'乙'}],
+    final_opinions:[{participant:'p1', subject:'选甲', stance:'support', reason:'能省10元'}],
+    discussion_checks:{changes:[change],missing:['乙'],premises:[
+      {by:'乙',about:'甲',claim:'按原价比较',premise:'加急费算进去了吗？',effect:'算上加急后差价会变。'}]}};
+  const view = render('## 当前建议与条件\n重算后选甲。\n\n## 下一步\n查报价', d).find('dl')[0];
+  assert.deepEqual(view.find('dt').map(el => el.textContent), ['补充后的复评','关键前提','下一步','成员意见']);
+  assert.equal(view.find('a').length + view.find('img').length, 0);
+  const text = view.find('div').map(el => el.textContent).join(' ');
+  for (const phrase of [raw, '原来选乙', '总价已变', '乙没有单独记录', '乙 核对 甲', '差价会变', '甲 支持：能省10元']) {
+    assert.ok(text.includes(phrase), phrase);
+  }
+  assert.equal(view.find('details').length, 3);
+  assert.ok(!text.includes('2 位支持'));
+});
+
 test('the tally keeps distinct and unspecified proposals apart and counts only final opinions', () => {
   const participants = ['甲','乙','丙','丁'].map(label => ({id:label, label}));
   const final_opinions = [

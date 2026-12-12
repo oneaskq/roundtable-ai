@@ -4,10 +4,42 @@ from unittest.mock import Mock, patch
 from django.test import SimpleTestCase
 
 from .decision_team_engine import _call
-from .draft_wording import guard_decision_wording, guard_draft, public_draft_wording, sendable_draft
+from .draft_wording import guard_decision_wording, guard_draft, public_draft_wording, requested_reply_question, sendable_draft
 
 
 class DraftWordingTests(SimpleTestCase):
+    def test_only_a_checked_question_in_direct_reply_to_the_latest_note_can_lead(self):
+        from .run_presentation import _reply_question
+        request = '帮我用一句话问场地方具体最晚几点能免费取消。'
+        note = {'status': 'included', 'id': 'new', 'target_provider': ''}
+        question = '请问乙场地免费取消的最晚截止时间是几点？'
+        decision = {'participants': [{'id': 'p1', 'label': '甲'}],
+                    'user_replies': {'review_p1': {'interjection_ids': ['other', 'new']}}}
+        reply = {'role': 'review_p1', 'kind': 'assistant', 'sendable_text': question}
+        self.assertEqual(_reply_question(decision, [reply], (note, request)), ('甲', question))
+        for changed in ({'status': 'pending'}, {'id': 'later'}, {'target_provider': 'p2'}):
+            self.assertIsNone(_reply_question(decision, [reply], ({**note, **changed}, request)))
+        self.assertIsNone(_reply_question(decision, [reply, reply], (note, request)))
+        for text in ('请问可以免费停车吗？', '请问能免费取消吗？那请预订吧。',
+                     '请问最晚12点能免费取消吗？', '请问我们同意先付款后还能免费取消吗？'):
+            self.assertEqual(requested_reply_question(request, text), '')
+        for text in ('不要' + request, '示例：“' + request + '”', '刚才的问题不用问了。', '请问退票政策？'):
+            self.assertEqual(requested_reply_question(text, question), '')
+
+    def test_one_sentence_request_to_ask_a_recipient_survives_an_earlier_preference_change(self):
+        message = '请问乙场地免费取消的最晚截止时间具体是几点？'
+        for request in ('帮我用一句话问场地方具体最晚几点能免费取消。',
+                        '替我写一句话问问对方是否有空位。', '请用一句话向主办方确认时间。'):
+            words = ['我改主意了，优先考虑能免费取消，预算没变。', request]
+            value = {'sendable_text': message + '如果可以，我们今天就付订金。'}
+            with self.subTest(request=request):
+                guard_decision_wording(value, self.packet(*words))
+                self.assertEqual(value.get('sendable_text'), message)
+                self.assertEqual(sendable_draft(value, words, []), message)
+        for request in ('不要帮我用一句话问对方。', '她说：“帮我用一句话问场地方。”',
+                        '帮我用一句话回答这个问题。', '用一句话问我最看重什么。'):
+            self.assertFalse(sendable_draft({'sendable_text': message}, [request], []))
+
     request = '小林每周二、周四必须返校，两家都没说能不能每周只到岗三天。给小林一句可以原样发给招聘方的问题。'
     draft = '可原样发送：“您好，我每周二、周四需返校，请问这份暑期实习是否允许每周只到岗三天（其余时间可远程或按排班调整）？若可以，具体到岗日能否安排为周一、周三、周五？”'
     expected = draft.replace('（其余时间可远程或按排班调整）', '')

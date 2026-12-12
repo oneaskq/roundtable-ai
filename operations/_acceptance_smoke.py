@@ -16,25 +16,28 @@ from delivery.connections import ProviderConnection
 from operations import roundtable_acceptance as trial
 
 
-def synthetic_source(folder):
+def synthetic_source(folder, *, models=None):
+    models = models or trial.MODELS
+    primary, secondary = models
     data = folder / 'data'
     data.mkdir()
     (data/'provider-connections').mkdir()
     key = Fernet.generate_key()
     (data/'mfa_encryption_key.key').write_bytes(key)
     (data/'django_secret_key.key').write_text('test-only-secret')
-    (data/'team-routing.json').write_text(json.dumps({'version':1,'roles':{'challenger':'qwen','reviewer':'qwen','verifier':'qwen'}}))
+    (data/'team-routing.json').write_text(json.dumps({'version':1,'roles':{
+        'challenger':secondary,'reviewer':secondary,'verifier':secondary}}))
     db = sqlite3.connect(data/'roundtable.sqlite3')
     try:
         db.execute('create table delivery_capabilityevidence (capability text,provider text,connection_fingerprint text,model text,'
                    'service_region text,evidence text,verified_at datetime,expires_at datetime,region_approved bool,'
                    'compliance_approved bool,enabled bool)')
         base = datetime.now(tz=__import__('datetime').timezone.utc).replace(tzinfo=None)
-        for p in ('kimi','qwen'):
-            c = ProviderConnection(p,trial.MODELS[p],'test-only',service_region='cn-beijing',
+        for p in (primary, secondary):
+            c = ProviderConnection(p,models[p],'test-only',service_region='cn-beijing',
                                    service_platform='bailian' if p=='qwen' else '')
             encrypted = Fernet(key).encrypt(json.dumps(dict(version=1,**asdict(c))).encode())
-            path = data / ('provider-connection.json' if p=='kimi' else 'provider-connections/qwen.json')
+            path = data / ('provider-connection.json' if p==primary else f'provider-connections/{p}.json')
             path.write_bytes(encrypted)
             for capability in ('chat.qa','chat.writing','chat.context','chat.summary'):
                 db.execute('insert into delivery_capabilityevidence values(?,?,?,?,?,?,?,?,?,?,?)',

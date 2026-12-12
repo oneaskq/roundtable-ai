@@ -4,6 +4,7 @@ import re
 from dataclasses import dataclass
 
 from . import decision_prompts as prompts
+from .decision_checks import add_synthesis_checks, update_sources
 from .decision_evidence import _evidence, _items, _text
 from .decision_questions import (
     question_key,
@@ -12,7 +13,7 @@ from .decision_questions import (
 )
 from .provider import ProviderError
 from .team_engine import _compact_discussion
-from .user_basis import basis_quote, recorded_user_basis
+from .user_basis import basis_quote, complete_user_quote, recorded_user_basis
 
 
 @dataclass
@@ -73,18 +74,26 @@ def _summarize_claim_reviews(claims, findings, open_claim_groups):
                 if not related or claim['verification_status'] not in ('unverified', 'user_decision'):
                     continue
                 questions = [f['open_question'] for f in related if f.get('open_question')]
-                if not questions and (claim['verification_status'] == 'user_decision'
-                        or re.search(r'是否|能否|尚未|仍待|有待|未知|还需确认|\?', claim['text'])):
+                # Keep genuine unresolved priorities. For older reviews with
+                # no dedicated question, avoid promoting a whole argument to
+                # an outstanding task just because it mentions an unknown.
+                legacy = [f for f in related if 'open_question' not in f]
+                preference = any(f.get('categories') == ['preference'] and f['verdict'] == 'user_decision'
+                                 for f in related)
+                if not questions and (preference or legacy and _question_like(claim['text'])):
                     questions = [claim['text']]
                 if not questions:
-                    # Older reviewers did not return open_question. Keep an
-                    # explicit information gap in their reason, not the entire assertion.
-                    questions = [f['reason'] for f in related if f.get('verdict') == 'unverified'
-                                 and re.search(r'缺少|缺乏|有待|仍需|还需|需(?:要)?(?:复核|确认|核实|核对)|能否|是否',
-                                               f.get('reason', ''))]
+                    questions = [f['reason'] for f in legacy if f.get('verdict') == 'unverified'
+                                 and _question_like(f.get('reason', ''))]
                 for question in questions:
                     open_claim_groups.append(([claim['id']], '待核实主张：' + question))
     return conflicts
+
+
+def _question_like(text):
+    """Only fall back to a short, specific unresolved question or gap."""
+    return (len(text) <= 160 and not re.search(r'[。？！?!；;].*\S', text.rstrip('。？！?!'))
+            and bool(re.search(r'是否|能否|尚未|仍待|有待|还需|需(?:要)?(?:确认|核实|核对)|未知$|[?？]$', text.rstrip('。'))))
 
 
 def _answered_preference_claims(findings, responses, evidence, updates):
@@ -158,10 +167,7 @@ def synthesis_request(state, reviewed, original, public, discussion, source_map,
             synthesis_brief = {key: value for key, value in synthesis_brief.items() if key not in ('assumptions', 'unknowns')}
     preference_context = {}
     candidates = {}
-    if public != original and public[:len(original)] == original:
-        original_count = sum(msg['role'] == 'user' for msg in original)
-        current_count = sum(msg['role'] == 'user' for msg in public)
-        updates = [f'U{n}' for n in range(original_count + 1, current_count + 1)]
+    if updates := update_sources(original, public):
         all_responses = state['responses'] + ((state.get('extra_round') or {}).get('responses') or [])
         candidates = _answered_preference_claims(reviewed.findings, all_responses, state['evidence'], updates)
         if candidates:
@@ -181,6 +187,7 @@ def synthesis_request(state, reviewed, original, public, discussion, source_map,
         'extra_round': state['extra_round'], 'evidence': state['evidence'],
         'discussion': _compact_discussion(discussion, drop_roles=('独立分析', '交叉核验', '回应质疑')),
     }
+    add_synthesis_checks(packet, state)
     archive_brief = has_updates or (short_delivery and state.get('brief_user_confirmed') is False)
     return SynthesisRequest(packet, summary_prompt, candidates, archive_brief)
 
@@ -236,11 +243,11 @@ def _user_statement(text, state, source_map, user_statements):
     existing = recorded_user_basis(unverified, state['evidence'], user_statements)
     if existing['status'] == 'user_stated':
         return existing
-    quote = basis_quote(text, user_statements)
+    quote = basis_quote(text, user_statements) or complete_user_quote(text, user_statements)
     if not quote:
         return unverified
     sources = [ref for ref, src in source_map.items() if ref.startswith('U')
-               and src['content'] in user_statements and basis_quote(text, [src['content']]) == quote]
+               and src['content'] in user_statements and basis_quote(quote, [src['content']]) == quote]
     if len(sources) != 1:
         return unverified
     citation = {'source': sources[0], 'quote': quote, 'scope': '用户在本轮提供的信息，外部真实性未经独立核实。'}
@@ -304,7 +311,9 @@ def _summary_basis(items, state, reviewed, source_map, user_statements):
                 continue
         else:
             raise ProviderError('依据摘要格式无效，本轮未标记完成。')
-        result.append(recorded_user_basis(basis, state['evidence'], user_statements))
+        basis = recorded_user_basis(basis, state['evidence'], user_statements)
+        if basis['status'] != 'user_stated' or basis not in result:
+            result.append(basis)
     return result
 
 
@@ -313,9 +322,9 @@ def _brief_notes(state):
     # the synthesis identifies which parts remain open under the latest terms.
     brief_notes = []
     for key in ('unknowns', 'assumptions'):
-        # When someone answers in chat, the draft predates their answer.
-        # The synthesis above reassesses its unknowns against the actual reply.
-        if state['brief'].get(key) and (state.get('brief_user_confirmed', True) or not state['brief'].get('answers')):
+        # A model's guess isn't an outstanding user decision. Keep its draft
+        # in the log; surface actual questions and the reviewed unknowns.
+        if state['brief'].get(key) and state.get('brief_user_confirmed', True):
             brief_notes.append(('用户尚未确定：' if key == 'unknowns' else '待核实假设：') + state['brief'][key])
     if not state['brief'].get('answers'):
         brief_notes.extend('用户未回答：' + question for question in state['brief'].get('questions', []))

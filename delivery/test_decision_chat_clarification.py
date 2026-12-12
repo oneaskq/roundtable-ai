@@ -503,7 +503,7 @@ class ChatClarificationTests(TestCase):
         run.refresh_from_db()
         self.assertEqual((run.status, run.calls_used), ('completed', 11))
 
-    def test_no_findings_skips_responses_preserves_initial_views_and_late_user_input(self):
+    def test_late_user_input_reuses_reserved_response_slots_without_inventing_a_dispute(self):
         run = self.start()
         self.assertEqual(self.answer(run, '优先速度').status_code, 202)
         packets = {}
@@ -516,16 +516,23 @@ class ChatClarificationTests(TestCase):
                     json.dumps({'run_id': str(run.id), 'content': '预算现在改为 500 元', 'target_provider': '',
                                 'client_request_id': str(uuid.uuid4())}), content_type='application/json')
                 self.assertEqual(response.status_code, 201)
+            if stage.startswith('response_'):
+                self.assertEqual(packets[stage]['findings'], [])
+                return json.dumps({'responses': [], 'reassessment': {
+                    'claim_id': next(iter(packets[stage]['recheck_own_claims'])),
+                    'source': packets[stage]['updates_after_analysis'][-1], 'kind': 'fact',
+                    'decision': 'open', 'reason': '预算改为 500 元，需先确认能否覆盖。'}})
             value = {'findings': []} if stage.startswith('review_') else fixture(stage)
             return json.dumps(value, ensure_ascii=False)
 
         with patch('delivery.decision_team_engine.generate_reply', side_effect=generate):
             process_next_run()
         run.refresh_from_db()
-        self.assertEqual((run.status, run.calls_used), ('completed', 9))
+        self.assertEqual((run.status, run.calls_used), ('completed', 12))
         self.assertEqual(run.steps.filter(role__startswith='review_', status='completed').count(), 3)
-        self.assertEqual(run.steps.filter(role__startswith='response_', status='skipped').count(), 3)
-        self.assertFalse(any(key.startswith('response_') for key in packets))
+        self.assertEqual(run.steps.filter(role__startswith='response_', status='completed').count(), 3)
+        self.assertEqual(len(packets['synthesizer']['reassessments']), 3)
+        self.assertFalse(run.decision_state['responses'] or run.decision_state['reviews'])
         self.assertEqual(run.decision_state['final_opinions'], [])
         self.assertEqual(len(run.decision_state['analyses']), 3)
         self.assertIn('预算现在改为 500 元', json.dumps(packets['synthesizer'], ensure_ascii=False))

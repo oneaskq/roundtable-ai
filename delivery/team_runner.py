@@ -231,7 +231,12 @@ class TeamExecution:
                                        'content': excerpt, 'prior_evidence': (report or {}).get('prior_evidence', [])})
                     content = question
             entry = note_entry(item, content=content)
-            if entry not in public:
+            # A new user turn can repeat an earlier one (A, B, back to A).
+            # Only deduplicate notes already frozen into the initial analysis.
+            cutoff = self.run.decision_state.get('_analysis_input_order')
+            later = (self.run.workflow == 'decision_v1' and type(cutoff) is int
+                     and item.public_order is not None and item.public_order > cutoff)
+            if later or entry not in public:
                 public.append(entry)
             user_turn = {'member': '用户', 'content': content, 'target_provider': item.target_provider,
                          'interjection_id': str(item.id)}
@@ -545,6 +550,10 @@ class TeamExecution:
             if declines_public_search(split_report_quote(self.task.goal)[2]) or any(
                     declines_public_search(text) for text in self.run.interjections.values_list('content', flat=True)):
                 state['round_sources_only'] = True
+        restart = self.restart
+        if restart.get('stage', '').startswith('analysis_'):
+            saved = self.run.steps.filter(role__startswith='analysis_', status='completed')
+            restart = {**restart, 'analysis_outputs': dict(saved.values_list('role', 'output'))}
         return run_decision(
             self.context, self.connections, state, self.before_step, self.after_step, self.persist_decision,
             round_goal=self.task.goal, before_discussion=self.before_discussion, prepare_optional=self.prepare_optional,
@@ -552,7 +561,7 @@ class TeamExecution:
             allow_extra_round=lambda: TeamRun.objects.filter(pk=self.run.pk, calls_used__lte=self.run.max_calls - 3).exists(),
             has_pending_interjections=lambda: self.run.interjections.filter(status='pending').exists(),
             parallel_analysis=not db_connection.in_atomic_block,
-            before_batch=self.before_batch, restart=self.restart, checkpoint=self.capture, reuse_response=self.reuse,
+            before_batch=self.before_batch, restart=restart, checkpoint=self.capture, reuse_response=self.reuse,
         )
 
     def save_decision(self, value):
@@ -705,7 +714,8 @@ class TeamExecution:
         except ProviderError as error:
             role = self.stage_checkpoint.get('stage', '')
             recover = (self.run.workflow == 'decision_v1' and format_failure(str(error))
-                       and (role.startswith(('response_', 'review_')) or role in ('extra_response','extra_review','synthesizer')))
+                       and (role.startswith(('analysis_', 'response_', 'review_'))
+                            or role in ('extra_response', 'extra_review', 'synthesizer')))
             self.end_run(str(error), recover=recover)
             return RunResult(502, str(error))
         except Exception as exc:

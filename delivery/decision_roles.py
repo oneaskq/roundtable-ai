@@ -27,7 +27,7 @@ _TOPICS = (
 def assignment_prompt():
     choices = '、'.join(f'{key}（{label}）' for key, (label, _) in LENSES.items())
     return (' discussion 时同时为 member_ids 中每个成员分配不同且与问题相关的分析角度，不指定立场。'
-            '增加 assignments 数组，每项格式为 {"member":"成员ID","angle":"角度代码","focus":"用户问题中的一小段原文"}。'
+            '在同一个 JSON 对象中填写 assignments 数组，每项格式为 {"member":"成员ID","angle":"角度代码","focus":"用户问题中的一小段原文"}。'
             'focus 是可选的分析主题，最多32字，不写答案或建议。可选角度为' + choices + '。')
 
 

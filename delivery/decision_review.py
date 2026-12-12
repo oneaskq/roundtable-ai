@@ -76,13 +76,24 @@ _DEADLINE_WORD = re.compile(r'截止|截至|最晚|期限|之内|到期')
 _PROPOSAL = re.compile(r'假设|假如|如果|若(?:约定|改为|定在|以)|建议(?:将|把|定在|另约|约定|改为|以|选)|提议'
                        r'|新约定|(?:能否|能不能|可否|可以)(?:改|定|约)(?:到|在|成|为)?|不妨|我们可以(?:把|将|约)')
 _SCOPE = re.compile(r'取消|报名|付款|交付|签约|发货')
+_RECEIPT_LIMIT = re.compile(r'(?:凌晨|早上|上午|中午|下午|傍晚|晚上|晚)?(?:必须|务必|最迟要)(?:拿到|收到|取到|取件)')
 _DATE_NUMBER = r'[\d零〇一二三四五六七八九十两]'
 _NEEDS_DATE = '（本轮可核对材料尚不能确认这项截止时间）'
 
 
 def _is_cutoff(text):
-    return _DEADLINE_WORD.search(text) or any(
-        re.match(r'(?:以|之)?前', text[d.end():]) for d in _DATE.finditer(text))
+    for date in _DATE.finditer(text):
+        suffix = text[date.end():]
+        if re.match(r'(?:以|之)?前', suffix) or _RECEIPT_LIMIT.match(suffix):
+            return True
+    return bool(_DEADLINE_WORD.search(text))
+
+
+def _deadline_scope(text):
+    scope = set(_SCOPE.findall(text))
+    if re.search(r'取件|拿到|取到|收到', text):
+        scope.add('取件')
+    return scope
 
 
 def _in_deadline_sources(phrase, source_texts, scope):
@@ -100,7 +111,7 @@ def _in_deadline_sources(phrase, source_texts, scope):
                 prefix = clause[:occurrence.start()].rstrip('“「‘"')
                 if re.search(r'(?:不是|并非|不再是|已取消|误写为|原先误写(?:成|的)?)[：:]?$', prefix):
                     continue
-                source_scope = set(_SCOPE.findall(clause))
+                source_scope = _deadline_scope(clause)
                 if not scope or not source_scope or scope & source_scope:
                     return True
     return False
@@ -117,16 +128,17 @@ def guard_quoted_deadlines(text, source_texts, *, sources_complete=True):
             return match[0]
         before = re.split(r'[。！？!?；;\n]', text[:match.start()])[-1]
         after = re.split(r'[。！？!?；;\n]', text[match.end():], 1)[0]
-        if not (_is_cutoff(phrase) or _DEADLINE_WORD.search(before[-18:] + after[:12])):
-            return match[0]
         local_before = re.split(r'[,，]', before)[-1]
         local_after = re.split(r'[,，]', after)[0]
+        # One sentence can quote a pickup time and, separately, a deadline.
+        if not (_is_cutoff(phrase) or _DEADLINE_WORD.search(local_before[-18:] + local_after[:12])):
+            return match[0]
         if (_PROPOSAL.search(local_before[-35:]) or re.search(r'建议(?:你们?|我们)?(?:尽量|最晚)?(?:在|于)?$', local_before)
                 or re.match(r'(?:只|仅)?是(?:一个)?(?:建议|假设|提议)', local_after)
                 or after.startswith(_NEEDS_DATE)):
             return match[0]
         quote = re.sub(r'\s+', '', phrase)
-        scope = set(_SCOPE.findall(local_before[-16:] + phrase + local_after[:16]))
+        scope = _deadline_scope(local_before[-16:] + phrase + local_after[:16])
         if _in_deadline_sources(quote, source_texts, scope):
             return match[0]
         if sources_complete and re.match(r'(?:这类|这种|这样的)(?:相对)?(?:日期|期限|时间|说法|表述)', after):
@@ -156,6 +168,9 @@ def guard_public_deadlines(value, source_texts):
                 record[key] = revised
                 changed = True
     check(value, ('recommendation', 'reply', 'user_reply', 'stance_reason', 'next_steps', 'conditions', 'unknowns'))
+    for key in ('premise_check', 'reassessment'):
+        if isinstance(value.get(key), dict):
+            check(value[key], ('premise', 'effect', 'reason'))
     for key, fields in (('options', ('tradeoffs', 'conditions')), ('responses', ('reason',)), ('findings', ('reason',))):
         for item in value.get(key, []) if isinstance(value.get(key), list) else ():
             if isinstance(item, dict):
@@ -313,6 +328,9 @@ def guard_metric_wording(value, packet):
                 record[field] = revised
                 changed = True
     check(value, ('recommendation', 'stance_reason', 'user_reply', 'reply', 'conditions', 'next_steps'))
+    for key in ('premise_check', 'reassessment'):
+        if isinstance(value.get(key), dict):
+            check(value[key], ('premise', 'effect', 'reason'))
     draft = value.get('sendable_text')
     if isinstance(draft, str) and checked(draft) != draft:
         del value['sendable_text']

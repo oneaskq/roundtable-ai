@@ -75,3 +75,15 @@ class ReviewScopeTests(SimpleTestCase):
         self.assertEqual(open_claims, [(['P2C1'], '待核实主张：价格是否含清洁费？')])
         self.assertEqual(unique_open_questions([open_claims[0][1], '价格是否含清洁费']),
                          ['待核实主张：价格是否含清洁费？'])
+
+    def test_an_unknown_in_a_reason_is_not_automatically_a_new_question(self):
+        for extra, reason in [({'open_question': ''}, '还需确认这点是否有关。'),
+                              ({}, '不能根据未知需求决定要不要年租。仍需考虑低成本试办。')]:
+            claim = {'id': 'P1C1', 'text': '需求未知时先试用。能否年租取决于实际参与人数。',
+                     'proposal': '试办', 'metric': '需求'}
+            finding = {'id': 'R1', 'claim_id': 'P1C1', 'verdict': 'unverified',
+                       'reason': reason, 'evidence_ids': [], **extra}
+            questions = []
+            _summarize_claim_reviews({'P1C1': claim}, [finding], questions)
+            self.assertEqual(questions, [])
+            self.assertEqual(claim['verification_status'], 'unverified')

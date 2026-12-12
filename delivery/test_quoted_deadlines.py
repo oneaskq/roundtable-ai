@@ -13,6 +13,14 @@ GOAL = '乙表示周三前可以免费取消，具体几点没说。甲可以同
 
 
 class QuotedDeadlineTests(SimpleTestCase):
+    def test_real_must_receive_time_and_separate_pickup_clause_are_not_invented_deadlines(self):
+        sources = ['周五早上活动，周四晚上必须拿到。', '甲店写的是周五下午才能取，乙店没变。']
+        text = '用户更正“甲店写的是周五下午才能取”，而硬截止是“周四晚上必须拿到”。'
+        self.assertEqual(guard_quoted_deadlines(text, sources), text)
+        for source in ('周四晚上可能拿到。', '周四晚上必须参加会议。', '周四晚上无需拿到。'):
+            self.assertIn('尚不能确认', guard_quoted_deadlines('取件截止是“周四晚上”。', [source]))
+        self.assertIn('尚不能确认', guard_quoted_deadlines('免费取消的期限是“周四晚上”。', sources))
+
     def test_removes_only_the_unsupported_example(self):
         revised = guard_quoted_deadlines(ADVICE, [GOAL])
         self.assertEqual(revised, ADVICE.replace('“28号前”', ''))
