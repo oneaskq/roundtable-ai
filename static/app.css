@@ -2383,9 +2383,6 @@ article.message[data-report-id]::before {
 }
 
 .task-controls { display: flex; flex-wrap: wrap; gap: 8px 16px; padding: 8px 0 0; }
-.live-draft { margin-top: 14px; }
-.live-draft-label { margin: 0 0 8px; color: var(--muted); font-size: 12px; }
-.live-draft .message-content { white-space: pre-wrap; overflow-wrap: anywhere; }
 
 /* Collaboration Record & Artifacts inside Menu */
 .team-run { padding: 8px 0; }

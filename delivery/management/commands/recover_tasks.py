@@ -2,7 +2,7 @@ from django.core.management.base import BaseCommand
 from django.db import transaction
 from django.utils import timezone
 from workspace.models import Task, TaskEvent
-from workspace.views import lock_conversation
+from workspace.conversation_lock import lock_conversation
 from delivery.background import expire_queued_runs
 from delivery.models import AgentStep, TeamRun
 

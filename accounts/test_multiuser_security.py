@@ -3,10 +3,9 @@ import json
 from unittest.mock import patch
 
 import pyotp
-from django.test import Client, TestCase, override_settings
-from django.utils import timezone
+from django.test import TestCase, override_settings
 
-from .models import DeviceSession, MFADevice, User
+from .models import DeviceSession, User
 from .views import ip
 
 

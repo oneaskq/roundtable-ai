@@ -59,7 +59,7 @@ def display_report(text, original, displayed):
                             if isinstance(left, str) and isinstance(right, str) and left != right}
             text = before + marker + '\n'.join(replacements.get(line, line) for line in items.split('\n')) + end + rest
     if original.get('basis') != displayed.get('basis'):
-        from .decision_team_engine import _basis_line, _citation_suffix
+        from .decision_report import _basis_line, _citation_suffix
         before, marker, remainder = text.partition('\n\n## 主要依据\n')
         if marker:
             body, end, rest = remainder.partition('\n\n## ')
@@ -69,15 +69,23 @@ def display_report(text, original, displayed):
     return compact_report_questions(text)
 
 
-def report_for_run(text, run):
+def report_for_run(text, run, *, public_decision=None):
+    """Use the same published wording for the conversation and its artifacts."""
     if run.decision_state.get('response_kind') in ('quick_group', 'direct_member'):
-        from .team_views import serialize_run
         from .quick_answers import quick_transcript
-        return quick_transcript(text, serialize_run(run)['decision'].get('concise_reply'))
+        if public_decision is None:
+            from .run_presentation import serialize_run
+            public_decision = serialize_run(run)['decision']
+        return quick_transcript(text, public_decision.get('concise_reply'))
     if not text.startswith(_REPORT_START):
         return text
-    notes = [(note.content, note.target_provider) for note in run.interjections.all() if note.status in ('included', 'answered')]
-    return display_report(text, run.decision_state.get('summary'), display_summary(run, notes))
+    if public_decision is None:
+        notes = [(note.content, note.target_provider) for note in run.interjections.all()
+                 if note.status in ('included', 'answered')]
+        summary = display_summary(run, notes)
+    else:
+        summary = public_decision.get('summary')
+    return display_report(text, run.decision_state.get('summary'), summary)
 
 
 def artifact_report(artifact):

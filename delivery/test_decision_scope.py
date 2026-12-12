@@ -3,7 +3,8 @@ from unittest.mock import Mock, patch
 
 from django.test import SimpleTestCase
 
-from .decision_review import review_contact_inference, unique_open_questions
+from .decision_questions import unique_open_questions
+from .decision_review import review_contact_inference
 from .decision_team_engine import _call, _finding, _summarize_claim_reviews, guard_public_wording
 
 

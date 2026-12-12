@@ -52,8 +52,8 @@ class QuoteConflictAcceptanceTests(TestCase):
             packets[stage] = json.loads(messages[0]['content'])
             return json.dumps(replies[stage], ensure_ascii=False)
 
-        with (patch('delivery.team_views.resolve_team', return_value=connections()),
-              patch('delivery.team_views.team_summary', return_value={'readiness': 'available', 'revision': revision}),
+        with (patch('delivery.team_config.resolve_team', return_value=connections()),
+              patch('delivery.team_config.team_summary', return_value={'readiness': 'available', 'revision': revision}),
               patch('delivery.decision_team_engine.lookup_public_sources', side_effect=AssertionError) as search,
               patch('delivery.provider._request', side_effect=AssertionError) as transport,
               patch('delivery.decision_team_engine.generate_reply', side_effect=playback)):

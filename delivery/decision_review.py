@@ -1,8 +1,6 @@
 """Keep the scope of a measurement separate from the decision it is used to support."""
 import re
 
-from .decision_questions import question_key, unique_open_questions
-
 
 def additional_review_candidates(responses, findings, evidence):
     """Keep substantive new evidence; a shorter citation of a reviewed correction is not new."""
@@ -50,6 +48,7 @@ def additional_review_candidates(responses, findings, evidence):
                 or not all(repeats_statement(ref, target) for ref in refs)):
             result.append(item)
     return result
+
 
 def deadline_source_texts(user_statements, materials=(), evidence=()):
     """Use this round's own input. Forwarded reports and confirmed model summaries are not primary sources."""

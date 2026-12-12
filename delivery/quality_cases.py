@@ -3,6 +3,8 @@ import hashlib
 import json
 import re
 
+from .json_parsing import loads_strict
+
 
 RUBRIC = [
     {'id': 'accuracy', 'name': '事实与约束', 'description': '事实、计算与限制是否正确。'},
@@ -61,22 +63,9 @@ def available_cases():
     return [case_snapshot(item['id']) for item in CASES]
 
 
-def _object(pairs):
-    result = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError('duplicate key')
-        result[key] = value
-    return result
-
-
-def _invalid_constant(value):
-    raise ValueError('non-finite number')
-
-
 def _json_object(output):
     try:
-        value = json.loads(output, object_pairs_hook=_object, parse_constant=_invalid_constant)
+        value = loads_strict(output)
         return value if isinstance(value, dict) else None
     except (ValueError, RecursionError):
         return None

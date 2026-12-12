@@ -104,8 +104,8 @@ class MessageEditTests(TestCase):
             return json.dumps({'mode': 'quick', 'quick_reply': '这是新的回答。'} if step.role == 'clarifier'
                               else {'reply': '这是另一位成员的新回答。'}, ensure_ascii=False)
         generate.side_effect = reply
-        with patch('delivery.team_views.resolve_team', return_value=team), \
-                patch('delivery.team_views.team_summary', return_value={'readiness': 'available', 'revision': revision}):
+        with patch('delivery.team_config.resolve_team', return_value=team), \
+                patch('delivery.team_config.team_summary', return_value={'readiness': 'available', 'revision': revision}):
             body = {'background': True, 'client_request_id': str(uuid.uuid4()), 'confirm_cost': True,
                     'expected_team': revision, 'workflow': 'decision_v1', 'delivery_mode': 'text',
                     'expected_max_calls': 14, 'expected_task': str(task.id),

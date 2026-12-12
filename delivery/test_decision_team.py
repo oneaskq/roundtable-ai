@@ -692,7 +692,7 @@ class DecisionEngineTests(TestCase):
 class DecisionWorkflowTests(TestCase):
     def test_member_reply_quotes_the_visible_finding_even_at_the_end_of_a_long_review(self):
         from types import SimpleNamespace
-        from .team_views import quoted_member_turn
+        from .run_presentation import quoted_member_turn
         findings = [{'reason': '待核算的支出很长。' * 80} for _ in range(5)]
         findings.append({'reason': '这笔预算漏了交通费。', 'important': True})
         step = SimpleNamespace(id=uuid.uuid4(), role='review_p1', label='交叉核验', provider='kimi',
@@ -712,8 +712,8 @@ class DecisionWorkflowTests(TestCase):
         self.confirm_url = f'/api/conversations/{self.conversation.id}/confirm-decision'
         self.team = connections()
         self.revision = 'a' * 64
-        self.resolve_patch = patch('delivery.team_views.resolve_team', return_value=self.team)
-        self.summary_patch = patch('delivery.team_views.team_summary', return_value={'readiness': 'available', 'revision': self.revision})
+        self.resolve_patch = patch('delivery.team_config.resolve_team', return_value=self.team)
+        self.summary_patch = patch('delivery.team_config.team_summary', return_value={'readiness': 'available', 'revision': self.revision})
         self.resolve_patch.start()
         self.summary_patch.start()
         self.addCleanup(self.resolve_patch.stop)
@@ -973,7 +973,7 @@ class DecisionWorkflowTests(TestCase):
         run.refresh_from_db()
         self.assertEqual(run.status, 'completed')
 
-    @patch('delivery.team_views.generate_reply', return_value='点名成员的模拟回应')
+    @patch('delivery.team_runner.generate_reply', return_value='点名成员的模拟回应')
     @patch('delivery.decision_team_engine.generate_reply')
     def test_targeted_interjection_costs_one_call_and_is_shown_as_member_reply(self, generate, mention):
         sent = False

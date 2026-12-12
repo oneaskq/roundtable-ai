@@ -4,7 +4,7 @@ import json
 
 from django.test import TestCase, override_settings
 
-from workspace.models import Conversation, Message, SourceMaterial, Task
+from workspace.models import Conversation, Message, SourceMaterial
 from workspace.sources import sources_revision
 from workspace.views import export_data
 from .background import process_next_run

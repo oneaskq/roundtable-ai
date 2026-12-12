@@ -6,6 +6,7 @@ and execution. A valid plan is not proof that its acceptance criteria are met.
 import json
 import re
 
+from .json_parsing import loads_strict
 from .provider import ProviderError
 
 
@@ -77,19 +78,6 @@ class PlanToolsUnavailable(PlanError):
         self.blocked_tools = tuple(blocked_tools)
         labels = '、'.join(TOOL_LABELS[key] for key in self.blocked_tools)
         super().__init__(f'本轮目标需要尚未提供或尚未启用的工具：{labels}。计划已停止，未将所需执行降级为文字描述。')
-
-
-def _unique_object(pairs):
-    result = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError('duplicate field')
-        result[key] = value
-    return result
-
-
-def _invalid_constant(value):
-    raise ValueError('non-finite JSON value')
 
 
 def _text(value, label, *, minimum=1, maximum=1200):
@@ -218,7 +206,7 @@ def parse_plan(raw, *, available_tools=(), delivery_mode='text', mandatory_tools
         raise PlanError('任务计划为空或超过本轮大小上限。')
     try:
         raw.encode('utf-8')
-        document = json.loads(raw, object_pairs_hook=_unique_object, parse_constant=_invalid_constant)
+        document = loads_strict(raw)
     except (ValueError, TypeError, UnicodeError, RecursionError):
         raise PlanError('规划成员没有返回有效的严格JSON任务计划。') from None
     return validate_plan(document, available_tools=available_tools, delivery_mode=delivery_mode,

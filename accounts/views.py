@@ -1,4 +1,3 @@
-import hashlib
 import ipaddress
 import json
 import logging
@@ -27,10 +26,10 @@ from django.utils.encoding import force_bytes, force_str
 from django.utils.http import urlsafe_base64_decode, urlsafe_base64_encode
 from django.views.decorators.csrf import ensure_csrf_cookie
 
-from .models import DeviceSession, LoginAttempt, MFADevice, SecurityEvent, User
+from .attempts import attempt_key, blocked, clear_attempt, count_attempt
+from .models import DeviceSession, MFADevice, SecurityEvent, User
 
 
-WINDOW = timezone.timedelta(minutes=15)
 logger = logging.getLogger(__name__)
 
 
@@ -122,21 +121,6 @@ def ip(request):
 
 def event(user, kind, message):
     SecurityEvent.objects.create(user=user, kind=kind, message=message)
-
-
-def attempt_key(scope, value):
-    return scope + ":" + hashlib.sha256(value.encode("utf-8")).hexdigest()
-
-
-def blocked(key, limit=5):
-    return LoginAttempt.objects.filter(key=key, started_at__gt=timezone.now() - WINDOW, count__gte=limit).exists()
-
-
-def count_attempt(key):
-    now = timezone.now()
-    LoginAttempt.objects.filter(key=key, started_at__lte=now - WINDOW).delete()
-    obj, _ = LoginAttempt.objects.get_or_create(key=key, defaults={"started_at": now, "count": 0})
-    LoginAttempt.objects.filter(pk=obj.pk).update(count=F("count") + 1)
 
 
 def mfa_status(request):
@@ -283,7 +267,7 @@ def login(request):
         count_attempt(email_key)
         count_attempt(ip_key)
         return error("邮箱或密码不正确，或账号已停用。", 401)
-    LoginAttempt.objects.filter(key=email_key).delete()
+    clear_attempt(email_key)
     device = MFADevice.objects.filter(user=user, enabled=True).first()
     verified = False
     code = request.payload.get("code")
@@ -339,7 +323,7 @@ def change_password(request):
         if old_session_key and request.session.session_key:
             DeviceSession.objects.filter(user=user, session_key=old_session_key, revoked_at__isnull=True).update(
                 session_key=request.session.session_key, last_seen_at=timezone.now())
-        LoginAttempt.objects.filter(key=key).delete()
+        clear_attempt(key)
         event(user, "password_changed", "登录密码已更新，其他设备需要重新登录。")
     return JsonResponse({"ok": True, "message": "密码已更新；其他设备需要重新登录。"})
 
@@ -395,7 +379,7 @@ def verify_code(user, code):
                         event(user, "recovery_code_used", "已使用一个单次恢复码。")
                     break
     if success:
-        LoginAttempt.objects.filter(key=key).delete()
+        clear_attempt(key)
     return success
 
 
@@ -456,7 +440,7 @@ def mfa_enable(request):
         device.save()
     _rotate_session_key(request, request.user)
     request.session["mfa_verified"] = True
-    LoginAttempt.objects.filter(key=key).delete()
+    clear_attempt(key)
     event(request.user, "mfa_enabled", "双重验证已启用；恢复码仅展示一次。")
     # Existing sessions must prove the new factor before using protected features.
     old = DeviceSession.objects.filter(user=request.user, revoked_at__isnull=True).exclude(session_key=request.session.session_key)
@@ -504,7 +488,7 @@ def mfa_rotate_recovery(request):
         device.last_totp_step = step
         device.recovery_hashes = [make_password(item) for item in recovery]
         device.save(update_fields=["last_totp_step", "recovery_hashes"])
-        LoginAttempt.objects.filter(key=key).delete()
+        clear_attempt(key)
         event(user, "recovery_codes_rotated", "恢复码已更换；旧恢复码已失效。")
     return JsonResponse({"recovery_codes": recovery})
 
@@ -611,7 +595,7 @@ def password_reset_confirm(request):
             if not changed:
                 return error("恢复链接无效或已过期。")
             password_changed(password, user)
-            LoginAttempt.objects.filter(key=uid_key).delete()
+            clear_attempt(uid_key)
             rows = DeviceSession.objects.filter(user=user, revoked_at__isnull=True)
             Session.objects.filter(session_key__in=rows.values_list("session_key", flat=True)).delete()
             rows.update(revoked_at=timezone.now())

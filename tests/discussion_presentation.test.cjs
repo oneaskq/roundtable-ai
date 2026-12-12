@@ -5,7 +5,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const context = {window: {}};
 vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'static', 'discussion-presentation.js'), 'utf8'), context);
-const {waiting, turnPresentation} = context.window.RoundtableDiscussion;
+const {timeline, waiting, turnPresentation} = context.window.RoundtableDiscussion;
 
 test('continuation checks both limits, even for a fresh hourly budget with no reset time', () => {
   const availability = (remaining, budget) => context.window.RoundtableDiscussion.recoveryAvailability(
@@ -71,4 +71,56 @@ test('a direct response stands alone while other stage notes remain expandable',
   assert.equal(turnPresentation(item).reference.label, '回复你');
   assert.equal(turnPresentation({...item,content:text+'\n\n核验记录'}).detail, '核验记录');
   assert.equal(turnPresentation({...item,turn:{text:'',detail_label:'查看原文'}}).detail, text);
+});
+
+test('the timeline groups only adjacent equivalent contributions and preserves an interjection', () => {
+  const turn = (role, created_at) => ({role, created_at, content:'相同可见文本'});
+  const run = {id:'round', workflow:'decision_v1', steps:[
+    {role:'analysis_p1', output:'same'}, {role:'analysis_p2', output:'same'}, {role:'analysis_p3', output:'other source'},
+  ], discussion:[
+    turn('analysis_p1', '01'), turn('analysis_p2', '02'), turn('analysis_p3', '03'), turn('analysis_p1', '05'),
+  ]};
+  const messages = [{id:'note', content:'补充', created_at:'04'}];
+  const result = timeline(messages, [run], []);
+  assert.deepEqual(Array.from(result, row => row.message?.content || [row.stage, row.members.map(m => m.role).join(',')]),
+    [['独立分析','analysis_p1,analysis_p2'], ['', 'analysis_p3'], '补充', ['独立分析','analysis_p1']]);
+  run.discussion[1].later_user_notes = ['note'];
+  assert.equal(timeline(messages, [run], []).length, 5);
+});
+
+test('completed reviews use their checked claim and response identity rather than visible text or raw claim IDs', () => {
+  const grouped = discussion => Array.from(timeline([], [{id:'offers', workflow:'decision_v1', discussion}], []),
+    row => row.members.map(m => m.role).join(','));
+  const review = (n, equivalence) => ({role:'review_p' + n, content:'岗位职责可从乙的录用通知中核对。', equivalence});
+  const same = [review(1, 'same'),review(2, 'same'),review(3, 'same')];
+  assert.deepEqual(grouped(same), ['review_p1,review_p2,review_p3']);
+  const addressed = ['Kimi', '千问'].map((label, index) => {
+    const item = review(index + 1, 'same');
+    item.turn = {text:item.content, reply_to:{kind:'member', label, text:'相同观点'}};
+    return item;
+  });
+  assert.deepEqual(grouped(addressed), ['review_p1','review_p2']);
+  for (const changed of ['different', undefined]) {
+    assert.deepEqual(grouped([same[0],review(2, changed),same[2]]), ['review_p1','review_p2','review_p3']);
+  }
+});
+
+test('timeline links active reports and shows each type of short answer exactly once', () => {
+  const messages = ['old', 'quick', 'direct_member', 'quick_group', 'report'].map((id, index) =>
+    ({id, role:'assistant', created_at:String(index), superseded_by:index ? null : 'quick'}));
+  const runs = messages.slice(1).map(({id, created_at}) => ({
+    workflow:'decision_v1', id, created_at,
+    decision:{response_kind:id, result_message_id:id, sendable_text:id + ' draft'},
+    discussion:[{role:'clarifier', content:id}, {role:'synthesizer', content:'already in report'}],
+  }));
+  runs[2].decision.concise_reply = 'checked';
+  runs[2].discussion[1] = {role:'quick_p2', content:'second reply'};
+  runs[3].discussion = [{kind:'user', content:'forwarded', status:'forwarded'}, runs[3].discussion[1]];
+  const result = timeline(messages, runs, [{id:'archive', created_at:'2.5'}]);
+  assert.deepEqual(Array.from(result, row => row.message?.id || row.bundle?.id || row.item.content),
+    ['quick', 'direct_member', 'archive', 'checked', 'report']);
+  assert.equal(result[0].report, null);
+  assert.equal(result[0].sendable, 'quick draft');
+  assert.equal(result[3].members, runs[2].discussion);
+  assert.equal(result[4].report, runs[3]);
 });

@@ -229,8 +229,8 @@ class ParallelDatabaseTests(TransactionTestCase):
                 'expected_max_calls': 14, 'expected_task': str(task.id),
                 'expected_task_updated_at': task.updated_at.isoformat(),
                 'expected_sources': sources_revision(SourceMaterial.objects.filter(conversation=conversation))}
-        with patch('delivery.team_views.resolve_team', return_value=team), \
-             patch('delivery.team_views.team_summary', return_value={'readiness': 'available', 'revision': 'a' * 64}), \
+        with patch('delivery.team_config.resolve_team', return_value=team), \
+             patch('delivery.team_config.team_summary', return_value={'readiness': 'available', 'revision': 'a' * 64}), \
              patch('delivery.provider._request', side_effect=transport):
             response = self.client.post(f'/api/conversations/{conversation.id}/collaborate',
                                         json.dumps(body), content_type='application/json')

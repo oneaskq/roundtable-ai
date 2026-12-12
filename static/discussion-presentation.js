@@ -1,6 +1,75 @@
 (() => {
   "use strict";
 
+  const phases = {analysis: "独立分析", review: "交叉核验", response: "回应质疑"};
+
+  // Keep message IDs linked to their actual decision. Some result messages are
+  // stored for export but already appear on screen as individual member turns.
+  function timeline(messages, runs, bundles) {
+    const results = new Map();
+    const decisions = runs.filter(run => run.workflow === "decision_v1");
+    for (const run of decisions) {
+      const id = run.decision?.result_message_id;
+      if (id && !results.has(id)) results.set(id, run);
+    }
+    const entries = [];
+    for (const message of messages) {
+      if (message.superseded_by) continue;
+      const result = results.get(message.id);
+      const kind = result?.decision?.response_kind;
+      if (kind === "quick_group" || kind === "direct_member") continue;
+      const report = message.role === "assistant" && kind !== "quick" ? result : null;
+      entries.push({message, report, sendable: result?.decision?.sendable_text, time: message.created_at || "", order: 0});
+    }
+    for (const bundle of bundles) {
+      entries.push({bundle, time: bundle.created_at || "", order: 1});
+    }
+    for (const run of decisions) {
+      if (run.decision?.response_kind === "quick") continue;
+      const members = run.discussion || [];
+      if (run.decision?.concise_reply && members.length) {
+        const item = {...members[0], content: run.decision.concise_reply};
+        entries.push({run, item, members, stage: "", time: members[members.length - 1].created_at || run.created_at || "", order: 1});
+        continue;
+      }
+      for (const item of members) {
+        if (!item.content || item.status === "forwarded") continue;
+        if (item.kind !== "user" && item.role === "synthesizer" && item.turn?.reply_to?.kind !== "user") continue;
+        entries.push({run, item, time: item.created_at || run.created_at || "", order: item.order || 0});
+      }
+    }
+    entries.sort((a, b) => String(a.time).localeCompare(String(b.time)) || a.order - b.order);
+    return groupAdjacent(entries);
+  }
+
+  function groupAdjacent(entries) {
+    const groups = [];
+    let previousPhase;
+    let previousIdentity;
+    for (const entry of entries) {
+      const {run, item} = entry;
+      const phase = item && !entry.members && /^(analysis|review|response)_p\d+$/.exec(item.role)?.[1];
+      if (!phase) {
+        groups.push(entry);
+        previousPhase = null;
+        continue;
+      }
+      const identity = phase === "analysis" ? run.steps?.find(step => step.role === item.role)?.output : item.equivalence;
+      const last = groups[groups.length - 1];
+      const samePhase = previousPhase === phase && last.run === run;
+      if (samePhase && identity && previousIdentity === identity && last.item.content === item.content &&
+          last.item.sendable_text === item.sendable_text && JSON.stringify(last.item.turn) === JSON.stringify(item.turn) &&
+          JSON.stringify(last.item.later_user_notes) === JSON.stringify(item.later_user_notes)) {
+        last.members.push(item);
+      } else {
+        groups.push({...entry, members: [item], stage: samePhase ? "" : phases[phase]});
+      }
+      previousPhase = phase;
+      previousIdentity = identity;
+    }
+    return groups;
+  }
+
   function waiting(run, submitting, providerName) {
     const notes = (run?.discussion || []).filter(item => item.kind === "user" && item.target_provider);
     const mentions = notes.filter(item => ["mention_queued", "mention_running"].includes(item.status));
@@ -17,9 +86,9 @@
     for (const step of steps) {
       const role = step.role || "";
       let action;
-      if (role.startsWith("analysis_")) action = "独立分析";
-      else if (role.startsWith("review_") || role === "extra_review") action = "交叉核验";
-      else if (role.startsWith("response_") || role === "extra_response") action = "回应质疑";
+      if (role.startsWith("analysis_")) action = phases.analysis;
+      else if (role.startsWith("review_") || role === "extra_review") action = phases.review;
+      else if (role.startsWith("response_") || role === "extra_response") action = phases.response;
       else if (role.startsWith("mention_") || role.startsWith("quick_")) action = "回复";
       else if (role === "clarifier" || role === "clarifier_peer") action = "梳理问题";
       else if (role === "synthesizer") action = "整理结论";
@@ -55,5 +124,5 @@
     return {enabled: true, allowance};
   }
 
-  window.RoundtableDiscussion = {waiting, turnPresentation, recoveryAvailability};
+  window.RoundtableDiscussion = {timeline, waiting, turnPresentation, recoveryAvailability};
 })();

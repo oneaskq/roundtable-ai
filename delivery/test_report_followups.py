@@ -114,8 +114,8 @@ class ReportFollowupTests(TestCase):
             if stage == 'clarifier':
                 result['questions'] = []
             return json.dumps(result, ensure_ascii=False)
-        with patch('delivery.team_views.resolve_team', return_value=connections()), \
-             patch('delivery.team_views.team_summary', return_value={'readiness':'available', 'revision':'a'*64}), \
+        with patch('delivery.team_config.resolve_team', return_value=connections()), \
+             patch('delivery.team_config.team_summary', return_value={'readiness':'available', 'revision':'a'*64}), \
              patch('delivery.decision_team_engine.generate_reply', side_effect=generate):
             resp = self.client.post(f'/api/conversations/{self.chat.pk}/collaborate', body, content_type='application/json')
             self.assertEqual(resp.status_code, 202, resp.content)
@@ -158,8 +158,8 @@ class ReportFollowupTests(TestCase):
             peers.append(kwargs['connection'].provider)
             return json.dumps({'mode': 'quick', 'quick_reply': '报名通知。'} if stage == 'clarifier'
                               else {'reply': '报名通知写的是周五提交。'}, ensure_ascii=False)
-        with patch('delivery.team_views.resolve_team', return_value=connections()), \
-             patch('delivery.team_views.team_summary', return_value={'readiness': 'available', 'revision':'a'*64}), \
+        with patch('delivery.team_config.resolve_team', return_value=connections()), \
+             patch('delivery.team_config.team_summary', return_value={'readiness': 'available', 'revision':'a'*64}), \
              patch('delivery.decision_team_engine.generate_reply', side_effect=generate):
             response = self.client.post(f'/api/conversations/{self.chat.pk}/collaborate', body, content_type='application/json')
             self.assertEqual(response.status_code, 202, response.content)

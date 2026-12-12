@@ -78,6 +78,32 @@ def resolve_team(routes=None):
     return result
 
 
+def resolve_team_for_owner(owner, *, key_source):
+    """Return (connections, uses_server_key, verified_fingerprints)."""
+    from .user_connections import resolve_personal_team, user_uses_personal_keys
+    if key_source != 'personal':
+        return resolve_team(), True, None
+    if not user_uses_personal_keys(owner):
+        raise ConnectionError('已切换回服务器默认模型，请刷新后重新开始。')
+    connections, verified = resolve_personal_team(owner)
+    return connections, False, verified
+
+
+def summary_for_owner(connections, uses_server_key, verified_fingerprints):
+    if uses_server_key:
+        return team_summary(connections)
+    return team_summary(connections, verified_fingerprints=verified_fingerprints, key_source='personal')
+
+
+def run_team_context(run):
+    key_source = run.decision_state.get('key_source') or 'server'
+    configured, uses_server_key, verified_fingerprints = resolve_team_for_owner(run.task.owner, key_source=key_source)
+    selected = run.decision_state.get('selected_members')
+    if selected is None:
+        return configured, uses_server_key, verified_fingerprints
+    return select_team(configured, [member['id'] for member in selected]), uses_server_key, verified_fingerprints
+
+
 def team_revision(connections):
     if set(connections) != {role for role, _ in ROLES}:
         raise ConnectionError('团队成员配置不完整，请重新配置。')

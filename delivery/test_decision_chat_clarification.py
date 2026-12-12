@@ -176,8 +176,8 @@ class ChatClarificationTests(TestCase):
         Message.objects.create(conversation=self.conversation, role='user', content='选择方案')
         self.task = Task.objects.create(owner=self.user, conversation=self.conversation, goal='选择方案', status='waiting')
         self.team = connections()
-        for path, value in [('delivery.team_views.resolve_team', self.team),
-                            ('delivery.team_views.team_summary', {'readiness': 'available', 'revision': 'a' * 64})]:
+        for path, value in [('delivery.team_config.resolve_team', self.team),
+                            ('delivery.team_config.team_summary', {'readiness': 'available', 'revision': 'a' * 64})]:
             patcher = patch(path, return_value=value)
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -612,7 +612,7 @@ class ChatClarificationTests(TestCase):
             return json.dumps(fixture(stage, extra=True), ensure_ascii=False)
 
         with patch('delivery.decision_team_engine.generate_reply', side_effect=generate), \
-             patch('delivery.team_views.generate_reply') as mention:
+             patch('delivery.team_runner.generate_reply') as mention:
             process_next_run()
         mention.assert_not_called()
         run.refresh_from_db()

@@ -25,8 +25,8 @@ class ParticipantCountTests(TestCase):
                      'expected_max_calls': 14, 'expected_task': str(self.task.id),
                      'expected_task_updated_at': self.task.updated_at.isoformat(),
                      'expected_sources': sources_revision(SourceMaterial.objects.filter(conversation=self.conversation))}
-        for path, value in [('delivery.team_views.resolve_team', connections()),
-                            ('delivery.team_views.team_summary', {'readiness': 'available', 'revision': 'a' * 64})]:
+        for path, value in [('delivery.team_config.resolve_team', connections()),
+                            ('delivery.team_config.team_summary', {'readiness': 'available', 'revision': 'a' * 64})]:
             patcher = patch(path, return_value=value)
             patcher.start()
             self.addCleanup(patcher.stop)
