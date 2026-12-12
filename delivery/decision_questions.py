@@ -2,6 +2,25 @@
 import re
 
 
+_QUOTED_REQUEST = re.compile(r'```[\s\S]*?```|“[^”]*”|「[^」]*」|『[^』]*』|"[^"\n]*"|^\s*>.*$', re.M)
+_BRIEF_REQUEST = re.compile(
+    r'(?:只(?:要|说|报|告诉我|回(?:复)?|给我?)(?:结论|答案|结果|选哪|哪家|推荐|[一两二12]句)'
+    r'|(?:请|用|给我|给|只需|只用|控制在|写成|压缩成)[一两二12]句'
+    r'|[一两二12]句话?(?:就(?:好|行|够)|即可|回答|说清|概括))')
+_EXPANDED_REQUEST = re.compile(r'(?:详细|展开|完整)(?:分析|解释|说明|报告|推导)')
+_NEGATED_SHORT = re.compile(r'(?:不要|别|不能|不必|不是|并非)(?:只|(?:给我?|用|写成|限制在)[一两二12]句)')
+
+
+def requests_short_answer(text):
+    """Recognize an explicit request for short delivery in the user's own words."""
+    from .report_followups import split_report_quote
+    if not isinstance(text, str):
+        return False
+    wording = _QUOTED_REQUEST.sub('', split_report_quote(text)[2])
+    wording = re.sub(r'(?:不用|无需|不必|不要|别)(?:再)?' + _EXPANDED_REQUEST.pattern, '', wording)
+    return bool(_BRIEF_REQUEST.search(wording) and not _NEGATED_SHORT.search(wording) and not _EXPANDED_REQUEST.search(wording))
+
+
 def question_key(note):
     return note.removeprefix('待核实主张：').strip().rstrip('。？?').strip()
 

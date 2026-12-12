@@ -137,6 +137,64 @@ class QuickChatTests(TestCase):
         self.assert_quick_result('1+1等于几？', '等于 2。', generate)
 
     @patch('delivery.decision_team_engine.generate_reply')
+    def test_one_sentence_price_question_corrects_and_groups_new_and_saved_replies(self, generate):
+        from workspace.models import Artifact
+        from .team_views import serialize_run
+        wrong_start = '选乙店：22张时乙店120元，甲店共98元。等等，这样甲店反而更便宜22元——按你给的计价，22张应选甲店，省22元。'
+        second = '选甲店，22张共98元，比乙店的120元便宜22元。'
+        generate.side_effect = [json.dumps({'mode': 'quick', 'quick_reply': wrong_start}), json.dumps({'reply': second})]
+        self.start('乙店说30张以内都收120元，甲的套餐不变。选哪家、便宜多少，一句话就好。', count=2)
+        process_next_run()
+        run = TeamRun.objects.get()
+        expected = '22张应选甲店，省22元。'
+        self.assertEqual(run.status, 'completed', run.error)
+        self.assertEqual(run.calls_used, 2)
+        step = run.steps.get(role='clarifier')
+        self.assertEqual(json.loads(step.output)['quick_reply'], expected)
+        result = Message.objects.get(pk=run.decision_state['result_message_id'])
+        self.assertEqual(result.content, expected)
+        # An older database still contains the original member output and the
+        # transcript published at the time. Reopening or downloading is read-only.
+        step.output = json.dumps({'mode': 'quick', 'quick_reply': wrong_start})
+        step.save(update_fields=['output'])
+        old = 'DeepSeek：' + wrong_start + '\n\nKimi：' + second
+        result.content = old
+        result.save(update_fields=['content'])
+        artifact = Artifact.objects.get(task=self.task)
+        artifact.content = old
+        artifact.save(update_fields=['content'])
+        public = serialize_run(run)
+        self.assertEqual(public['decision']['concise_reply'], expected)
+        self.assertEqual([item['content'] for item in public['discussion']], [expected, second])
+        response = self.client.get(f'/api/conversations/{self.conversation.id}').json()
+        self.assertEqual(response['messages'][-1]['content'], expected)
+        self.assertEqual(self.client.get(f'/api/artifacts/{artifact.id}/download').content.decode(), expected)
+        result.refresh_from_db()
+        self.assertEqual(result.content, old)
+        self.assertIn('选乙店', json.loads(run.steps.get(role='clarifier').output)['quick_reply'])
+
+    def test_opposed_choices_qualifiers_amounts_and_quotes_never_become_consensus(self):
+        from .quick_answers import concise_group_reply, final_quick_text
+        good = '选甲店，22张共98元，比乙店的120元便宜22元。'
+        for other in ('选乙店，省22元。', '选甲店，省12元。', '选甲店，24张共98元，比乙店的120元便宜22元。',
+                      '选甲店，22张共110元，比乙店的120元便宜22元。', '如果周四能取，选甲店，省22元。'):
+            self.assertFalse(concise_group_reply('一句话就好。', [other, good]), other)
+        self.assertFalse(concise_group_reply('不用一句话回答，分别解释。', [good, good]))
+        for request in ('不要只用一句话。', '请分别介绍两位成员的判断，一句话就好。', '这段文字是“一句话回答”。'):
+            self.assertFalse(concise_group_reply(request, [good, good]))
+        other_unit = '选乙方案，需120元。\n等等，按新报价，22份应选甲方案，省22元。'
+        self.assertEqual(final_quick_text(other_unit), '22份应选甲方案，省22元。')
+        self.assertEqual(concise_group_reply('一句话就好。',
+                         [final_quick_text(other_unit), '选甲方案，22份共98元，比乙方案的120元便宜22元。']), '22份应选甲方案，省22元。')
+        for text in ('选乙店，如果要周三取。等等，如果改成周四，应选甲店。',
+                     '选甲店，省22元。例句写着“等等，应选乙店”。'):
+            self.assertEqual(final_quick_text(text), text)
+        self.assertIn('待确认', final_quick_text('选甲店，便宜22元。选乙店，便宜22元。'))
+        wrong_sum = '选甲店，22张共110元，比乙店的120元便宜22元。'
+        self.assertIn('待确认', final_quick_text(wrong_sum))
+        self.assertFalse(concise_group_reply('一句话就好。', [wrong_sum, wrong_sum]))
+
+    @patch('delivery.decision_team_engine.generate_reply')
     def test_ordinary_followup_keeps_referent_for_the_first_member(self, generate):
         self.message.content = '给我两个名字'
         self.message.save(update_fields=['content'])

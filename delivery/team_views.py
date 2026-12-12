@@ -217,16 +217,17 @@ def _decision_step_output(step):
 
 def discussion_output(step, output=None):
     if getattr(getattr(step, 'run', None), 'workflow', '') == 'decision_v1':
+        from .quick_answers import final_quick_text
         if step.role.startswith('mention_'):
             return step.output
         try:
             value = _decision_step_output(step) if output is None else output
             if step.role.startswith('quick_'):
-                return str(value.get('reply', ''))
+                return final_quick_text(str(value.get('reply', '')))
             if step.role in ('clarifier', 'clarifier_peer'):
                 state = step.run.decision_state
                 if step.role == 'clarifier' and state.get('response_kind') in ('quick', 'quick_group'):
-                    return str(value.get('quick_reply', ''))
+                    return final_quick_text(str(value.get('quick_reply', '')))
                 groups = state.get('clarification_questions')
                 questions = (groups.get(step.role, []) if groups is not None else
                              state.get('brief_draft', {}).get('questions', []))
@@ -435,6 +436,26 @@ def _step_sendable_text(step, output, turn, goal, user_notes, prior_order, state
     return draft
 
 
+def _mark_analysis_updates(discussion, state):
+    analyses = [item for item in discussion if item['kind'] == 'assistant'
+                and item['role'].startswith('analysis_')]
+    if not analyses:
+        return
+    cutoff = state.get('_analysis_input_order')
+    if not isinstance(cutoff, int):
+        # All independent analyses share the same input. For older records a
+        # note arriving after even one published analysis was certainly absent.
+        orders = [item['order'] for item in analyses if item['order'] is not None]
+        if not orders:
+            return
+        cutoff = min(orders)
+    later = [item['id'] for item in discussion if item['kind'] == 'user'
+             and item['order'] is not None and item['order'] > cutoff]
+    if later:
+        for item in analyses:
+            item['later_user_notes'] = later
+
+
 def serialize_run(run):
     from .draft_wording import public_draft_wording
     from .report_followups import split_report_quote
@@ -505,17 +526,30 @@ def serialize_run(run):
     # supplies the tie-breaker, whereas sorting UUIDs can put a reply first.
     discussion.sort(key=lambda item: (item['order'] is not None,
         item['order'] if item['order'] is not None else item['created_at']))
+    if run.workflow == 'decision_v1':
+        _mark_analysis_updates(discussion, run.decision_state)
     decision = {key: value for key, value in run.decision_state.items()
                 if key not in ('sources', 'followup_report', 'token_usage') and not key.startswith('_')}
+    if (decision.get('response_kind') == 'quick_group' and run.status == 'completed'
+            and all(not item.get('turn') and not item.get('sendable_text') and
+                    (item['role'] == 'clarifier' or item['role'].startswith('quick_')) for item in discussion)):
+        from .quick_answers import concise_group_reply
+        if concise := concise_group_reply(goal, [item['content'] for item in discussion]):
+            decision['concise_reply'] = concise
     if isinstance(decision.get('unresolved'), list) and all(isinstance(item, str) for item in decision['unresolved']):
         decision['unresolved'] = unique_open_questions(decision['unresolved'])
     if updated_replies:
         decision['user_replies'] = {**decision['user_replies'], **updated_replies}
     if run.workflow == 'decision_v1' and run.status == 'completed' and decision.get('summary'):
         from .published_reports import display_summary
-        decision['summary'] = display_summary(run, [text for note, text in user_notes
+        decision['summary'] = display_summary(run, [(text, note['target_provider']) for note, text in user_notes
                                                     if note['status'] in ('included', 'answered')])
     if final_draft:
+        from .decision_questions import requests_short_answer
+        latest_request = next((text for note, text in reversed(user_notes)
+                               if note['status'] in ('included', 'answered')), goal)
+        if requests_short_answer(latest_request):
+            decision['draft_first'] = True
         decision['sendable_text'] = final_draft
     if recovery := retry_details(run):
         decision['recovery'] = recovery
@@ -899,7 +933,11 @@ def collaborate(request, conversation_id):
         history = [(item.created_at, str(item.id), {'role': item.role, 'content': item.content})
                    for item in Message.objects.filter(conversation=conversation, role__in=['user', 'assistant'],
                                                       superseded_by__isnull=True)]
-        for item in run.interjections.filter(status='pending'):
+        initial_notes = list(run.interjections.filter(status='pending'))
+        if workflow == 'decision_v1':
+            run.decision_state['_analysis_input_order'] = max((item.public_order or 0 for item in initial_notes), default=0)
+            run.save(update_fields=['decision_state'])
+        for item in initial_notes:
             history.append((item.created_at, str(item.id), {'role': 'user', 'content':
                 '【协作过程中的用户发言' + (f'，指定 {item.target_provider}' if item.target_provider else '') +
                 '】\n' + item.content}))
@@ -1186,6 +1224,7 @@ def confirm_decision_brief(request, conversation_id):
                      (f'，指定 {item.target_provider}' if item.target_provider else '') + '】\n' + item.content}
             if entry not in context:
                 context.append(entry)
+        input_order = run.discussion_counter
         if conversational and answer and not resuming_saved:
             if answer.startswith('引用第 '):
                 from .report_followups import resolve_report
@@ -1199,6 +1238,8 @@ def confirm_decision_brief(request, conversation_id):
             from workspace.personal_memory import learn_turn
             learn_turn(conversation, item)
             context.append({'role': 'user', 'content': answer})
+            input_order = order
+        state['_analysis_input_order'] = input_order
         if not resuming_saved:
             state['brief'] = brief
             if conversational:
@@ -1666,7 +1707,11 @@ def _execute_team_run_tracked(run, run_usage, *, context=None):
                         before_discussion('quick_mentions', _public_context(context), discussion)
                         replies.extend(item for item in discussion if item.get('role') == '回应用户')
                         synthesis_seen = set(run.interjections.filter(status='answered').values_list('id', flat=True))
-                    quick_content = '\n\n'.join(item['member'] + '：' + item['content'] for item in replies)
+                    from .quick_answers import concise_group_reply
+                    if not synthesis_seen:
+                        quick_content = concise_group_reply(task.goal, [item['content'] for item in replies])
+                    if not quick_content:
+                        quick_content = '\n\n'.join(item['member'] + '：' + item['content'] for item in replies)
                     state['phase'] = 'completed'
                     state['stop_reason'] = '点名成员已回应。' if synthesis_seen else '群聊成员已分别回复。'
                     state.pop('sources', None)
@@ -1791,6 +1836,7 @@ def _execute_team_run_tracked(run, run_usage, *, context=None):
                                     round_goal=task.goal, before_discussion=before_discussion, prepare_optional=prepare_optional,
                                     skip_optional=skip_optional, skip_step=skip_step,
                                     allow_extra_round=lambda: TeamRun.objects.filter(pk=run.pk, calls_used__lte=max_calls - 3).exists(),
+                                    has_pending_interjections=lambda: run.interjections.filter(status='pending').exists(),
                                     parallel_analysis=not db_connection.in_atomic_block,
                                     before_batch=before_batch, restart=restart, checkpoint=capture, reuse_response=reuse))
         else:

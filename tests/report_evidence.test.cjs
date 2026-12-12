@@ -28,6 +28,21 @@ const state = {
   ],
 };
 
+test('the preview opens the corrected price even when a secondary timing calculation appears first', () => {
+  const timing = '取货时间在周五以前';
+  const price = '[用户提供（未经外部核实）] 90元是20张的套餐。';
+  const summary = {recommendation:'选乙店。'};
+  const report = '## 当前建议与条件\n选乙店。\n\n## 主要依据\n- ' + timing + '（依据 E2）\n- ' + price + '（依据 E3）';
+  const decision = {summary, evidence:[...state.evidence,
+    {id:'E3', type:'user', name:'用户原话', excerpt:'90元是20张的套餐。'}], report_references:[
+      {section:'主要依据', line:timing, ids:['E2']},
+      {section:'主要依据', line:price, ids:['E3'], basis_kind:'correction'}
+    ]};
+  const preview = render(report, decision).find('dl')[0];
+  assert.equal(preview.find('summary')[0].textContent, '用户原话');
+  assert.equal(preview.find('blockquote')[0].textContent, '90元是20张的套餐。');
+});
+
 test('the dedicated copy control contains only the displayed outbound wording', async () => {
   const copied = [];
   const context = {document, window: {}, URL, clearTimeout() {}, setTimeout() {},
@@ -76,6 +91,21 @@ test('a decision immediately shows its conditions, action, disagreement and chec
   assert.ok(!textOf(disclosure).includes('先向供应商'));
   assert.deepEqual(disclosure.find('summary').map(item => item.textContent), ['查看完整报告', '报价单', '计算过程']);
   assert.equal(render(report, decision, true).find('details').find(item => item.className === 'report-details').open, true);
+});
+
+test('a requested short draft leads the report and the complete advice remains available', () => {
+  const advice = '根据最新报价，建议选乙店。';
+  const draft = '建议选乙店。比甲店省10元。';
+  const report = '## 当前建议与条件\n' + advice + '\n\n## 下一步\n- 转发给社长';
+  const decision = {draft_first: true, sendable_text: draft, participants: [{id:'p1', label:'成员'}],
+    final_opinions: [{participant:'p1', stance:'support', subject:'乙店'}],
+    summary: {recommendation: advice, next_steps: ['转发给社长']}};
+  const tree = render(report, decision);
+  assert.equal(tree.children[0].className, 'sendable-draft');
+  assert.equal(tree.children[0].find('p')[0].textContent, draft);
+  const detail = tree.find('details').find(item => item.className === 'report-details');
+  assert.ok(detail.find('text').some(item => item.textContent.includes(advice)));
+  assert.ok(!tree.find('dl')[0].find('dt').some(item => item.textContent === '下一步'));
 });
 
 test('the tally keeps distinct and unspecified proposals apart and counts only final opinions', () => {
@@ -173,6 +203,30 @@ test('the timeline groups only adjacent equivalent contributions and preserves a
     {node: '补充'}, turn('analysis_p1')]);
   assert.deepEqual(Array.from(result, row => typeof row === 'string' ? row : Array.from(row)),
     [['独立分析','analysis_p1,analysis_p2'], ['', 'analysis_p3'], '补充', ['独立分析','analysis_p1']]);
+});
+
+test('a concise team answer copies just the conclusion and keeps individual replies under details', async () => {
+  const copied = [];
+  const el = (tag, props = {}, children = []) => {
+    const node = new Element(tag, props.text || '');
+    node.append(...children.filter(Boolean));
+    return node;
+  };
+  const ctx = {window: {}, document, el, dateText: () => '', providerName: name => name,
+    teamChatAvatar: () => el('span'), messageIcon: () => el('span'), memberReplyActions: () => [],
+    navigator: {clipboard: {writeText: async value => copied.push(value)}}, showToast() {}};
+  const app = read('app.js');
+  vm.runInNewContext(app.slice(app.indexOf('function teamChatMessage('), app.indexOf('function teamChatHistory(')), ctx);
+  const brief = '22张应选甲店，省22元。';
+  const members = [{role:'clarifier', provider:'DeepSeek', content:brief},
+    {role:'quick_p2', provider:'Kimi', content:'选甲店，22张共98元，比乙店的120元便宜22元。'}];
+  const run = {id:'quick', decision:{concise_reply:brief}};
+  const node = ctx.teamChatMessage({...members[0],content:brief}, run, '', members);
+  assert.equal(node.find('details').length, 1);
+  assert.equal(node.find('summary')[0].textContent, '查看成员答复');
+  assert.equal(node.find('details')[0].find('p').length, 2);
+  await node.find('button')[0].click();
+  assert.deepEqual(copied, [brief]);
 });
 
 test('completed reviews use their checked claim and response identity rather than visible text or raw claim IDs', () => {

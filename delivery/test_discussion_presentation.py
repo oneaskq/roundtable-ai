@@ -32,6 +32,26 @@ class DiscussionPresentationTests(TestCase):
         self.assertEqual(data['discussion'], [])
         self.assertEqual([step['role'] for step in data['steps']], ['review_p1', 'response_p1'])
 
+    def test_initial_recommendations_identify_updates_absent_from_the_shared_input(self):
+        first = self.step('analysis_p1', {'recommendation': '甲便宜。'}, 1)
+        second = self.step('analysis_p2', {'recommendation': '先选甲。'}, 2)
+        for step, order in ((first, 4), (second, 6)):
+            step.public_order = order
+            step.save(update_fields=['public_order'])
+        for order, words in ((2, '两家都能取件。'), (3, '乙也开放预约。'), (5, '甲的报价只含20张。')):
+            TeamInterjection.objects.create(run=self.run, client_request_id=uuid.uuid4(),
+                                          content=words, public_order=order, status='included')
+
+        def missed():
+            published = serialize_run(self.run)['discussion']
+            by_id = {item['id']: item['content'] for item in published if item['kind'] == 'user'}
+            return [[by_id[key] for key in item.get('later_user_notes', [])]
+                    for item in published if item['kind'] == 'assistant']
+
+        self.assertEqual(missed(), [['甲的报价只含20张。']] * 2)
+        self.run.decision_state['_analysis_input_order'] = 2
+        self.assertEqual(missed(), [['乙也开放预约。', '甲的报价只含20张。']] * 2)
+
     def test_historical_message_does_not_offer_unverified_or_annotated_deadlines_for_copy(self):
         self.run.task.goal = '给一句可原样发给场地方的问题。'
         self.run.task.save(update_fields=['goal'])

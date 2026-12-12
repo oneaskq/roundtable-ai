@@ -4,6 +4,53 @@ import re
 from .decision_questions import question_key, unique_open_questions
 
 
+def additional_review_candidates(responses, findings, evidence):
+    """Keep substantive new evidence; a shorter citation of a reviewed correction is not new."""
+    candidates = [item for item in responses if item.get('important_new_evidence')]
+    if (not candidates or any(item.get('decision') != 'accept' for item in responses)
+            or any(f.get('verdict') not in ('refuted', 'supported') for f in findings)):
+        return candidates
+    accepted = {item['finding_id'] for item in responses}
+    reviews = {f['id']: f for f in findings if f['id'] in accepted}
+    entries = {item['id']: item for item in evidence}
+    reviewed_ids = {ref for f in reviews.values() for ref in f['evidence_ids']}
+
+    def repeats_statement(ref, target):
+        if ref in target['evidence_ids']:
+            return True
+        entry = entries.get(ref, {})
+        if entry.get('type') != 'user' or not entry.get('source_sha256'):
+            return False
+        utterance = entry.get('excerpt', '').strip().rstrip('。！？!?')
+        parts = [part.strip() for part in re.split(r'[，,；;]', utterance)]
+        if any(len(part) < 4 for part in parts):
+            return False
+        source = (entry['source'], entry['source_sha256'])
+        related = [entries[r] for r in reviewed_ids if r in entries and entries[r].get('type') == 'user'
+                   and (entries[r].get('source'), entries[r].get('source_sha256')) == source]
+        # A reviewer citing another part of the same message is insufficient.
+        # Require the complete user statement in an accepted citation and an
+        # affirmative attribution of each clause by the reviewer of this claim.
+        if not any(row['id'] in target['evidence_ids'] for row in related):
+            return False
+        if not any(utterance in [s.strip() for s in re.split(r'[。！？!?\n]', row['excerpt'])] for row in related):
+            return False
+        connector = r'[，,\s]*(?:并要求|并且|并|且|并明确|并表示|并希望|同时要求)?[，,\s]*'
+        attributed = (r'(?:用户|你)(?:已|已经)?(?:明确|说明|确认|指出|表示|要求|说)[：:，,\s]*'
+                      + connector.join(re.escape(p) for p in parts))
+        return any(re.search(attributed, sentence)
+                   and not re.search(r'是否|尚未|不一定|不能|并非|除非|假如|如果|未确认|没有|不成立|存疑', sentence)
+                   for sentence in re.split(r'[。！？!?；;\n]', target['reason']))
+
+    result = []
+    for item in candidates:
+        target = reviews.get(item['finding_id'])
+        refs = item['new_evidence_ids']
+        if (not target or target['verdict'] != 'refuted' or not refs
+                or not all(repeats_statement(ref, target) for ref in refs)):
+            result.append(item)
+    return result
+
 def deadline_source_texts(user_statements, materials=(), evidence=()):
     """Use this round's own input. Forwarded reports and confirmed model summaries are not primary sources."""
     from .report_followups import split_report_quote

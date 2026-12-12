@@ -18,7 +18,8 @@ from django.utils import timezone
 from .action_claims import spoken_texts, unperformed_claim_in, unperformed_claim_in_output
 from .connections import ProviderConnection
 from .decision_roles import analysis_input, assign_responsibilities, assignment_prompt
-from .decision_review import (bridge_is_cited, deadline_source_texts, guard_metric_wording,
+from .decision_questions import requests_short_answer
+from .decision_review import (additional_review_candidates, bridge_is_cited, deadline_source_texts, guard_metric_wording,
                               guard_public_deadlines, metric_link, question_key,
                               review_contact_inference, unique_open_questions)
 from .draft_wording import SENDABLE_INSTRUCTION, WORDING_GUIDANCE, guard_decision_wording
@@ -176,7 +177,7 @@ def guard_public_wording(value, packet, *, deadline_sources=None):
     return guard_decision_wording(value, packet) or scope_changed or time_changed
 
 
-def round_deadline_sources(goal, public, state, original_size):
+def _round_user_statements(goal, public, state, original_size):
     from .report_followups import split_report_quote
     goal_text = split_report_quote(goal)[2]
     # Search only the original context for this task, even if an interjection
@@ -186,6 +187,11 @@ def round_deadline_sources(goal, public, state, original_size):
                      if public[i]['role'] == 'user' and public[i]['content'] == goal_text), original_size)
     words = [goal_text, state['brief'].get('answers', '')]
     words.extend(msg['content'] for msg in public[start_at:] if msg.get('role') == 'user')
+    return words
+
+
+def round_deadline_sources(goal, public, state, original_size):
+    words = _round_user_statements(goal, public, state, original_size)
     return deadline_source_texts(words, state.get('sources'), state.get('evidence'))
 
 
@@ -214,7 +220,16 @@ def _call(stage, label, connection, packet, instruction, before_step, after_step
     # A model may still ignore the prompt. Do not publish its unsupported claim
     # that an unavailable external operation or human review was performed.
     value = _member_output(output, label, skip)
-    if guard_public_wording(value, packet, deadline_sources=deadline_sources):
+    changed = guard_public_wording(value, packet, deadline_sources=deadline_sources)
+    if stage == 'clarifier' or stage.startswith('quick_'):
+        from .quick_answers import final_quick_text
+        key = 'quick_reply' if stage == 'clarifier' else 'reply'
+        revised = final_quick_text(value.get(key))
+        if revised != value.get(key):
+            value['original_reply'] = value[key]
+            value[key] = revised
+            changed = True
+    if changed:
         output = _json(value)
     after_step(stage, output)
     return value
@@ -334,6 +349,8 @@ def prepare_brief(context, connections, state, before_step, after_step):
 需要多方分析、权衡、资料核验、执行工具，或有重要约束的需求使用 discussion，整理用户目标，
 优先提出会实质改变建议的关键补问。例如缩写有多种意思、不同意思会改变建议时，先用一句话向用户问清。
 直接称呼用户为“你”，问题紧扣对方刚说的内容。明确区分用户说过的内容、假设和未知项，不替用户选择偏好。
+quick_reply 请在输出前核对首句与算式、最终推荐是否一致；有明确一句话要求时只给核对后的答案。
+若只问两种报价中选哪一个、便宜多少，可用“选…，比…便宜…元”直接写出实际选择和差价。
 只输出 {"mode":"quick或discussion", "quick_reply":"", "goal":"", "metrics":"", "constraints":"",
 "preferences":"", "assumptions":"", "unknowns":"", "questions":["..."]}。
 没有未知项时 unknowns 填空字符串 ""。questions 是数组，只写最多1个会实质影响判断的问题；没有补问时填 []。discussion 的说明只是模型草稿，不代表用户已确认。'''
@@ -420,6 +437,8 @@ def quick_member_reply(context, prior, connection, role, label, before_step, aft
     prompt = '''你是群聊中的一位 AI 成员。自然、简短地回应用户最后一条消息；不要介绍职责或套模板。
 先回答对方实际问的事，用一两句说出一个有用的判断或下一步。群里有人回答过时只补充自己能推进的一点；
 需要对方选择时再问一个具体问题。只接实际出现过的观点，不冒充其他成员。不要声称执行了不可用的工具。
+用户只要一句话时，直接给核对后的一句结论。推荐须与自己的最终计算一致。
+若只问两种报价中选哪一个、便宜多少，可用“选…，比…便宜…元”直接写出实际选择和差价。
 只输出 JSON 对象 {"reply":"你的回复"}。'''
     def validated_after(stage, output):
         value = _parse(output, label)
@@ -823,7 +842,7 @@ def _conflict_notice(conflicts, evidence):
 
 def run_decision(context, connections, state, before_step, after_step, persist, *,
                  before_discussion=None, prepare_optional=None, skip_optional=None, skip_step=None,
-                 parallel_analysis=False, allow_extra_round=None, before_batch=None,
+                 parallel_analysis=False, allow_extra_round=None, has_pending_interjections=None, before_batch=None,
                  restart=None, checkpoint=None, reuse_response=None, round_goal=None):
     if state.get('version') != VERSION or state.get('phase') != 'confirmed':
         raise ProviderError('问题说明尚未确认，本轮不能开始独立分析。')
@@ -1058,7 +1077,19 @@ new_evidence 可用 {"source":"U2","quote":"逐字原文","scope":"适用范围"
                            'finding_id': a['finding_id'], 'content': a['reason']} for a in answers)
         persist(state)
 
-    important_new = [r for r in responses if r['important_new_evidence']]
+    flagged = [r for r in responses if r['important_new_evidence']]
+    if restart.get('stage') in ('extra_review', 'extra_response'):
+        # Honor the actual selected trigger when resuming; older checkpoints
+        # scheduled the first flagged answer without removing repeated quotes.
+        scheduled = state.get('_extra_review_candidates')
+        important_new = [r for r in flagged if scheduled is None or r['finding_id'] in scheduled]
+    else:
+        important_new = additional_review_candidates(responses, findings, state['evidence'])
+        # Preserve an already warranted opportunity for peers to consider a
+        # newer user message that arrived during the last response.
+        if flagged and not important_new and (pending_user_messages or
+                (has_pending_interjections and has_pending_interjections())):
+            important_new = flagged
     if restart.get('stage') == 'synthesizer':
         pass  # Optional review already ran or was skipped before this checkpoint.
     elif important_new and (restart.get('stage') in ('extra_review','extra_response')
@@ -1070,6 +1101,7 @@ new_evidence 可用 {"source":"U2","quote":"逐字原文","scope":"适用范围"
                           if p['id'] == target['reviewer'] and p['id'] != author['id']), None)
                     or next(p for p in state['participants'] if p['id'] != author['id']))
         state['phase'] = 'extra_review'
+        state['_extra_review_candidates'] = [r['finding_id'] for r in important_new]
         persist(state)
         if prepare_optional and restart.get('stage') != 'extra_response':
             prepare_optional('extra_review', reviewer)
@@ -1105,6 +1137,7 @@ new_evidence 可用 {"source":"U2","quote":"逐字原文","scope":"适用范围"
         elif skip_step:
             skip_step('extra_response')
         state['extra_round'] = {'trigger': item, 'reviews': extra, 'responses': extra_responses}
+        state.pop('_extra_review_candidates', None)
         if any(r['important_new_evidence'] for r in extra_responses) or len(important_new) > 1:
             state['unresolved'].append('已达到最多一轮追加讨论；其余重要新依据需在下一步核查。')
         state['stop_reason'] = ('已完成一轮追加核验与回应，达到追加轮次上限。' if extra else
@@ -1135,6 +1168,8 @@ new_evidence 可用 {"source":"U2","quote":"逐字原文","scope":"适用范围"
     state['phase'] = 'synthesis'
     persist(state)
     new_messages = discussion_step('synthesizer')
+    last_user_text = next((turn['content'] for turn in reversed(public) if turn.get('role') == 'user'), '')
+    short_delivery = requests_short_answer(last_user_text)
     summary_prompt = '''用用户最后澄清的意思回答原问题。更新早先的假设，不把缺乏依据的猜测当成用户的打算。
 引用截止时间时逐字核对本轮用户发言或所选材料。时间不清楚时指出应向谁核实哪一部分，不举材料以外的具体日期作类比。
 不要沿用核验标出的 unproven_metric_link。对综合阶段新增的跨指标推断，也要在顶层填写 metric_link
@@ -1152,12 +1187,13 @@ unknowns 只列仍待确认的问题，部分回答时保留尚未解决的部�
 final_opinions 仅包含实际回应质疑的成员，不能把未回应者的初始意见当成其最终立场或认同。
 若 unlinked_review_counts 中有记录，这些核验未能对应可用主张，不能归到任何人名下或据此推断共识。
 独立建议不同但无人提出质疑时仍应反映这些不同建议及未解决的取舍。输出 {"recommendation":"...",
-"conditions":["..."],"basis":[{"text":"...","status":"supported|refuted|unverified|inference",
+"conditions":["..."],"basis":[{"text":"...","status":"user_stated|supported|refuted|unverified|inference",
 "claim_id":"P1C1","evidence_ids":["E1"]}],"options":[{"name":"方案名称","tradeoffs":"优点与代价",
 "conditions":"适用条件和未知项"}],"next_steps":["..."],"unknowns":["..."]}。
 只有讨论了具体可选方案时才列出 options；对观念讨论或没有可比较方案时返回空数组。
 比较须反映讨论中的条件与未决问题，不得把推断写成已核实事实。
-没有对应核验记录的依据必须标为 inference 或 unverified，evidence_ids 留空。
+主要依据按对当前建议的重要性排序。用户在本轮明确给出的报价、取舍或纠正若直接决定建议，优先逐字引用其最新原话中的完整陈述句，标为 user_stated。
+此项只表明用户提供了该信息。保留限定、否定和条件，不要把推导的结果或外部事实的真实性算作用户原话。没有用户原话或对应核验记录的依据标为 inference 或 unverified。
 claim_id 可省略。标为 supported 或 refuted 时，优先给出实际受核验的主张编号，
 status 和 evidence_ids 必须与该主张的核验记录相符，系统将展示该主张原文。
 若省略 claim_id，text 必须逐字使用对应被核验的主张原文，不得改写或扩大范围。
@@ -1165,6 +1201,17 @@ status 和 evidence_ids 必须与该主张的核验记录相符，系统将展�
     if discussion_has_updates:
         summary_prompt += ('\n将 brief 的每项假设、未知项和补问与用户后续发言对照。仍会影响判断且尚未回答的部分'
                            '逐项保留在 unknowns；日常插话或对其他事项的回答不能解决这些问题。')
+    synthesis_brief = state['brief']
+    if short_delivery:
+        summary_prompt += ('\n用户要简短交付。recommendation 直接给出结论和决定性理由；如要求转发，把限定句数的成稿'
+                           '放进 sendable_text，省去转发说明及重复的下一步。逐项问：在用户最新明确的标准下，'
+                           '这个未知量的哪种答案会改变选择？仅把能这样说明的缺口列入 unknowns。'
+                           '保留真实分歧、限制和可能改变可行性的风险。模型曾猜测的比较维度本身不构成新的待办。')
+        if state.get('brief_user_confirmed') is False:
+            # The clarifiers' speculative list predates the user's chosen scope.
+            # Their actual questions, the user's replies, all analyses and all
+            # reviewed risks remain available when checking feasibility.
+            synthesis_brief = {key: value for key, value in synthesis_brief.items() if key not in ('assumptions', 'unknowns')}
     preference_context = {}
     candidates = {}
     if public != original and public[:len(original)] == original:
@@ -1182,7 +1229,7 @@ status 和 evidence_ids 必须与该主张的核验记录相符，系统将展�
                                '在 unchanged_after 对象里以主张编号为键，只列出未改变该取舍的后续用户消息编号。'
                                '跟进措辞或另外追问不推翻已定取舍。后续撤回、更改、部分回答或仍有争议时保留未决。')
     value = call('synthesizer', '整理讨论结果', 'synthesizer',
-                 {**preference_context, 'conversation': public, 'brief': state['brief'], 'analyses': analyses, 'reviews': findings,
+                 {**preference_context, 'conversation': public, 'brief': synthesis_brief, 'analyses': analyses, 'reviews': findings,
                   'responses': responses, 'final_opinions': state['final_opinions'],
                   'conflicting_claim_groups': [basis['claim_ids'] for basis in conflicting_basis],
                   'unlinked_review_counts': state.get('unlinked_review_counts', {}),
@@ -1228,6 +1275,8 @@ status 和 evidence_ids 必须与该主张的核验记录相符，系统将展�
             'tradeoffs': _text(item.get('tradeoffs', ''), '方案权衡', 1000, required=True),
             'conditions': _text(item.get('conditions', ''), '方案条件', 1000),
         })
+    from .user_basis import basis_quote, recorded_user_basis
+    user_statements = _round_user_statements(round_goal or original[-1]['content'], public, state, min(len(original), len(public)))
     state['summary']['basis'] = list(conflicting_basis)
     for item in _items(value.get('basis', []), '依据摘要', 12):
         if isinstance(item, str):
@@ -1240,11 +1289,26 @@ status 和 evidence_ids 必须与该主张的核验记录相符，系统将展�
             basis = {'text': _text(item.get('text', ''), '依据摘要', 1000, required=True),
                      'status': item.get('status', 'unverified'),
                      'evidence_ids': _items(item.get('evidence_ids', []), '依据编号', 8)}
-            if (basis['status'] not in ('supported', 'refuted', 'unverified', 'inference')
+            if (basis['status'] not in ('supported', 'refuted', 'unverified', 'inference', 'user_stated')
                     or any(not isinstance(ref, str) for ref in basis['evidence_ids'])):
                 raise ProviderError('依据摘要格式无效，本轮未标记完成。')
             known_ids = {entry['id'] for entry in state['evidence']}
             basis['evidence_ids'] = list(dict.fromkeys(ref for ref in basis['evidence_ids'] if ref in known_ids))
+            if basis['status'] == 'user_stated':
+                # Resolve the actual U source ourselves; model-supplied E IDs do
+                # not demonstrate that a user made this statement.
+                basis['status'], basis['evidence_ids'] = 'unverified', []
+                quote = basis_quote(basis['text'], user_statements)
+                sources = [ref for ref, src in source_map.items() if ref.startswith('U')
+                           and src['content'] in user_statements and basis_quote(basis['text'], [src['content']]) == quote]
+                existing = recorded_user_basis(basis, state['evidence'], user_statements)
+                if existing['status'] == 'user_stated':
+                    basis = existing
+                elif quote and len(sources) == 1:
+                    refs = _evidence([{'source': sources[0], 'quote': quote, 'scope': '用户在本轮提供的信息，外部真实性未经独立核实。'}],
+                                     state, source_map)
+                    if refs:
+                        basis.update(status='user_stated', text=quote, evidence_ids=refs)
             if 'claim_id' in item:
                 claim_id = item['claim_id']
                 candidates = {claim_id} if isinstance(claim_id, str) and claim_id in claims else set()
@@ -1269,7 +1333,7 @@ status 和 evidence_ids 必须与该主张的核验记录相符，系统将展�
                     basis['evidence_ids'] = [ref for ref in basis['evidence_ids'] if ref in matching_ids]
         else:
             raise ProviderError('依据摘要格式无效，本轮未标记完成。')
-        state['summary']['basis'].append(basis)
+        state['summary']['basis'].append(recorded_user_basis(basis, state['evidence'], user_statements))
     # Keep the original brief available for comparison. After an interjection,
     # the synthesis identifies which parts remain open under the latest terms.
     brief_notes = []
@@ -1280,7 +1344,7 @@ status 和 evidence_ids 必须与该主张的核验记录相符，系统将展�
             brief_notes.append(('用户尚未确定：' if key == 'unknowns' else '待核实假设：') + state['brief'][key])
     if not state['brief'].get('answers'):
         brief_notes.extend('用户未回答：' + question for question in state['brief'].get('questions', []))
-    if discussion_has_updates:
+    if discussion_has_updates or (short_delivery and state.get('brief_user_confirmed') is False):
         state['initial_brief_notes'] = brief_notes
     else:
         state['unresolved'].extend(brief_notes)
@@ -1301,7 +1365,7 @@ status 和 evidence_ids 必须与该主张的核验记录相符，系统将展�
 
 
 BASIS_LABELS = {'supported': '资料支持（模型判断）', 'refuted': '资料反驳（模型判断）',
-                'unverified': '暂无法核实', 'inference': '模型推断'}
+                'unverified': '暂无法核实', 'inference': '模型推断', 'user_stated': '用户提供（未经外部核实）'}
 
 
 def _basis_line(item):
@@ -1343,12 +1407,20 @@ def report_references(state):
     claims = {c['id']: c['text'] for a in state.get('analyses', []) if isinstance(a, dict)
               for c in a.get('claims', []) if isinstance(c, dict) and isinstance(c.get('id'), str)
               and isinstance(c.get('text'), str)}
+    reviews = state.get('reviews', []) + (state.get('extra_round') or {}).get('reviews', [])
+    refuting_ids = {ref for review in reviews if isinstance(review, dict) and review.get('verdict') == 'refuted'
+                    for ref in review.get('evidence_ids', [])}
     for item in (state.get('summary') or {}).get('basis', []):
         if (isinstance(item, dict) and item.get('status') in BASIS_LABELS and isinstance(item.get('text'), str)
                 and item.get('evidence_ids')):
-            refs.append({'section': '主要依据', 'line': _basis_line(item), 'ids': item['evidence_ids']})
+            row = {'section': '主要依据', 'line': _basis_line(item), 'ids': item['evidence_ids']}
+            if item.get('evidence_by_verdict'):
+                row['basis_kind'] = 'conflict'
+            elif item['status'] == 'user_stated' and refuting_ids.intersection(item['evidence_ids']):
+                row['basis_kind'] = 'correction'
+            refs.append(row)
     finding_sources = {}
-    for finding in state.get('reviews', []) + (state.get('extra_round') or {}).get('reviews', []):
+    for finding in reviews:
         # Archived decisions may lack fields used by the current report layout.
         # Their recorded text remains readable without attaching a guessed citation.
         try:

@@ -265,7 +265,7 @@
         const parts = key.replace(/\r\n?/g, "\n").split("\n");
         const id = row.section + "\n" + parts[0];
         if (!references.has(id)) references.set(id, []);
-        references.get(id).push({line: row.line, entries, suffix, parts});
+        references.get(id).push({basisKind: row.basis_kind, line: row.line, entries, suffix, parts});
       }
     }
     return references;
@@ -451,7 +451,7 @@
     return before.replace(/(?:可(?:以)?(?:原样发送|直接发送|单独复制这(?:一)?行)|(?:可以|你可以|直接)(?:这样|这么)问)[：:]\s*$/u, "").trimEnd();
   }
 
-  function reportPreview(decision, cited, draft) {
+  function reportPreview(decision, cited, draft, compact) {
     const preview = node("dl", "report-preview");
     const add = (title, content) => {
       if (!content) return;
@@ -459,15 +459,23 @@
       value.append(content);
       preview.append(node("dt", "", title), value);
     };
-    if (decision.participants?.length && Array.isArray(decision.final_opinions)) add("成员意见", opinionPreview(decision));
+    if (decision.participants?.length && Array.isArray(decision.final_opinions)) {
+      const opinions = opinionPreview(decision);
+      if (compact) {
+        const details = node("details");
+        details.append(node("summary", "", "查看各成员支持的方案"), opinions);
+        add("成员意见", details);
+      } else add("成员意见", opinions);
+    }
     const firstText = items => Array.isArray(items) && items.find(item => typeof item === "string" && item.trim());
     const condition = firstText(decision.summary.conditions);
     const next = withoutTrailingDraft(firstText(decision.summary.next_steps), draft);
-    if (condition) add("成立条件", blocks(condition.split("\n")));
-    if (next) add("下一步", blocks(next.split("\n")));
+    if (condition && !compact) add("成立条件", blocks(condition.split("\n")));
+    if (next && !compact) add("下一步", blocks(next.split("\n")));
     // Use an actual matched report citation. A member's stance alone provides no source link.
     if (cited.length) {
-      const first = cited[0];
+      const first = cited.find(row => row.basisKind === "conflict")
+        || cited.find(row => row.basisKind === "correction") || cited[0];
       const evidence = node("div");
       appendInline(evidence, first.line);
       evidence.append(...first.entries.map(sourceDetail));
@@ -502,11 +510,15 @@
             if (draft) legacy.append(draftCard(draft));
             return legacy;
           }
-          const result = blocks(withoutTrailingDraft(advice, draft).split("\n"));
+          const draftFirst = Boolean(draft && decision.draft_first);
+          const result = draftFirst ? document.createDocumentFragment() : blocks(withoutTrailingDraft(advice, draft).split("\n"));
           if (draft) result.append(draftCard(draft));
           const cited = [];
-          const full = blocks(remainder.split("\n"), 0, references, cited);
-          const preview = reportPreview(decision, cited, draft);
+          const full = blocks((draftFirst ? source : remainder).split("\n"), 0, references, cited);
+          const opinions = decision.final_opinions || [];
+          const compact = draftFirst && opinions.length === decision.participants?.length &&
+            opinions.every(opinion => opinion.stance === "support");
+          const preview = reportPreview(decision, cited, draft, compact);
           if (preview.children.length) result.append(preview);
           const detail = node("details", "report-details");
           detail.open = expanded;
