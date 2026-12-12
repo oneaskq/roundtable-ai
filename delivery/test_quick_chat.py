@@ -195,6 +195,48 @@ class QuickChatTests(TestCase):
         self.assertFalse(concise_group_reply('一句话就好。', [wrong_sum, wrong_sum]))
 
     @patch('delivery.decision_team_engine.generate_reply')
+    def test_checked_package_breakdown_can_stay_in_member_detail(self, generate):
+        from .team_views import serialize_run
+        with_math = '选甲店，24张共106元（90元20张加4张×4元），比乙店的120元便宜14元。'
+        plain = '选甲店，24张共106元，比乙店的120元便宜14元。'
+        generate.side_effect = [json.dumps({'mode': 'quick', 'quick_reply': with_math}), json.dumps({'reply': plain})]
+        self.start('改成24张，哪家便宜、差多少，一句话就好。', count=2)
+        process_next_run()
+        run = TeamRun.objects.get()
+        result = serialize_run(run)
+        self.assertEqual(result['decision']['concise_reply'], plain)
+        self.assertEqual([entry['content'] for entry in result['discussion']], [with_math, plain])
+        self.assertEqual(Message.objects.get(pk=run.decision_state['result_message_id']).content, plain)
+        self.assertEqual(run.calls_used, 2)
+
+    def test_incompatible_or_unchecked_package_explanations_remain_separate(self):
+        from .quick_answers import concise_group_reply, final_quick_text
+        plain = '选甲店，24张共106元，比乙店的120元便宜14元。'
+        priced = lambda formula: plain.replace('106元', '106元（' + formula + '）')
+        goal = '一句话回答。'
+        for unknown in ('按会员价', '90元20张加4张×4元，若免配送费', '90元20张加4份×4元'):
+            self.assertFalse(concise_group_reply(goal, [plain, priced(unknown)]))
+            self.assertEqual(final_quick_text(priced(unknown)), priced(unknown))
+        for invalid in ('90元20张加4张×5元', '90元19张加4张×4元'):
+            self.assertFalse(concise_group_reply(goal, [plain, priced(invalid)]))
+            self.assertIn('待确认', final_quick_text(priced(invalid)))
+        # Both equations give 24 items and 106 yuan but describe different contracts.
+        with_math = priced('90元20张加4张×4元')
+        self.assertFalse(concise_group_reply(goal, [with_math, priced('100元22张加2张×3元')]))
+        self.assertFalse(concise_group_reply(goal, [with_math, plain.replace('甲店', '丙店')]))
+        ascii_math = plain.replace('106元', '106元(90元20张+4张*4元)')
+        self.assertEqual(concise_group_reply(goal, [plain, ascii_math]), plain)
+        self.assertFalse(concise_group_reply('改成22张，一句话就好。', [plain, with_math]))
+        only_chosen_price = '24张选甲店，106元（90元20张+4张×4元），省14元。'
+        only_other_price = '选甲店，比乙店130元便宜14元。'
+        self.assertFalse(concise_group_reply(goal, [only_chosen_price, only_other_price, '24张选甲店，省14元。']))
+        for invalid in ('24张选甲店，22张共106元，比乙店120元便宜14元。',
+                        '选甲店，24张共106元，比甲店120元便宜14元。',
+                        '选乙店：22张时乙店120元。等等，22张应选甲店，22张共106元，比乙店的120元便宜18元。'):
+            self.assertIn('待确认', final_quick_text(invalid))
+            self.assertFalse(concise_group_reply(goal, [final_quick_text(invalid)] * 2))
+
+    @patch('delivery.decision_team_engine.generate_reply')
     def test_ordinary_followup_keeps_referent_for_the_first_member(self, generate):
         self.message.content = '给我两个名字'
         self.message.save(update_fields=['content'])

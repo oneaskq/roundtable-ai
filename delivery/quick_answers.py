@@ -4,7 +4,8 @@ from decimal import Decimal
 
 
 _TARGET = r'(?:[A-Za-z0-9\u4e00-\u9fff·]{1,16})'
-_QUANTITY = r'\d+(?:张|份|件|本|个|台|盒|包|套|人|组|页|次|晚|天|小时|公斤|千克|升|米)'
+_UNIT = r'(?:张|份|件|本|个|台|盒|包|套|人|组|页|次|晚|天|小时|公斤|千克|升|米)'
+_QUANTITY = r'\d+' + _UNIT
 _CHOICE = re.compile(r'^(?:(?:推荐|建议|应该|应|优先)(?:选择|选)|选择|选)(?P<target>' + _TARGET + r')(?=[：:，,。.!！\s]|$)')
 _CORRECTION = re.compile(r'(?<=[。！？!?\n])\s*(?:等等|等一下|不对|说错了|更正(?:一下)?|我改口|重新算了一下)[，,:：。]\s*')
 _CONDITIONAL = re.compile(r'如果|假如|若|前提|除非|取决于|另(?:外|一种)|分别|可能|不一定|否则|反例|例如|假设|相比之下'
@@ -16,7 +17,7 @@ _BAD_DIFFERENCE = '这条回复的报价与差额不一致，成员的最终建�
 def final_quick_text(text):
     if not isinstance(text, str):
         return text
-    comparison = _PRICE_CHOICE.fullmatch(re.sub(r'[ \t]+', '', text.strip()))
+    comparison = _price_choice(re.sub(r'[ \t]+', '', text.strip()))
     if comparison and not _consistent_prices(comparison):
         return _BAD_DIFFERENCE
     if not (first := _CHOICE.match(text.strip())):
@@ -28,7 +29,7 @@ def final_quick_text(text):
     markers = list(_CORRECTION.finditer(text))
     if len(markers) != 1:
         sentences = [part.strip() for part in re.split(r'[。！!]', text) if part.strip()]
-        choices = [_PRICE_CHOICE.fullmatch(part) for part in sentences]
+        choices = [_price_choice(part) for part in sentences]
         if len(choices) > 1 and all(choices):
             targets = {choice['target'] for choice in choices}
             quantities = {choice['qty1'] or choice['qty2'] for choice in choices}
@@ -50,23 +51,47 @@ def final_quick_text(text):
                for part in clauses[index + 1:]):
             return _UNSETTLED
         start = text.find(clause.strip(), markers[0].end())
-        return text[start:].strip()
+        # The corrected sentence can still contain an invalid total or delta.
+        return final_quick_text(text[start:].strip())
     return text
 
 
 _ONE_SENTENCE = re.compile(r'(?:^|[。！？!?，,；;\s])(?:请|麻烦)?(?:只(?:要|用|需|说|给)?|用)?一句(?:话)?'
                             r'(?:就好|即可|就行|回答|告诉我|说清楚?|概括|总结|答复|[。！？!?，,：:\s]*$)')
 _SEPARATE = re.compile(r'(?:不要|不用|别|不必|无需|不想|不希望)[^。！？!?，,\n]{0,8}一句|分别|各自|逐一|逐个|每位|每人|各位都')
+_REQUESTED_QUANTITY = re.compile(r'(?:^|[。！？!?，,；;\s])(?:如果|假如)?(?:改成|改为|只印|现在要|实际需要|这次要)\s*'
+                                 r'(' + _QUANTITY + r')(?:呢|时|的话)?(?=$|[。！？!?，,；;\s])')
 _AMOUNT = r'\d+(?:\.\d+)?'
+# Only recognize a stated package price/count plus a counted per-item charge.
+# Other parentheses may carry conditions or discounts and remain substantive.
+_MONEY = r'\d{1,10}(?:\.\d{1,4})?'
+_PACKAGE = (r'（(?P<base_price>' + _MONEY + r')元(?:含)?(?P<included>\d{1,8})(?P<unit>' + _UNIT + r')'
+            r'(?:[，,]?(?:加印|另加|加)|\+)(?P<extra>\d{1,8})(?P=unit)[×*](?P<unit_price>' + _MONEY + r')元）')
 _PRICE_CHOICE = re.compile(
     r'(?:(?P<qty1>' + _QUANTITY + r')(?:时)?[，,]?)?(?:建议|推荐|应该|应)?(?:选择|选)(?P<target>' + _TARGET + r')[：:，,]'
-    r'(?:(?P<qty2>' + _QUANTITY + r')?(?:共|总价|合计)?(?P<price>' + _AMOUNT + r')元[，,])?'
+    r'(?:(?P<qty2>' + _QUANTITY + r')?(?:共|总价|合计)?(?P<price>' + _AMOUNT + r')元(?:' + _PACKAGE + r')?[，,])?'
     r'(?:比(?P<other>[A-Za-z\u4e00-\u9fff·]{1,16}?)(?:的)?(?:(?P<other_price>' + _AMOUNT + r')元)?)?'
     r'(?:可|能)?(?:省下?|便宜|少花|节省)(?P<saving>' + _AMOUNT + r')元[。.!！]?'
 )
 
 
+def _price_choice(text):
+    # Normalize balanced ASCII parentheses solely for matching the grammar.
+    return _PRICE_CHOICE.fullmatch(re.sub(r'\(([^()（）\n]{1,80})\)', r'（\1）', text))
+
+
 def _consistent_prices(comparison):
+    if (comparison['target'] == comparison['other'] or
+            comparison['qty1'] and comparison['qty2'] and comparison['qty1'] != comparison['qty2']):
+        return False
+    if comparison['included']:
+        count = int(comparison['included']) + int(comparison['extra'])
+        quantity = str(count) + comparison['unit']
+        if any(q and q != quantity for q in (comparison['qty1'], comparison['qty2'])):
+            return False
+        price = Decimal(comparison['base_price']) + int(comparison['extra']) * Decimal(comparison['unit_price'])
+        if price != Decimal(comparison['price']):
+            return False
     return (not comparison['other_price'] or not comparison['price'] or
             Decimal(comparison['other_price']) - Decimal(comparison['price']) == Decimal(comparison['saving']))
 
@@ -80,8 +105,14 @@ def concise_group_reply(goal, answers):
     normalized = [re.sub(r'[ \t]+', '', text.strip()) for text in answers]
     if any(re.search(r'[。！？!?]\s*\S|\n', text) for text in normalized):
         return ''
-    parsed = [_PRICE_CHOICE.fullmatch(text) for text in normalized]
+    parsed = [_price_choice(text) for text in normalized]
     if any(item and not _consistent_prices(item) for item in parsed):
+        return ''
+    requested = set(_REQUESTED_QUANTITY.findall(request))
+    if requested and any({quantity} != requested for item in parsed if item
+                         for quantity in (item['qty1'], item['qty2']) if quantity):
+        return ''
+    if any(item and item['included'] and not (item['qty1'] or item['qty2']) for item in parsed):
         return ''
     if len({text.rstrip('。.!！') for text in normalized}) == 1:
         return answers[0]
@@ -89,13 +120,16 @@ def concise_group_reply(goal, answers):
         return ''
     fields = [item.groupdict() for item in parsed]
     for row in fields:
-        quantities = {q for q in (row.pop('qty1'), row.pop('qty2')) if q}
-        if len(quantities) > 1 or row['target'] == row['other']:
-            return ''
-        row['quantity'] = next(iter(quantities), None)
+        row['qty1'] = row['qty1'] or row['qty2']
+        row['qty2'] = None
+    combined = {}
     for key in fields[0]:
-        if len({row[key] for row in fields if row[key] is not None}) > 1:
+        values = {row[key] for row in fields if row[key] is not None}
+        if len(values) > 1:
             return ''
+        combined[key] = next(iter(values), None)
+    if not _consistent_prices(combined):
+        return ''
     return min(answers, key=len)
 
 
