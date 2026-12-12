@@ -8,7 +8,7 @@
   <meta name="theme-color" content="#ffffff">
   <meta name="referrer" content="no-referrer">
   <title>圆桌 · 把目标交给团队</title>
-  <link rel="stylesheet" href="{% static 'app.css' %}?v=0.28.4">
+  <link rel="stylesheet" href="{% static 'app.css' %}?v=0.30.0">
   <link rel="icon" type="image/svg+xml" href="{% static 'favicon.svg' %}">
   <link rel="stylesheet" href="{% static 'report-followup.css' %}?v=0.28.1">
   <script src="{% static 'report-followup.js' %}?v=0.26.0" defer></script>
@@ -16,11 +16,12 @@
   <script src="{% static 'sources.js' %}?v=0.28.1" defer></script>
   <link rel="stylesheet" href="{% static 'discussion-status.css' %}?v=0.28.1">
   <script src="{% static 'discussion-timing.js' %}?v=2" defer></script>
-  <script src="{% static 'discussion-presentation.js' %}?v=0.28.3" defer></script>
+  <script src="{% static 'discussion-presentation.js' %}?v=0.30.0" defer></script>
   <script src="{% static 'delivery-intent.js' %}?v=0.25.1" defer></script>
   <script src="{% static 'conversation-outline.js' %}?v=1" defer></script>
   <script src="{% static 'model-settings.js' %}?v=0.28.1" defer></script>
-  <script src="{% static 'app.js' %}?v=0.29.0" defer></script>
+  <script src="{% static 'composer-drafts.js' %}?v=1" defer></script>
+  <script src="{% static 'app.js' %}?v=0.30.0" defer></script>
 </head>
 <body>
   <div class="csrf-holder" hidden>{% csrf_token %}</div>
@@ -149,7 +150,6 @@
           </div>
         </div>
         <div id="messages" class="messages" aria-live="polite"></div>
-        <article id="live-draft" class="message assistant live-draft" hidden><p id="live-draft-label" class="live-draft-label"></p><div id="live-draft-content" class="message-content" aria-live="off"></div></article>
         <div id="reply-feedback" class="reply-feedback" role="status" aria-live="polite" hidden><p id="reply-feedback-text"></p><div class="reply-actions"><button type="button" id="request-reply" class="button primary">开始协作</button><button type="button" id="setup-saved-question" class="button primary" aria-controls="composer-options" hidden>去配置模型</button><button type="button" id="retry-pending-submission" class="button" hidden>继续同一次提交</button><button type="button" id="stop-waiting" class="text-button" hidden>停止等待</button><button type="button" id="refresh-conversation" class="text-button">刷新状态</button></div></div>
         <section id="team-progress" class="team-progress" aria-label="团队协作进度" hidden>
           <div class="team-wait-line">

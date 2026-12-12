@@ -12,7 +12,7 @@ from django.test import TestCase
 from delivery.connections import ProviderConnection
 from delivery.decision_team_engine import _parallel_analyses
 from delivery.provider import generate_reply
-from delivery.team_views import execute_team_run
+from delivery.team_runner import execute_team_run
 from .memory_rules import candidates
 from .models import Conversation, DataPolicy, Memory, Message
 from .personal_memory import active_memories, recall
@@ -46,7 +46,7 @@ class PersonalMemoryTests(TestCase):
         run = SimpleNamespace(task=task, input_context=context)
         provider = ProviderConnection('deepseek', 'synthetic-model', 'synthetic-key')
         result = {'choices': [{'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': 'ok'}}]}
-        with patch('delivery.team_views._execute_team_run', side_effect=lambda *_args, **_kwargs:
+        with patch('delivery.team_runner._execute_team_run', side_effect=lambda *_args, **_kwargs:
                    generate_reply(context, connection=provider)), patch('delivery.background.execution_heartbeat'), \
                 patch('delivery.provider._request', return_value=result) as transport:
             execute_team_run(run)

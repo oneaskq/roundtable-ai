@@ -27,7 +27,7 @@ import uuid
 
 from django.conf import settings
 
-from .bundles import BundleError, validate_bundle
+from .bundles import validate_bundle
 
 
 TOOLS = ('python_unittest', 'javascript_check', 'python_stdio')

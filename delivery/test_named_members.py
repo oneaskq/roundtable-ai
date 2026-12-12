@@ -30,7 +30,7 @@ class NamedMembersTests(TestCase):
         # The standard synthesizer is not accepted and must never see this round.
         self.denied = {'deepseek'}
         self.enterContext(patch('delivery.team_config.chat_available', side_effect=lambda c: c.provider not in self.denied))
-        self.enterContext(patch('delivery.team_views.resolve_team', return_value=self.team))
+        self.enterContext(patch('delivery.team_config.resolve_team', return_value=self.team))
         self.revision = team_summary(self.team)['revision']
         self.body = {'background': True, 'client_request_id': str(uuid.uuid4()), 'confirm_cost': True,
                      'expected_team': self.revision, 'workflow': 'decision_v1', 'delivery_mode': 'text',
@@ -170,7 +170,6 @@ class NamedMembersTests(TestCase):
         self.assertEqual(run.max_calls, 14)
 
     def test_usage_examples_match_owner_completed_mode_and_actual_models(self):
-        owner = self.task.owner
         other = get_user_model().objects.create_user(email='other@example.test')
         other_task = Task.objects.create(owner=other, conversation=Conversation.objects.create(owner=other))
         now = timezone.now()

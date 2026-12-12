@@ -7,16 +7,18 @@ from django.contrib.auth import get_user_model, logout as auth_logout
 from django.contrib.sessions.models import Session
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, OperationalError, transaction
-from django.db.models import Exists, F, OuterRef, Q
+from django.db.models import Exists, F, OuterRef, Prefetch, Q, prefetch_related_objects
 from django.http import Http404, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django.utils.crypto import constant_time_compare
 
+from accounts.attempts import attempt_key, blocked, clear_account_attempts, clear_attempt, count_attempt
 from delivery.acceptance_cases import case_revision, normalize_cases
 from delivery.execution import readiness
 from delivery.provider import ProviderError
 
+from .conversation_lock import lock_conversation
 from .deletion import account_fingerprint, identity_key_id, record_deletion
 from .reply_style import parse_style, save_style
 from .personal_memory import enabled as memory_enabled, learn_turn
@@ -95,7 +97,7 @@ def serialize_project(project):
 
 def serialize_conversation(conversation):
     from .sources import sources_revision
-    sources = list(conversation.sources.filter(owner=conversation.owner))
+    sources = list(conversation.sources.filter(owner_id=conversation.owner_id))
     return {"id": str(conversation.id), "title": conversation.title,
             "sources_revision": sources_revision(sources), "sources_count": len(sources),
             "included_sources_count": sum(source.included for source in sources),
@@ -135,29 +137,41 @@ def serialize_artifact(artifact, include_content=False):
     return value
 
 
-def serialize_task(task, detail=False, *, report_messages=None):
-    value = {"id": str(task.id), "conversation_id": str(task.conversation_id), "goal": task.goal,
-             "status": task.status, "created_at": timestamp(task.created_at), "updated_at": timestamp(task.updated_at),
-             "superseded_by": str(task.superseded_by_message_id) if task.superseded_by_message_id else None}
-    if detail:
-        from delivery.team_views import serialize_run
-        from delivery.published_reports import display_report
-        value["runs"] = []
-        for run in task.runs.prefetch_related('steps', 'interjections'):
+def serialize_task(task):
+    return {"id": str(task.id), "conversation_id": str(task.conversation_id), "goal": task.goal,
+            "status": task.status, "created_at": timestamp(task.created_at), "updated_at": timestamp(task.updated_at),
+            "superseded_by": str(task.superseded_by_message_id) if task.superseded_by_message_id else None}
+
+
+def serialize_task_detail(task):
+    return _detailed_tasks([task], task.owner_id)[0]
+
+
+def _detailed_tasks(tasks, owner_id, reports=None):
+    """Load one conversation's runs, steps and owned artifacts in batches."""
+    from delivery.published_reports import report_for_run
+    from delivery.run_presentation import serialize_run
+
+    tasks = list(tasks)
+    prefetch_related_objects(
+        tasks, 'runs__steps', 'runs__interjections', 'events',
+        Prefetch('artifacts', queryset=Artifact.objects.filter(owner_id=owner_id), to_attr='owned_artifacts'),
+    )
+    results = []
+    for task in tasks:
+        value = serialize_task(task)
+        value['runs'] = []
+        for run in task.runs.all():
             public = serialize_run(run)
-            value["runs"].append(public)
-            if report_messages is not None and run.workflow == 'decision_v1' and run.status == 'completed':
-                state = run.decision_state
-                message = report_messages.get(state.get('result_message_id'))
+            value['runs'].append(public)
+            if reports and run.workflow == 'decision_v1' and run.status == 'completed':
+                message = reports.get(run.decision_state.get('result_message_id'))
                 if message:
-                    if state.get('response_kind') in ('quick_group', 'direct_member'):
-                        from delivery.quick_answers import quick_transcript
-                        message['content'] = quick_transcript(message['content'], public['decision'].get('concise_reply'))
-                    else:
-                        message['content'] = display_report(message['content'], state.get('summary'), public['decision'].get('summary'))
-        value["events"] = [serialize_event(e) for e in task.events.all()]
-        value["artifacts"] = [serialize_artifact(a) for a in task.artifacts.filter(owner=task.owner)]
-    return value
+                    message['content'] = report_for_run(message['content'], run, public_decision=public['decision'])
+        value['events'] = [serialize_event(e) for e in task.events.all()]
+        value['artifacts'] = [serialize_artifact(a) for a in task.owned_artifacts]
+        results.append(value)
+    return results
 
 
 def serialize_policy(policy=None):
@@ -187,17 +201,6 @@ def revise_task(task, content):
     if not changed:
         raise APIError("任务状态刚刚发生变化，请刷新后再补充。", 409)
     task.refresh_from_db()
-
-
-def lock_conversation(owner, conversation_id):
-    """Lock before reading mutable consent, including on SQLite.
-
-    Call inside transaction.atomic(). A no-op write acquires SQLite's write
-    lock; select_for_update also serializes this row on server databases.
-    """
-    if not Conversation.objects.filter(id=conversation_id, owner=owner).update(title=F('title')):
-        raise Http404
-    return Conversation.objects.select_for_update().get(id=conversation_id, owner=owner)
 
 
 def acceptance_execution_state():
@@ -256,8 +259,6 @@ def project_detail(request, project_id):
             serialize_conversation(c) for c in project.conversations.filter(owner=request.user)]})
     data = payload(request)
     if request.method == "DELETE":
-        from accounts.models import LoginAttempt
-        from accounts.views import attempt_key, blocked, count_attempt
         password = data.get("password")
         if data.get("confirm_title") != project.title or not isinstance(password, str) or not password or len(password) > 1024:
             raise APIError("请填写当前密码和完整项目名称以确认删除。")
@@ -274,7 +275,7 @@ def project_detail(request, project_id):
                 count_attempt(key)
                 return JsonResponse({"error": "请填写当前密码和完整项目名称以确认删除。"}, status=400)
             project = get_object_or_404(Project.objects.select_for_update(), id=project_id, owner=user)
-            LoginAttempt.objects.filter(key=key).delete()
+            clear_attempt(key)
             record_deletion('project', project.id)
             project.delete()
         return HttpResponse(status=204)
@@ -397,11 +398,9 @@ def conversation_detail(request, conversation_id):
         expire_queued_runs(conversation_id=conversation.id)
         messages = [serialize_message(m) for m in conversation.messages.all()]
         reports = {m['id']: m for m in messages if m['role'] == 'assistant'}
-        tasks = [serialize_task(t, detail=True, report_messages=reports) for t in conversation.tasks.filter(owner=request.user)]
+        tasks = _detailed_tasks(conversation.tasks.filter(owner=request.user), request.user.pk, reports)
         return JsonResponse({"conversation": serialize_conversation(conversation), "messages": messages, "tasks": tasks})
     if request.method == "DELETE":
-        from accounts.models import LoginAttempt
-        from accounts.views import attempt_key, blocked, count_attempt
         from delivery.models import TeamRun
         data = payload(request)
         if set(data) != {"password", "confirmation"} or data.get("confirmation") != "删除此对话":
@@ -425,7 +424,7 @@ def conversation_detail(request, conversation_id):
                     TeamRun.objects.filter(task__conversation=conversation, task__owner=user,
                                            status__in=["queued", "running"]).exists():
                 raise APIError("此对话仍有任务排队或处理中，请先等待结束或暂停。", 409)
-            LoginAttempt.objects.filter(key=key).delete()
+            clear_attempt(key)
             record_deletion('conversation', conversation.id)
             conversation.delete()
         return HttpResponse(status=204)
@@ -450,7 +449,7 @@ def _save_question(owner, conversation, content, message_id):
                         or previous.content != content or not task):
                     raise APIError("此消息已改变，请刷新对话后继续。", 409)
                 return JsonResponse({"conversation": serialize_conversation(conversation), "message": serialize_message(previous),
-                                     "task": serialize_task(task, detail=True)})
+                                     "task": serialize_task_detail(task)})
         task = conversation.tasks.filter(owner=owner, status__in=["draft", "waiting", "running", "paused"]).first()
         if task and task.status == Task.Status.RUNNING:
             raise APIError("当前任务正在处理，请等待本次处理结束后补充。", 409)
@@ -462,7 +461,7 @@ def _save_question(owner, conversation, content, message_id):
         if acknowledged:
             conversation.save(update_fields=['updated_at'])
             return JsonResponse({"conversation": serialize_conversation(conversation), "message": serialize_message(message),
-                                 "task": serialize_task(acknowledged, detail=True)}, status=201)
+                                 "task": serialize_task_detail(acknowledged)}, status=201)
         from delivery.decision_lifecycle import invalidate_waiting_decisions
         invalidate_waiting_decisions(conversation, owner, '需求已补充，请重新整理问题。')
         if task:
@@ -476,7 +475,7 @@ def _save_question(owner, conversation, content, message_id):
             conversation.title = content[:60]
         conversation.save(update_fields=["title", "updated_at"])
     return JsonResponse({"conversation": serialize_conversation(conversation), "message": serialize_message(message),
-                         "task": serialize_task(task, detail=True)}, status=201)
+                         "task": serialize_task_detail(task)}, status=201)
 
 
 @api_required("POST")
@@ -501,7 +500,7 @@ def edit_message(request, message_id):
             if not task:
                 raise APIError('编辑记录已变化，请刷新对话。', 409)
             return JsonResponse({'replayed': True, 'conversation': serialize_conversation(conversation),
-                                 'message': serialize_message(existing), 'task': serialize_task(task, detail=True)})
+                                 'message': serialize_message(existing), 'task': serialize_task_detail(task)})
         if original.superseded_by_id or original.content != expected:
             raise APIError('这条消息已被修改，请刷新后重新编辑。', 409)
         if content == original.content:
@@ -535,7 +534,7 @@ def edit_message(request, message_id):
         else:
             conversation.save(update_fields=['updated_at'])
         return JsonResponse({'conversation': serialize_conversation(conversation), 'message': serialize_message(new_message),
-                             'task': serialize_task(task, detail=True)}, status=201)
+                             'task': serialize_task_detail(task)}, status=201)
 
 
 @api_required("GET", "POST", "PATCH")
@@ -596,7 +595,7 @@ def overview(request):
 def export_data(user, project=None):
     from .sources import serialize_source
     from delivery.models import TeamRun
-    from delivery.team_views import serialize_run
+    from delivery.run_presentation import serialize_run
     conversations_query = Conversation.objects.filter(owner=user)
     projects_query = Project.objects.filter(owner=user)
     if project is not None:
@@ -612,7 +611,8 @@ def export_data(user, project=None):
         "projects": [serialize_project(p) for p in projects_query],
         "conversations": [serialize_conversation(c) for c in conversations_query],
         "messages": messages, "tasks": [serialize_task(t) for t in tasks_query], "task_events": events,
-        "team_runs": [serialize_run(run) for run in TeamRun.objects.filter(task__in=tasks_query).prefetch_related('steps')],
+        "team_runs": [serialize_run(run) for run in TeamRun.objects.filter(task__in=tasks_query)
+                      .select_related("task").prefetch_related("steps", "interjections")],
         "artifacts": [serialize_artifact(a, include_content=True) for a in Artifact.objects.filter(owner=user, task__in=tasks_query)],
         "sources": [dict(serialize_source(source, include_content=True), conversation_id=str(source.conversation_id))
                     for source in SourceMaterial.objects.filter(owner=user, conversation__in=conversations_query)],
@@ -675,8 +675,6 @@ def policy(request):
 def deletion_requests(request):
     if request.method == "GET":
         return JsonResponse({"deletion_requests": [serialize_deletion_request(d) for d in DeletionRequest.objects.filter(user=request.user)]})
-    from accounts.models import LoginAttempt
-    from accounts.views import attempt_key, blocked, count_attempt
     data = payload(request)
     password = data.get("password")
     if data.get("confirm") is not True or not isinstance(password, str) or not password or len(password) > 1024:
@@ -687,7 +685,7 @@ def deletion_requests(request):
     if not request.user.check_password(password):
         count_attempt(key)
         raise APIError("请明确确认注销申请并填写正确的当前密码。")
-    LoginAttempt.objects.filter(key=key).delete()
+    clear_attempt(key)
     with transaction.atomic():
         item, created = DeletionRequest.objects.get_or_create(user=request.user, status=DeletionRequest.Status.PENDING)
     return JsonResponse({"deletion_request": serialize_deletion_request(item),
@@ -697,8 +695,7 @@ def deletion_requests(request):
 @api_required("POST")
 def delete_account(request):
     """Delete only the authenticated account in the live DB, never backup files."""
-    from accounts.models import DeviceSession, LoginAttempt
-    from accounts.views import attempt_key, blocked, count_attempt
+    from accounts.models import DeviceSession
     from delivery.models import TeamRun
 
     data = payload(request)
@@ -735,10 +732,7 @@ def delete_account(request):
             raise APIError("注销核对记录的密钥不一致，请先处理备份。", 409)
         sessions = DeviceSession.objects.filter(user=user)
         Session.objects.filter(session_key__in=sessions.values_list("session_key", flat=True)).delete()
-        keys = [attempt_key(scope, str(user.pk)) for scope in (
-            "account-deletion", "password-change", "mfa", "mfa-setup", "mfa-enable", "mfa-recovery-rotate")]
-        keys.append(attempt_key("login-email", user.email))
-        LoginAttempt.objects.filter(key__in=keys).delete()
+        clear_account_attempts(user)
         user.delete()
     auth_logout(request)
     return JsonResponse({"ok": True, "receipt": str(receipt.id), "backup_status": "pending",

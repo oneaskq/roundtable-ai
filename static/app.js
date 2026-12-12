@@ -3,18 +3,8 @@
 const $ = (selector) => document.querySelector(selector);
 const state = { user: null, auth: null, view: "roundtable", mode: "login", registrationMode: "open", projects: [], conversations: [], conversation: null, messages: [], tasks: [], dialogHandler: null, viewVersion: 0, authVersion: 0, workspaceVersion: 0 };
 Object.assign(state, { capabilities: null, capabilityError: "", capabilityVersion: 0, conversationRevision: 0, aiConsentFor: null, activeReply: null, activeSave: null, replyFeedback: {}, deliveryMode: "text", participantSelection: null, artifactVersion: 0 });
-state.drafts = new Map();
 state.teamChatDrafts = new Map();
 state.teamChatSending = new Map();
-// A duplicated tab inherits sessionStorage but must have its own writer identity.
-state.draftWriter = crypto.randomUUID();
-state.draftSequence = 0;
-state.draftRevisions = new Map();
-state.draftConflicts = new Map();
-state.draftSaving = new Map();
-state.draftPending = new Map();
-state.draftTimers = new Map();
-state.draftsReady = false;
 state.pendingSubmissions = new Map();
 state.acceptanceEditor = null;
 state.acceptanceStatus = null;
@@ -208,166 +198,9 @@ async function messageSaveReceipt(userId, draftKey, project, content) {
     try { sessionStorage.removeItem(key); } catch { /* In-memory key is cleared. */ }
   }};
 }
-function pendingDraftKey(userId, key) { return `roundtable:pending-draft:${userId}:${key}`; }
-function rememberPendingDraft(userId, key, payload) {
-  try { sessionStorage.setItem(pendingDraftKey(userId, key), JSON.stringify(payload)); } catch { /* Server save remains available. */ }
-}
-function forgetPendingDraft(userId, key, payload) {
-  try {
-    const storageKey = pendingDraftKey(userId, key);
-    const saved = JSON.parse(sessionStorage.getItem(storageKey) || "null");
-    if (!payload || (saved?.writer_id === payload.writer_id && saved?.sequence === payload.sequence)) sessionStorage.removeItem(storageKey);
-  } catch { /* Storage may be unavailable. */ }
-}
-function draftStatus(text = "") {
-  const node = $("#draft-status"); if (!node) return;
-  node.textContent = text; node.hidden = !text;
-}
-function renderDraftConflict() {
-  const panel = $("#draft-conflict");
-  if (!panel) return;
-  const key = state.conversation?.id || "new";
-  panel.hidden = !state.draftConflicts.has(key);
-  if (panel.hidden) { $("#draft-conflict-preview").textContent = ""; return; }
-  const other = state.draftConflicts.get(key);
-  const project = state.projects.find(item => item.id === other?.project_id);
-  const location = key === "new" ? (project?.title || "未归入项目") + "\n" : "";
-  $("#draft-conflict-preview").textContent = location + (other?.content || "（空草稿）");
-}
-function resolveDraftConflict(useLocal) {
-  const key = state.conversation?.id || "new";
-  if (!state.draftConflicts.has(key)) return;
-  const other = state.draftConflicts.get(key);
-  state.draftConflicts.delete(key);
-  state.draftRevisions.set(key, other?.updated_at || null);
-  const pending = state.draftPending.get(key);
-  state.draftPending.delete(key);
-  if (useLocal) {
-    queueDraft(key, state.drafts.get(key) || {text: "", project: ""});
-    void flushDraft(key);
-  } else {
-    forgetPendingDraft(state.user.id, key, pending?.payload);
-    state.drafts.set(key, {text: other?.content || "", project: other?.project_id || ""});
-    restoreDraft(); renderModelControls();
-  }
-  renderDraftConflict();
-  $("#message-input").focus();
-}
-function queueDraft(key, draft) {
-  if (!state.user || !state.draftsReady) return;
-  const userId = state.user.id;
-  const previous = state.draftPending.get(key);
-  const payload = { conversation_id: key === "new" ? null : key, project_id: key === "new" ? draft.project || null : null,
-    content: draft.text, writer_id: state.draftWriter, sequence: ++state.draftSequence,
-    base_revision: previous ? previous.payload.base_revision : state.draftRevisions.get(key) || null };
-  state.draftPending.set(key, { userId, payload }); rememberPendingDraft(userId, key, payload);
-  clearTimeout(state.draftTimers.get(key));
-  if (!state.draftConflicts.has(key)) state.draftTimers.set(key, setTimeout(() => { void flushDraft(key); }, 400));
-}
-async function flushDraft(key) {
-  if (state.draftSaving.has(key)) return state.draftSaving.get(key);
-  const saving = (async () => {
-    let pending = state.draftPending.get(key);
-    while (pending && state.user?.id === pending.userId && !state.draftConflicts.has(key)) {
-      clearTimeout(state.draftTimers.get(key)); state.draftTimers.delete(key);
-      await savePendingDraft(key, pending);
-      const next = state.draftPending.get(key);
-      if (next === pending) break;
-      pending = next;
-    }
-  })();
-  state.draftSaving.set(key, saving);
-  try { await saving; } finally {
-    if (state.draftSaving.get(key) === saving) state.draftSaving.delete(key);
-  }
-}
-async function savePendingDraft(key, pending) {
-  const authVersion = state.authVersion;
-  const current = () => state.authVersion === authVersion && state.user?.id === pending.userId && state.draftPending.has(key);
-  try {
-    const result = await api("/api/drafts", { method: "POST", body: pending.payload });
-    if (!current()) return;
-    if (!result.saved || !result.revision) throw new Error("无法确认草稿版本。");
-    state.draftRevisions.set(key, result.revision);
-    const latest = state.draftPending.get(key);
-    if (latest === pending) {
-      forgetPendingDraft(pending.userId, key, pending.payload);
-      state.draftPending.delete(key);
-    } else {
-      latest.payload.base_revision = result.revision;
-      rememberPendingDraft(latest.userId, key, latest.payload);
-    }
-    if (!state.draftPending.size) draftStatus();
-  } catch (error) {
-    if (!current()) return;
-    if (error.code === "draft_conflict") {
-      const other = error.draft;
-      // A previous save from this document may have succeeded just before its response was lost.
-      if (other && other.writer_id === pending.payload.writer_id && other.sequence < pending.payload.sequence && "base_revision" in pending.payload) {
-        const latest = state.draftPending.get(key);
-        latest.payload.base_revision = other.updated_at;
-        rememberPendingDraft(latest.userId, key, latest.payload);
-        state.draftTimers.set(key, setTimeout(() => { void flushDraft(key); }, 0));
-      } else {
-        state.draftConflicts.set(key, other);
-        draftStatus(); renderDraftConflict();
-      }
-    } else {
-      draftStatus("草稿暂未保存，请检查网络；系统会继续尝试保存。");
-      if (state.draftPending.get(key) === pending) state.draftTimers.set(key, setTimeout(() => { void flushDraft(key); }, 5000));
-    }
-  }
-}
-async function flushDrafts() { await Promise.all([...state.draftPending.keys()].map((key) => flushDraft(key))); }
-async function loadDrafts() {
-  const userId = state.user.id, version = state.authVersion;
-  let data, readError;
-  try { data = await api("/api/drafts?include_cleared=1"); }
-  catch (error) { readError = error; }
-  if (state.user?.id !== userId || state.authVersion !== version) return;
-  state.drafts.clear(); state.draftRevisions.clear();
-  for (const item of data?.drafts || []) {
-    const key = item.conversation_id || "new";
-    state.draftRevisions.set(key, item.updated_at);
-    if (item.content || item.project_id) state.drafts.set(key, {text: item.content, project: item.project_id || ""});
-  }
-  // A replay keeps its original base, even if another tab has since saved or cleared the draft.
-  try {
-    const prefix = `roundtable:pending-draft:${userId}:`;
-    for (let index = 0; index < sessionStorage.length; index++) {
-      const key = sessionStorage.key(index); if (!key?.startsWith(prefix)) continue;
-      const value = JSON.parse(sessionStorage.getItem(key));
-      if (typeof value?.content === "string") {
-        const draftKey = key.slice(prefix.length);
-        state.drafts.set(draftKey, {text: value.content, project: value.project_id || ""});
-        state.draftPending.set(draftKey, {userId, payload: value});
-      }
-    }
-  } catch { /* The server copy still works. */ }
-  if (readError?.status === 404) throw readError;
-  state.draftsReady = true;
-  if (readError) {
-    draftStatus("暂时无法读取服务器草稿。此页的输入会在连接恢复后同步。");
-    for (const key of state.draftPending.keys()) {
-      state.draftTimers.set(key, setTimeout(() => { void flushDraft(key); }, 5000));
-    }
-    return;
-  }
-  await flushDrafts();
-}
-function forgetDraft(key, expectedText) {
-  const draft = state.drafts.get(key);
-  if (!draft || (expectedText !== undefined && draft.text !== expectedText)) return;
-  state.drafts.delete(key); queueDraft(key, {text: "", project: ""});
-}
-function rememberDraft() {
-  if (!state.user || !state.draftsReady) return;
-  const key = state.conversation?.id || "new";
-  const draft = {text: $("#message-input").value, project: state.conversation ? "" : $("#composer-project").value};
-  const prior = state.drafts.get(key);
-  if ((!prior && !draft.text && !draft.project) || (prior?.text === draft.text && prior?.project === draft.project)) return;
-  state.drafts.set(key, draft); queueDraft(key, draft);
-}
+const composerDrafts = window.RoundtableDrafts.create({
+  state, $, api, csrfToken, resizeComposer, renderModelControls,
+});
 function resizeComposer() {
   const input = $("#message-input");
   input.style.height = "auto";
@@ -379,13 +212,6 @@ function resizeComposer() {
     count.hidden = input.value.length < input.maxLength * 0.9;
   }
 }
-function restoreDraft() {
-  const draft = state.drafts.get(state.conversation?.id || "new");
-  $("#message-input").value = draft?.text || "";
-  if (!state.conversation) $("#composer-project").value = draft?.project || "";
-  resizeComposer();
-  renderDraftConflict();
-}
 function showAuth() {
   if ($("#chat-search-dialog")?.open) $("#chat-search-dialog").close();
   resetSources();
@@ -395,18 +221,14 @@ function showAuth() {
   stopReplyWaiting("navigation");
   state.viewVersion++; state.authVersion++; state.workspaceVersion++;
   state.capabilityVersion++; state.capabilities = null; state.capabilityError = ""; state.aiConsentFor = null; state.activeSave = null; state.replyFeedback = {};
-  for (const timer of state.draftTimers.values()) clearTimeout(timer);
-  state.draftTimers.clear(); state.draftPending.clear(); state.draftsReady = false;
-  state.draftRevisions.clear(); state.draftConflicts.clear(); state.draftSaving.clear(); renderDraftConflict();
-  draftStatus();
-  state.drafts.clear(); if ($("#conversation-search")) $("#conversation-search").value = "";
+  composerDrafts.reset();
+  if ($("#conversation-search")) $("#conversation-search").value = "";
   state.teamChatDrafts.clear(); state.teamChatSending.clear();
   state.pendingSubmissions.clear();
   state.deliveryMode = "text"; state.participantSelection = null; state.artifactVersion++;
   state.user = null; state.auth = null; state.conversation = null; state.messages = []; state.tasks = []; state.projects = []; state.conversations = [];
   $("#messages").replaceChildren(); $("#conversation-list").replaceChildren(); $("#artifacts-list").replaceChildren(); $("#work-log-list").replaceChildren(); delete $("#work-log-list").dataset.signature;
   conversationOutline?.refresh();
-  $("#live-draft").hidden = true; $("#live-draft-content").textContent = "";
   $("#team-runs").replaceChildren(); delete $("#team-runs").dataset.signature; $("#participant-options").replaceChildren(); delete $("#participant-options").dataset.signature; $("#team-progress").hidden = true; $("#conversation-menu").open = false; $("#team-record").open = false;
   document.querySelectorAll(".content-view").forEach((view) => view.replaceChildren());
   $("#message-input").value = ""; $("#composer-project").replaceChildren(el("option", { value: "", text: "未归入项目" }));
@@ -457,7 +279,7 @@ function setAuthMode(mode) {
 }
 
 async function useAuth(data) {
-  if (state.user?.id !== data.user?.id) state.drafts.clear();
+  if (state.user?.id !== data.user?.id) composerDrafts.reset();
   state.authVersion++; state.auth = data; state.user = data.user; state.recoveryScope = data.recovery_scope || null;
   if (data.registration_mode) state.registrationMode = data.registration_mode;
   if (!data.authenticated) { showAuth(); setAuthMode("login"); return; }
@@ -476,13 +298,10 @@ async function useAuth(data) {
   $("#auth-password").value = ""; $("#auth-code").value = "";
   if (isMfaBlocked()) { await switchView("security"); return; }
   $("#message-input").disabled = true;
-  try { await loadDrafts(); }
-  catch (error) { state.draftsReady = false; draftStatus(error.status === 404
-    ? "草稿更新需要重启圆桌服务后生效，当前输入不会自动保存。"
-    : "暂时无法读取或保存草稿，请检查网络后刷新。"); }
+  await composerDrafts.load();
   try {
     await Promise.all([refreshWorkspace(), refreshCapabilities().catch(() => {})]);
-    restoreDraft(); await switchView("roundtable");
+    composerDrafts.restore(); await switchView("roundtable");
   } finally { $("#message-input").disabled = false; renderModelControls(); }
   let previous; try { previous = sessionStorage.getItem(`roundtable:conversation:${state.user.id}`); } catch {}
   if (previous && state.conversations.some((item) => item.id === previous)) await openConversation(previous);
@@ -1081,13 +900,13 @@ async function submitClarification(answer, previous = null, {resumeLookupOnly = 
     if (operation.authVersion !== state.authVersion) return;
     if (answer && interjectionDraft(conversationId)?.kind === "clarification" && interjectionDraft(conversationId)?.text === answer) {
       saveInterjectionDraft(conversationId, null);
-      const draftText = state.drafts.get(conversationId)?.text;
-      if (draftText?.trim() === answer) forgetDraft(conversationId, draftText);
+      const draftText = composerDrafts.text(conversationId);
+      if (draftText?.trim() === answer) composerDrafts.forget(conversationId, draftText);
     }
     if (state.view !== "roundtable" || state.conversation?.id !== conversationId) return;
     if (answer && $("#message-input").value.trim() === answer) {
       const draftText = $("#message-input").value;
-      forgetDraft(conversationId, draftText); $("#message-input").value = ""; rememberDraft();
+      composerDrafts.forget(conversationId, draftText); $("#message-input").value = ""; composerDrafts.remember();
     }
     delete state.replyFeedback[conversationId]; state.followLatest = true;
     await reloadConversation(conversationId, state.viewVersion);
@@ -1201,7 +1020,7 @@ async function switchView(view) {
   resetSources();
   closeAiConsent();
   closeAcceptanceEditor();
-  rememberDraft();
+  composerDrafts.remember();
   if (isMfaBlocked() && view !== "security") { showToast("请先完成账号的多因素验证。", true); view = "security"; }
   if (!Object.hasOwn(viewNames, view)) view = "roundtable";
   stopReplyWaiting("navigation"); state.view = view; const version = ++state.viewVersion; closeSidebar();
@@ -1289,6 +1108,68 @@ async function sendMessageEdit() {
   }
   if (shouldReply && operation.authVersion === state.authVersion && operation.version === state.viewVersion && state.conversation?.id === operation.conversationId) await startSavedDelivery();
 }
+function chatMessage({message, report, sendable}, openReports) {
+  if (state.messageEdit?.id === message.id && state.messageEdit.conversationId === state.conversation?.id) {
+    const input = el("textarea", {class: "message-edit-input", "aria-label": "编辑消息内容", maxlength: 12000, rows: 3});
+    input.value = state.messageEdit.draft;
+    input.addEventListener("input", () => { if (state.messageEdit?.id === message.id) { state.messageEdit.draft = input.value; state.messageEdit.requestId = crypto.randomUUID(); } });
+    const cancel = button("取消", () => { state.messageEdit = null; state.messageSignature = ""; renderChat(true); }, "button message-edit-cancel");
+    const save = button("发送修改", sendMessageEdit, "button primary message-edit-save");
+    return el("article", {class: "message user is-editing", dataset: {message: message.id}}, [
+      el("div", {class: "message-editor"}, [input, el("p", {text: "修改后从这条消息继续；编辑前的对话会保留在历史中。"}), el("div", {class: "message-edit-actions"}, [cancel, save])])]);
+  }
+  const content = el("div", {class: report ? "message-content report-content" : "message-content"});
+  if (message.role === "assistant" && window.RoundtableMessage) content.append(window.RoundtableMessage.render(message.content || "", report?.decision, openReports.has(report?.id), sendable));
+  else content.textContent = message.content || "";
+  const copyLabel = message.role === "user" ? "复制消息" : report ? "复制完整报告" : "复制回复";
+  const copy = copyButton(copyLabel, message.content || "", "message-copy message-action");
+  const edit = message.role === "user" ? el("button", {type: "button", class: "message-action message-edit-action", title: "编辑消息", "aria-label": "编辑消息"}, [messageIcon("edit")]) : null;
+  edit?.addEventListener("click", () => beginMessageEdit(message));
+  const reportMenu = report ? el("details", {class: "report-menu"}, [
+    el("summary", {title: "报告操作", "aria-label": "报告操作", text: "⋯"}),
+    el("div", {class: "report-menu-panel"}, [window.RoundtableFollowup?.menuButton(content) || null,
+    button("下载这份报告", () => {
+      const url = URL.createObjectURL(new Blob([message.content || ""], {type: "text/markdown;charset=utf-8"}));
+      const link = el("a", {href: url, download: "圆桌报告.md"});
+      document.body.append(link); link.click(); link.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+      reportMenu.open = false; reportMenu.querySelector("summary").focus();
+    }, "text-button")])
+  ]) : null;
+  return el("article", {class: `message ${["user", "assistant", "system"].includes(message.role) ? message.role : "system"}`, dataset: report ? {message: message.id, reportId: report.id} : {message: message.id}}, [content,
+    el("div", {class: "message-footer"}, [copy, edit, reportMenu, message.edited_from ? el("span", {class: "message-meta", text: "已编辑"}) : null,
+      el("time", {class: "message-meta", datetime: message.created_at || "", text: dateText(message.created_at)})])]);
+}
+
+function bundleMessage(bundle) {
+  const label = bundle.review_status === "draft" ? "下载待复核草稿" : "下载文件成果";
+  const link = exportLink("/api/artifacts/" + encodeURIComponent(bundle.id) + "/download",
+    label + " · 第 " + bundle.revision + " 版（ZIP）");
+  return el("div", {class: "message assistant"}, [link]);
+}
+
+function renderMessages(runs, bundles, switched) {
+  const container = $("#messages");
+  const archived = state.messages.filter(message => message.superseded_by);
+  const history = archived.length ? el("details", {class: "message-history"}, [el("summary", {text: `查看编辑前的对话（${archived.length} 条）`}),
+    ...archived.map(message => el("div", {class: "message-history-entry"}, [el("strong", {text: message.role === "user" ? "你" : "圆桌"}), el("p", {text: message.content || ""})]))]) : null;
+  const openReports = new Set(Array.from(container.querySelectorAll("article[data-report-id] .report-details[open]"),
+    detail => detail.closest("article[data-report-id]").dataset.reportId));
+  const entries = window.RoundtableDiscussion.timeline(state.messages, runs, bundles);
+  const nodes = entries.map(entry => {
+    if (entry.message) return chatMessage(entry, openReports);
+    if (entry.bundle) return bundleMessage(entry.bundle);
+    return teamChatMessage(entry.item, entry.run, entry.stage, entry.members);
+  });
+  const expanded = new Set(switched ? [] : [...container.querySelectorAll("details[data-analysis-key][open]")].map(node => node.dataset.analysisKey));
+  const focusKey = !switched && document.activeElement?.closest("summary")?.parentElement?.dataset.analysisKey;
+  container.replaceChildren(...(history ? [history] : []), ...nodes);
+  conversationOutline?.refresh();
+  for (const detail of container.querySelectorAll("details[data-analysis-key]")) {
+    if (expanded.has(detail.dataset.analysisKey)) detail.open = true;
+    if (focusKey === detail.dataset.analysisKey) detail.querySelector("summary").focus({preventScroll: true});
+  }
+}
+
 function renderChat(preserveArtifacts = false) {
   const scroller = $("#chat-scroll");
   const switched = state.scrollConversation !== (state.conversation?.id || null);
@@ -1305,94 +1186,24 @@ function renderChat(preserveArtifacts = false) {
   const runsForChat = allTeamRuns();
   const bundles = state.tasks.filter(task => !task.superseded_by)
     .flatMap(task => (task.artifacts || []).filter(artifact => artifact.kind === "bundle"));
-  const existingMessageIds = new Set([...$("#messages").querySelectorAll("[data-message]")].map(node => node.dataset.message));
   if (!switched && follow && !state.reportScrollTarget) {
+    const existingMessageIds = new Set([...$("#messages").querySelectorAll("[data-message]")].map(node => node.dataset.message));
     const report = runsForChat.find(run => run.workflow === "decision_v1" && run.status === "completed"
       && !["quick", "quick_group", "direct_member"].includes(run.decision?.response_kind)
       && run.decision?.result_message_id && !existingMessageIds.has(run.decision.result_message_id)
       && state.messages.some(message => message.id === run.decision.result_message_id && !message.superseded_by));
     if (report) state.reportScrollTarget = {conversationId: state.conversation?.id, messageId: report.decision.result_message_id};
   }
-  const signature = JSON.stringify([state.messages.map((item) => [item.id, item.role, item.content, item.created_at, item.superseded_by, item.edited_from]), state.messageEdit?.id, task?.status, bundles.map(file => file.id), runsForChat.map(run => [run.id, run.status, run.decision?.response_kind, run.decision?.result_message_id, run.decision?.sendable_text, run.discussion])]);
+  const signature = JSON.stringify([
+    state.messages.map(item => [item.id, item.role, item.content, item.created_at, item.superseded_by, item.edited_from]),
+    state.messageEdit?.id, task?.status,
+    bundles.map(file => [file.id, file.revision, file.review_status]),
+    runsForChat.map(run => [run.id, run.status, run.decision?.response_kind, run.decision?.result_message_id,
+      run.decision?.sendable_text, run.decision?.concise_reply, run.discussion]),
+  ]);
   if (signature !== state.messageSignature || switched) {
+    renderMessages(runsForChat, bundles, switched);
     state.messageSignature = signature;
-    const archived = state.messages.filter(message => message.superseded_by);
-    const history = archived.length ? el("details", {class: "message-history"}, [el("summary", {text: `查看编辑前的对话（${archived.length} 条）`}),
-      ...archived.map(message => el("div", {class: "message-history-entry"}, [el("strong", {text: message.role === "user" ? "你" : "圆桌"}), el("p", {text: message.content || ""})]))]) : null;
-    const activeMessages = state.messages.filter(message => !message.superseded_by);
-    const openReports = new Set(Array.from($("#messages").querySelectorAll("article[data-report-id] .report-details[open]"),
-      detail => detail.closest("article[data-report-id]").dataset.reportId));
-    const messages = activeMessages.map((message) => {
-      const resultRun = runsForChat.find(run => run.workflow === 'decision_v1' && run.decision?.result_message_id === message.id);
-      if (['quick_group', 'direct_member'].includes(resultRun?.decision?.response_kind)) return null;
-      const report = message.role === "assistant" && resultRun && resultRun.decision?.response_kind !== "quick" ? resultRun : null;
-      const content = el("div", {class: report ? "message-content report-content" : "message-content"});
-      if (message.role === "assistant" && window.RoundtableMessage) content.append(window.RoundtableMessage.render(message.content || "", report?.decision, openReports.has(report?.id), resultRun?.decision?.sendable_text));
-      else content.textContent = message.content || "";
-      const copyLabel = message.role === "user" ? "复制消息" : report ? "复制完整报告" : "复制回复";
-      const copy = el("button", {type: "button", class: "message-copy message-action", title: copyLabel, "aria-label": copyLabel}, [messageIcon("copy")]);
-      copy.addEventListener("click", async () => {
-        try { await navigator.clipboard.writeText(message.content || ""); showToast("已复制"); }
-        catch { showToast("复制失败，请选中文字复制。", true); }
-      });
-      const edit = message.role === "user" ? el("button", {type: "button", class: "message-action message-edit-action", title: "编辑消息", "aria-label": "编辑消息"}, [messageIcon("edit")]) : null;
-      edit?.addEventListener("click", () => beginMessageEdit(message));
-      if (state.messageEdit?.id === message.id && state.messageEdit.conversationId === state.conversation?.id) {
-        const input = el("textarea", {class: "message-edit-input", "aria-label": "编辑消息内容", maxlength: 12000, rows: 3});
-        input.value = state.messageEdit.draft;
-        input.addEventListener("input", () => { if (state.messageEdit?.id === message.id) { state.messageEdit.draft = input.value; state.messageEdit.requestId = crypto.randomUUID(); } });
-        const cancel = button("取消", () => { state.messageEdit = null; state.messageSignature = ""; renderChat(true); }, "button message-edit-cancel");
-        const save = button("发送修改", sendMessageEdit, "button primary message-edit-save");
-        return el("article", {class: "message user is-editing", dataset: {message: message.id}}, [
-          el("div", {class: "message-editor"}, [input, el("p", {text: "修改后从这条消息继续；编辑前的对话会保留在历史中。"}), el("div", {class: "message-edit-actions"}, [cancel, save])])]);
-      }
-      const reportMenu = report ? el("details", {class: "report-menu"}, [
-        el("summary", {title: "报告操作", "aria-label": "报告操作", text: "⋯"}),
-        el("div", {class: "report-menu-panel"}, [window.RoundtableFollowup?.menuButton(content) || null,
-        button("下载这份报告", () => {
-          const url = URL.createObjectURL(new Blob([message.content || ""], {type: "text/markdown;charset=utf-8"}));
-          const link = el("a", {href: url, download: "圆桌报告.md"});
-          document.body.append(link); link.click(); link.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000);
-          reportMenu.open = false; reportMenu.querySelector("summary").focus();
-        }, "text-button")])
-      ]) : null;
-      return el("article", {class: `message ${["user", "assistant", "system"].includes(message.role) ? message.role : "system"}`, dataset: report ? {message: message.id, reportId: report.id} : {message: message.id}}, [content,
-        el("div", {class: "message-footer"}, [copy, edit, reportMenu, message.edited_from ? el("span", {class: "message-meta", text: "已编辑"}) : null,
-          el("time", {class: "message-meta", datetime: message.created_at || "", text: dateText(message.created_at)})])]);
-    });
-    const timeline = messages.map((node, index) => node ? {node, time: activeMessages[index].created_at || '', order: 0} : null).filter(Boolean);
-    for (const bundle of bundles) {
-      const label = bundle.review_status === "draft" ? "下载待复核草稿" : "下载文件成果";
-      const link = exportLink("/api/artifacts/" + encodeURIComponent(bundle.id) + "/download",
-        label + " · 第 " + bundle.revision + " 版（ZIP）");
-      timeline.push({node: el("div", {class: "message assistant"}, [link]), time: bundle.created_at || "", order: 1});
-    }
-    for (const run of runsForChat) {
-      if (run.workflow !== 'decision_v1' || run.decision?.response_kind === 'quick') continue;
-      if (run.decision?.concise_reply && run.discussion?.length) {
-        const members = run.discussion;
-        const first = members[0];
-        const item = {...first, content: run.decision.concise_reply};
-        const node = teamChatMessage(item, run, "", members);
-        timeline.push({node, time: members[members.length - 1].created_at || run.created_at || '', order: 1});
-        continue;
-      }
-      for (const item of run.discussion || []) {
-        if (!item.content || item.status === 'forwarded') continue;
-        if (item.kind !== 'user' && item.role === 'synthesizer' && item.turn?.reply_to?.kind !== 'user') continue;
-        timeline.push({item, run, time: item.created_at || run.created_at || '', order: item.order || 0});
-      }
-    }
-    timeline.sort((a, b) => String(a.time).localeCompare(String(b.time)) || a.order - b.order);
-    const container = $("#messages");
-    const expanded = new Set(switched ? [] : [...container.querySelectorAll("details[data-analysis-key][open]")].map(node => node.dataset.analysisKey));
-    const focusKey = !switched && document.activeElement?.closest("summary")?.parentElement?.dataset.analysisKey;
-    container.replaceChildren(...(history ? [history] : []), ...renderDiscussionTimeline(timeline));
-    conversationOutline?.refresh();
-    for (const detail of container.querySelectorAll("details[data-analysis-key]")) {
-      if (expanded.has(detail.dataset.analysisKey)) detail.open = true;
-      if (focusKey === detail.dataset.analysisKey) detail.querySelector("summary").focus({preventScroll: true});
-    }
   }
   $("#task-status").textContent = taskLabel(task); $("#task-controls").hidden = !task;
   $("#task-status").hidden = !task || task.status === "completed";
@@ -1406,7 +1217,7 @@ function renderChat(preserveArtifacts = false) {
     $("#work-log-list").dataset.signature = logSignature;
     $("#work-log-list").replaceChildren(...(task?.events || []).map((event) => el("div", { class: "log-entry" }, [el("span", { text: event.content }), el("time", { datetime: event.created_at || "", text: dateText(event.created_at) })])));
   }
-  renderTeamProgress(task);
+  renderTeamProgress(task, runsForChat);
   if (switched || !preserveArtifacts) hideArtifacts();
   renderModelControls();
   resizeComposer();
@@ -1481,32 +1292,6 @@ function teamChatAvatar(provider, isUser) {
   avatar.append(fallback);
   return avatar;
 }
-function renderDiscussionTimeline(timeline) {
-  const nodes = [];
-  let previousPhase = "";
-  for (let index = 0; index < timeline.length; index++) {
-    const {node, item, run} = timeline[index];
-    if (node) { nodes.push(node); previousPhase = ""; continue; }
-    const phase = /^(analysis|review|response)_p\d+$/.exec(item.role)?.[1];
-    const phaseId = phase ? run.id + "/" + phase : "";
-    const phaseLabel = phase ? ({analysis: "独立分析", review: "交叉核验", response: "回应质疑"})[phase] : null;
-    const members = [item];
-    if (phase) {
-      const identity = entry => phase === "analysis" ? run.steps.find(step => step.role === entry.role)?.output : entry.equivalence;
-      const output = identity(item);
-      while (output && index + 1 < timeline.length) {
-        const next = timeline[index + 1];
-        if (next.run !== run || !next.item.role.startsWith(phase + "_p") || next.item.content !== item.content ||
-            next.item.sendable_text !== item.sendable_text || JSON.stringify(next.item.turn) !== JSON.stringify(item.turn) ||
-            identity(next.item) !== output) break;
-        members.push(next.item); index++;
-      }
-    }
-    nodes.push(teamChatMessage(item, run, phaseId && phaseId === previousPhase ? "" : phaseLabel, members));
-    previousPhase = phaseId;
-  }
-  return nodes;
-}
 function teamChatMessage(item, run, stage = null, members = [item]) {
   const isUser = item.kind === "user";
   const speakers = members.map(member => {
@@ -1564,10 +1349,9 @@ function teamChatMessage(item, run, stage = null, members = [item]) {
     ]));
   }
   const copyLabel = isUser ? "复制消息" : item.sendable_text ? "复制完整回复" : "复制回复";
-  const copy = el("button", {type:"button", class:"message-action", title:copyLabel, "aria-label":copyLabel}, [messageIcon("copy")]);
   const body = turn?.text && !turn.detail ? [turn.decision, turn.text].filter(Boolean).join("。") : item.content || "";
   const copyText = item.later_user_notes?.length ? "【依据补充前的信息】\n" + body : body;
-  copy.addEventListener("click", async () => { try { await navigator.clipboard.writeText(copyText); showToast("已复制"); } catch { showToast("复制失败，请选中文字复制。", true); } });
+  const copy = copyButton(copyLabel, copyText);
   const receipts = {included: "已纳入讨论", answered: "成员已回应", mention_failed: "点名回复未完成，你的消息已保留。"};
   const status = !isUser ? "" : item.status === "pending" ? (["queued", "running", "awaiting_input"].includes(run.status) ? "等待后续讨论采用" : "本轮未处理，已留给下一轮") : receipts[item.status] || "";
   return el("article", { class: `team-chat-message${isUser ? " is-user" : ""}`, dataset: isUser ? {userTurn: item.id} : {} }, [
@@ -1575,6 +1359,14 @@ function teamChatMessage(item, run, stage = null, members = [item]) {
     el("div", { class: "team-chat-message-body" }, [el("div", { class: "team-chat-meta" }, [el("strong", { text: name, title: metadata }), !isUser && subtitle ? el("span", {text:subtitle}) : null]), text, copy,
       ...speakers.flatMap(({member}) => memberReplyActions(member, run)), status ? el("small", { class: "team-chat-status", text: status }) : null]),
   ]);
+}
+function copyButton(label, text, className = "message-action") {
+  const copy = el("button", {type: "button", class: className, title: label, "aria-label": label}, [messageIcon("copy")]);
+  copy.addEventListener("click", async () => {
+    try { await navigator.clipboard.writeText(text); showToast("已复制"); }
+    catch { showToast("复制失败，请选中文字复制。", true); }
+  });
+  return copy;
 }
 function teamChatHistory(run) {
   const discussion = Array.isArray(run.discussion) ? run.discussion : null;
@@ -1741,11 +1533,11 @@ async function sendInterjection(run, content) {
     if (state.authVersion !== request.auth) return;
     if (result?.accepted !== true) throw new Error("补充的保存状态尚未确认，请用原文重试。");
     if (interjectionDraft(conversationId)?.receipt === receipt) saveInterjectionDraft(conversationId, null);
-    forgetDraft(conversationId, original);
+    composerDrafts.forget(conversationId, original);
     if (state.conversation?.id !== conversationId || state.view !== "roundtable") return;
     if (input.value === original) {
       input.value = ""; $("#team-chat-target").value = "";
-      rememberDraft(); resizeComposer();
+      composerDrafts.remember(); resizeComposer();
     }
     showToast(result.reply_style_applied ? result.message.content : result.continuation_required ? "本轮已结束，补充已保存给下一轮。" : "补充已送达团队。");
     state.conversationRevision++;
@@ -1800,12 +1592,10 @@ function decisionRecord(run, opened) {
   ]);
   detail.open = opened.has(recordId); return detail;
 }
-function renderTeamProgress(task) {
-  const runs = allTeamRuns(); const latest = task?.runs?.[0];
+function renderTeamProgress(task, runs) {
+  const latest = task?.runs?.[0];
   const pending = state.activeReply?.conversationId === state.conversation?.id && Boolean(state.conversation);
   const labels = { queued: "已排队", running: "协作中", awaiting_input: "等你回复", completed: "成果已保存", failed: "本轮未完成", paused: "已暂停", needs_review: "核验待修订" };
-  $("#live-draft").hidden = true;
-  $("#live-draft-content").textContent = "";
   const attempts = latest?.status === "failed" ? (latest.calls_used ? ` · 已记录 ${latest.calls_used} 次调用尝试，可能计费；未自动重试` : " · 没有记录模型调用尝试；未自动重试") : "";
   const submitting = pending && !state.activeReply.runId && !state.activeReply.submitted && !["queued", "running"].includes(latest?.status);
   const wait = window.RoundtableDiscussion.waiting(latest, submitting, providerName);
@@ -1900,7 +1690,7 @@ async function openConversation(id) {
   closeAiConsent();
   resetSources();
   closeAcceptanceEditor();
-  rememberDraft();
+  composerDrafts.remember();
   stopReplyWaiting("navigation");
   if (state.conversation?.id !== id) { state.messageEdit = null; $("#conversation-menu").open = false; $("#team-record").open = false; $("#work-log").open = false; }
   const version = ++state.viewVersion;
@@ -1908,7 +1698,7 @@ async function openConversation(id) {
   if (version !== state.viewVersion) return;
   state.conversation = data.conversation; state.messages = data.messages || []; state.tasks = data.tasks || [];
   rememberConversation();
-  restoreDraft();
+  composerDrafts.restore();
   restoreConversationMode();
   if (["completed", "paused"].includes(currentTask()?.status)) delete state.replyFeedback[id];
   await switchView("roundtable"); renderConversationList();
@@ -1918,12 +1708,12 @@ function newConversation(options = {}) {
   closeAiConsent();
   resetSources();
   if (isMfaBlocked()) { showToast("请先完成账号的多因素验证。", true); return; }
-  if (!options.skipRemember) rememberDraft();
+  if (!options.skipRemember) composerDrafts.remember();
   stopReplyWaiting("navigation"); state.conversation = null; state.messages = []; state.tasks = []; state.messageEdit = null;
   rememberConversation(); state.followLatest = true;
   setDeliveryMode("text");
   $("#conversation-menu").open = false; $("#team-record").open = false; $("#work-log").open = false;
-  restoreDraft();
+  composerDrafts.restore();
   if (options.projectId) $("#composer-project").value = options.projectId;
   switchView("roundtable"); renderConversationList(); $("#message-input").focus();
 }
@@ -2080,12 +1870,7 @@ async function dataPage() {
   ], "确认删除", async (values) => {
     if (values.confirmation !== "删除我的账号") throw new Error("请完整输入确认文字。");
     const result = await api("/api/data/delete-account", { method: "POST", body: { password: values.password, confirmation: values.confirmation, acknowledge_backup: true } });
-    try {
-      for (let index = sessionStorage.length - 1; index >= 0; index--) {
-        const key = sessionStorage.key(index);
-        if (key?.startsWith(`roundtable:pending-draft:${state.user.id}:`) || key?.startsWith(`roundtable:draft-seq:${state.user.id}:`)) sessionStorage.removeItem(key);
-      }
-    } catch { /* Browser storage may be unavailable. */ }
+    composerDrafts.clearStorage(state.user.id);
     afterDialog = () => {
       showAuth(); setAuthMode("login");
       openForm("当前账号已注销", [], "知道了", async () => {}, `当前数据库中的账号及关联记录已删除。历史备份仍需人工处理，导出文件及外部服务的数据不在本次删除范围内。处理编号：${result.receipt}`);
@@ -2269,15 +2054,15 @@ document.addEventListener("keydown", event => {
     event.preventDefault(); openChatSearch();
   }
 });
-$("#composer-project").addEventListener("change", () => { rememberDraft(); renderModelControls(); });
+$("#composer-project").addEventListener("change", () => { composerDrafts.remember(); renderModelControls(); });
 $("#round-sources-only").addEventListener("change", event => {
   state.roundSourcesOnly = event.target.checked;
   try { sessionStorage.setItem(`roundtable:round-sources-only:${state.user.id}`, state.roundSourcesOnly ? "1" : "0"); } catch {}
   state.aiConsentFor = null; closeAiConsent(); renderModelControls();
 });
-$("#draft-use-local").addEventListener("click", () => resolveDraftConflict(true));
-$("#draft-use-saved").addEventListener("click", () => resolveDraftConflict(false));
-$("#logout").addEventListener("click", () => busy($("#logout"), async () => { rememberDraft(); await flushDrafts(); await api("/api/auth/logout", { method: "POST", body: {} }); try { sessionStorage.removeItem(`roundtable:conversation:${state.user.id}`); } catch {} state.user = null; state.auth = null; state.projects = []; state.conversations = []; showAuth(); setAuthMode("login"); }));
+$("#draft-use-local").addEventListener("click", () => composerDrafts.resolveConflict(true));
+$("#draft-use-saved").addEventListener("click", () => composerDrafts.resolveConflict(false));
+$("#logout").addEventListener("click", () => busy($("#logout"), async () => { composerDrafts.remember(); await composerDrafts.flushAll(); await api("/api/auth/logout", { method: "POST", body: {} }); try { sessionStorage.removeItem(`roundtable:conversation:${state.user.id}`); } catch {} state.user = null; state.auth = null; state.projects = []; state.conversations = []; showAuth(); setAuthMode("login"); }));
 $("#acceptance-open").addEventListener("click", () => { void openAcceptanceEditor(); });
 $("#acceptance-close").addEventListener("click", closeAcceptanceEditor);
 $("#acceptance-cancel").addEventListener("click", closeAcceptanceEditor);
@@ -2478,9 +2263,8 @@ $("#delete-conversation").addEventListener("click", () => {
     await api(`/api/conversations/${encodeURIComponent(id)}`, { method: "DELETE", body: values });
     afterDialog = () => {
       if (state.authVersion !== authVersion || state.conversation?.id !== id) return;
-      state.drafts.delete(id); clearTimeout(state.draftTimers.get(id)); state.draftTimers.delete(id); state.draftPending.delete(id);
-      state.draftRevisions.delete(id); state.draftConflicts.delete(id);
-      forgetPendingDraft(state.user.id, id); newConversation({skipRemember: true}); void refreshWorkspace().catch(() => {}); showToast("对话已从当前数据库删除。");
+      composerDrafts.remove(id);
+      newConversation({skipRemember: true}); void refreshWorkspace().catch(() => {}); showToast("对话已从当前数据库删除。");
     };
   }, "此操作会删除当前数据库中的对话、消息、资料、任务和成果，无法撤销。已有备份、导出文件及外部模型已收到的数据不会自动删除。");
 });
@@ -2518,16 +2302,9 @@ document.addEventListener("keydown", (event) => {
 $("#message-input").addEventListener("keydown", (event) => { if (event.key === "Enter" && !event.shiftKey && !event.isComposing && event.keyCode !== 229) { event.preventDefault(); $("#composer").requestSubmit(); } });
 $("#message-input").addEventListener("input", () => {
   if (state.consentAction === "send") closeAiConsent();
-  rememberDraft(); resizeComposer(); renderModelControls();
+  composerDrafts.remember(); resizeComposer(); renderModelControls();
 });
-window.addEventListener("pagehide", () => {
-  rememberDraft();
-  for (const [key, pending] of state.draftPending) {
-    if (pending.userId !== state.user?.id || state.draftConflicts.has(key)) continue;
-    void fetch("/api/drafts", {method: "POST", credentials: "same-origin", keepalive: true,
-      headers: {"Content-Type": "application/json", "X-CSRFToken": csrfToken()}, body: JSON.stringify(pending.payload)}).catch(() => {});
-  }
-});
+window.addEventListener("pagehide", composerDrafts.saveOnPageHide);
 $("#composer").addEventListener("submit", async (event) => {
   event.preventDefault(); const content = $("#message-input").value.trim(); if (!content) return;
   const pendingAnswer = interjectionDraft();
@@ -2576,7 +2353,7 @@ $("#composer").addEventListener("submit", async (event) => {
       conversationId = saved.conversation.id;
       state.conversation = saved.conversation;
     }
-    if (operation.authVersion === state.authVersion) forgetDraft(operation.draftKey, operation.draftText);
+    if (operation.authVersion === state.authVersion) composerDrafts.forget(operation.draftKey, operation.draftText);
     if (contextCurrent()) {
       if (saved.conversation) state.conversation = saved.conversation;
       rememberConversation(); state.followLatest = true;
@@ -2584,10 +2361,10 @@ $("#composer").addEventListener("submit", async (event) => {
       if (saved.task) state.tasks = [saved.task, ...state.tasks.filter((task) => task.id !== saved.task.id)];
       delete state.replyFeedback[conversationId];
       if ($("#message-input").value.trim() === content) $("#message-input").value = "";
-      if (operation.draftKey === "new" && state.drafts.get("new")?.text === $("#message-input").value) {
-        forgetDraft("new", $("#message-input").value);
+      if (operation.draftKey === "new" && composerDrafts.text("new") === $("#message-input").value) {
+        composerDrafts.forget("new", $("#message-input").value);
       }
-      rememberDraft(); resizeComposer();
+      composerDrafts.remember(); resizeComposer();
       renderChat();
       try { await reloadConversation(conversationId, operation.version); } catch { /* The saved response already contains the user message and task. */ }
       shouldReply = !saved.reply_style_applied && contextCurrent() && operation.wantReply && authorized() && chatAvailable() && operation.model === modelIdentity() && currentTask()?.status === "waiting";
@@ -2650,8 +2427,8 @@ $("#dialog-form").addEventListener("submit", async (event) => {
 sourcesUI = window.RoundtableSources?.create({api,
   onDraftReady(conversation) {
     state.conversation = conversation;
-    forgetDraft("new", $("#message-input").value);
-    rememberConversation(); rememberDraft(); renderChat(true);
+    composerDrafts.forget("new", $("#message-input").value);
+    rememberConversation(); composerDrafts.remember(); renderChat(true);
     void refreshWorkspace().catch(() => {});
   },
   onMutationStart() { state.aiConsentFor = null; closeAiConsent(); renderModelControls(); },

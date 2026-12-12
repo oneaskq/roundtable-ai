@@ -29,6 +29,7 @@ from cryptography.fernet import InvalidToken
 from django.conf import settings
 
 from .connections import ConnectionError, MODEL_ID, ProviderConnection, _cipher, get_connection
+from .json_parsing import loads_unique
 from .text_guidance import explicit_hanzi_list_bounds
 
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
@@ -438,18 +439,10 @@ def _structured_hanzi_format(connection, messages):
 
 def _unpack_structured_hanzi(raw, low, high):
     """Check the returned wrapper and actual Hanzi before exposing any text."""
-    def unique_fields(pairs):
-        result = {}
-        for key, value in pairs:
-            if key in result:
-                raise ValueError('duplicate field')
-            result[key] = value
-        return result
-
     try:
         if not isinstance(raw, str) or len(raw) > 32000:
             raise ValueError('invalid response size')
-        document = json.loads(raw, object_pairs_hook=unique_fields)
+        document = loads_unique(raw)
         if not isinstance(document, dict) or set(document) != {'answer'}:
             raise ValueError('invalid fields')
         answer = document['answer']

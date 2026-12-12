@@ -89,6 +89,20 @@ class BackgroundWorkflowTests(TestCase):
         self.assertEqual(self.client.post(self.detail_url, json.dumps({'content': '不允许改掉正在执行目标'}),
                                          content_type='application/json').status_code, 409)
 
+    def test_late_worker_cannot_fail_a_new_execution_of_the_same_run(self):
+        self.enqueue()
+        old = claim_next_run()
+        replacement = uuid.uuid4()
+        TeamRun.objects.filter(pk=old.pk).update(execution_id=replacement)
+        Task.objects.filter(pk=old.task_id).update(execution_id=replacement)
+        self.assertEqual(execute_team_run(old).status_code, 409)
+        old.refresh_from_db()
+        self.assertEqual((old.execution_id, old.status, old.calls_used), (replacement, 'running', 0))
+        self.assertEqual(old.task.status, 'running')
+        self.assertTrue(old.input_context)
+        self.assertEqual(set(old.steps.values_list('status', flat=True)), {'pending'})
+        self.generate.assert_not_called()
+
     def test_duplicate_submission_and_lost_receipt_cannot_create_second_run_or_call(self):
         run = self.enqueue()
         replay = self.post()
@@ -269,7 +283,7 @@ class BackgroundWorkflowTests(TestCase):
     def test_queue_rechecks_team_revision_and_runtime_before_dispatch(self):
         run = self.enqueue()
         original_summary = team_summary()
-        with patch('delivery.team_views.team_summary', return_value={**original_summary, 'revision': 'changed'}):
+        with patch('delivery.team_config.team_summary', return_value={**original_summary, 'revision': 'changed'}):
             process_next_run()
         run.refresh_from_db()
         self.assertEqual((run.status, run.calls_used), ('failed', 0))
@@ -280,9 +294,9 @@ class BackgroundWorkflowTests(TestCase):
         self.body.update(client_request_id=str(uuid.uuid4()), expected_task_updated_at=self.task.updated_at.isoformat(),
                          expected_acceptance=case_revision(cases), delivery_mode='files', workflow='adaptive',
                          expected_max_calls=10)
-        with patch('delivery.team_views.readiness', return_value={'available_tools': ['python_stdio']}):
+        with patch('delivery.execution.readiness', return_value={'available_tools': ['python_stdio']}):
             run = self.enqueue()
-        with patch('delivery.team_views.readiness', return_value={'available_tools': []}):
+        with patch('delivery.execution.readiness', return_value={'available_tools': []}):
             process_next_run()
         run.refresh_from_db()
         self.assertEqual((run.status, run.calls_used), ('failed', 0))

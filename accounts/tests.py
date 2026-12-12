@@ -143,7 +143,7 @@ class AccountTests(TestCase):
         self.assertEqual(self.post("logout").status_code, 200)
 
     def test_security_events_are_private(self):
-        user = self.login()
+        self.login()
         other = self.create("other@example.com")
         SecurityEvent.objects.create(user=other, kind="test", message="private-other-event")
         response = self.client.get("/api/auth/security-events")

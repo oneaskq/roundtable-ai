@@ -12,7 +12,7 @@ from django.utils import timezone
 from django.utils.crypto import constant_time_compare
 
 from workspace.models import Artifact, Conversation, Message, Task, TaskEvent
-from workspace.views import lock_conversation
+from workspace.conversation_lock import lock_conversation
 from .catalog import capability_catalog, chat_available, connection_revision, connection_summary, current_connection
 from .delivery_formats import delivery_format_offer
 from .provider import ProviderError, generate_reply, usage_tracking

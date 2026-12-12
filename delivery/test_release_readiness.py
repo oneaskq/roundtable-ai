@@ -1,5 +1,4 @@
 import json
-import os
 import secrets
 import sqlite3
 import tempfile

@@ -84,7 +84,7 @@ class AdaptiveTeamTests(TestCase):
         self.assertIn('格式未识别', malformed)
         self.assertIn('不合格式的回答', malformed)
 
-    @patch('delivery.team_views.generate_reply', return_value='点名成员的真实回复')
+    @patch('delivery.team_runner.generate_reply', return_value='点名成员的真实回复')
     @patch('delivery.adaptive_team_engine.generate_reply')
     def test_mention_is_answered_by_target_and_included_in_final_context(self, generate, mention):
         answers = iter([json.dumps(self.plan), '方案一', '方案二', '审查', '成果', self.approved])
@@ -138,7 +138,7 @@ class AdaptiveTeamTests(TestCase):
         packets = [json.loads(c.args[0][0]['content']) for c in generate.call_args_list]
         self.assertIn('最后再加一条要求', json.dumps(packets[-2], ensure_ascii=False))
 
-    @patch('delivery.team_views.generate_reply', return_value='成员回应补充')
+    @patch('delivery.team_runner.generate_reply', return_value='成员回应补充')
     @patch('delivery.adaptive_team_engine.generate_reply')
     def test_completed_run_accepts_followup_and_retains_export_and_delete(self, generate, mention):
         generate.side_effect = [json.dumps(self.plan), '方案一', '方案二', '审查', '成果', self.approved]
@@ -167,7 +167,7 @@ class AdaptiveTeamTests(TestCase):
         self.conversation.delete()
         self.assertFalse(TeamInterjection.objects.exists())
 
-    @patch('delivery.team_views.generate_reply', return_value='已回应文件要求')
+    @patch('delivery.team_runner.generate_reply', return_value='已回应文件要求')
     @patch('delivery.file_team_engine.generate_reply')
     @patch('delivery.adaptive_team_engine.generate_reply')
     def test_file_synthesis_receives_targeted_interjection(self, generate, file_generate, mention):

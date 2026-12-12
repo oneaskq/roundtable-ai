@@ -16,7 +16,7 @@ function setup(store = new Map()) {
   const input = {value: '补充条件', focus() { this.focused = true; }};
   const target = {value: '', options: [{value: ''}, {value: 'kimi'}, {value: 'qwen'}]};
   const state = {user: {id: 'u'}, view: 'roundtable', authVersion: 1, viewVersion: 1, conversation: {id: 'chat'},
-    teamChatDrafts: new Map(), teamChatSending: new Map(), drafts: new Map(), replyFeedback: {}};
+    teamChatDrafts: new Map(), teamChatSending: new Map(), replyFeedback: {}};
   const calls = [];
   let finish;
   let serial = 0;
@@ -24,7 +24,7 @@ function setup(store = new Map()) {
     sessionStorage: {getItem: key => store.get(key) ?? null, setItem: (key, value) => store.set(key, value), removeItem: key => store.delete(key)},
     $: (selector) => selector === '#message-input' ? input : target,
     crypto: {randomUUID: () => String(++serial)},
-    renderInterjectionControls() {}, renderModelControls() {}, rememberDraft() {}, forgetDraft() {},
+    renderInterjectionControls() {}, renderModelControls() {}, composerDrafts: {remember() {}, forget() {}, text() {}},
     resizeComposer() {}, showToast() {}, reloadConversation: async () => {},
     pendingSubmission: () => null, memberReplyPending: () => false,
     api: (url, args) => { calls.push({url, body: args.body}); return new Promise(resolve => { finish = resolve; }); }

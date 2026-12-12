@@ -7,10 +7,7 @@ const vm = require('node:vm');
 const {randomUUID} = require('node:crypto');
 
 const source = fs.readFileSync(path.join(__dirname, '..', 'static', 'app.js'), 'utf8');
-const start = source.indexOf('function pendingDraftKey(');
-const end = source.indexOf('function resizeComposer()', start);
-if (start < 0 || end < 0) throw new Error('Draft controller was not found.');
-const controller = source.slice(start, end);
+const controller = fs.readFileSync(path.join(__dirname, '..', 'static', 'composer-drafts.js'), 'utf8');
 
 function storage() {
   const data = new Map();
@@ -19,7 +16,7 @@ function storage() {
     removeItem(key) { data.delete(key); } };
 }
 
-function fixture({ sharedStorage = storage(), rows = new Map(), deferred = false, network = {} } = {}) {
+async function fixture({ sharedStorage = storage(), rows = new Map(), deferred = false, network = {} } = {}) {
   const pending = [];
   const nodes = {'#message-input': {value: '', focus() {}}, '#composer-project': {value: ''},
     '#draft-conflict': {hidden: true}, '#draft-conflict-preview': {}, '#draft-status': {textContent: '', hidden: true}};
@@ -42,19 +39,19 @@ function fixture({ sharedStorage = storage(), rows = new Map(), deferred = false
     if (network.loseAck) { network.loseAck = false; throw Error('response lost'); }
     return saved;
   }
-  const state = {user: {id: 'synthetic-user'}, conversation: null, projects: [], draftsReady: true,
-    drafts: new Map(), draftWriter: randomUUID(), draftSequence: 0, draftConflicts: new Map(),
-    draftRevisions: new Map(), draftSaving: new Map(), draftPending: new Map(), draftTimers: new Map()};
-  const context = vm.createContext({state, sessionStorage: sharedStorage, api,
-    renderModelControls() {}, restoreDraft() { nodes['#message-input'].value = state.drafts.get('new')?.text || ''; },
-    $: (selector) => nodes[selector], setTimeout: () => 1, clearTimeout: () => {},
-    JSON, Map, Promise, Math, Number});
+  const state = {user: {id: 'synthetic-user'}, authVersion: 1, conversation: null, projects: []};
+  const context = vm.createContext({state, sessionStorage: sharedStorage, api, window: {}, crypto: {randomUUID},
+    renderModelControls() {}, resizeComposer() {}, csrfToken: () => 'token',
+    $: (selector) => nodes[selector], setTimeout: () => 1, clearTimeout: () => {}});
   vm.runInContext(controller, context);
-  return {context, state, nodes, rows, pending, sharedStorage};
+  const drafts = context.composerDrafts = context.window.RoundtableDrafts.create(context);
+  await drafts.load();
+  drafts.restore();
+  return {context, state, nodes, rows, pending, sharedStorage, drafts};
 }
 
 test('starting from a project sets the project before materials and the new draft initialize', async () => {
-  const {context, nodes, rows} = fixture();
+  const {context, nodes, rows} = await fixture();
   for (const key of ['#conversation-menu', '#team-record', '#work-log']) nodes[key] = {};
   let startConversation, firstMaterialsProject;
   const noop = () => {};
@@ -65,7 +62,7 @@ test('starting from a project sets the project before materials and the new draf
     setDeliveryMode: noop, renderConversationList: noop,
     button(label, handler) { if (label === '开始对话') startConversation = handler; },
     switchView() {
-      context.rememberDraft();
+      context.composerDrafts.remember();
       firstMaterialsProject = nodes['#composer-project'].value;
     },
   });
@@ -77,102 +74,153 @@ test('starting from a project sets the project before materials and the new draf
   await context.projectsPage();
   startConversation();
   assert.equal(firstMaterialsProject, 'selected-project');
-  await context.flushDraft('new');
+  await context.composerDrafts.flushAll();
   assert.equal(rows.get('new').project_id, 'selected-project');
 });
 
 test('typing while a save is in flight records the latest draft against the acknowledged revision', async () => {
-  const f = fixture({deferred: true});
-  f.nodes['#message-input'].value = '第一个'; f.context.rememberDraft();
-  const first = f.context.flushDraft('new');
-  f.nodes['#message-input'].value = '最后一个'; f.context.rememberDraft();
-  const second = f.context.flushDraft('new');
+  const f = await fixture({deferred: true});
+  f.nodes['#message-input'].value = '第一个'; f.drafts.remember();
+  const first = f.drafts.flushAll();
+  f.nodes['#message-input'].value = '最后一个'; f.drafts.remember();
+  const second = f.drafts.flushAll();
   assert.equal(f.pending.length, 1);
   f.pending[0](); await new Promise(resolve => setImmediate(resolve)); assert.equal(f.pending.length, 2);
   f.pending[1](); await Promise.all([first, second]);
   assert.equal(f.rows.get('new').content, '最后一个');
-  assert.equal(f.state.draftPending.size, 0);
+  assert.equal(f.sharedStorage.length, 0);
 });
 
 test('refresh replays an unacknowledged edit before restoring drafts', async () => {
-  const first = fixture();
-  first.nodes['#message-input'].value = '刷新前未提交的文字'; first.context.rememberDraft();
-  const refreshed = fixture({sharedStorage: first.sharedStorage, rows: first.rows});
-  await refreshed.context.loadDrafts();
-  assert.equal(refreshed.state.drafts.get('new').text, '刷新前未提交的文字');
+  const first = await fixture();
+  first.nodes['#message-input'].value = '刷新前未提交的文字'; first.drafts.remember();
+  const refreshed = await fixture({sharedStorage: first.sharedStorage, rows: first.rows});
+  assert.equal(refreshed.drafts.text('new'), '刷新前未提交的文字');
   assert.equal(refreshed.rows.get('new').content, '刷新前未提交的文字');
 });
 
 test('a successful submission only clears the text that was actually sent', async () => {
-  const f = fixture();
-  f.nodes['#message-input'].value = '原内容'; f.context.rememberDraft();
-  f.nodes['#message-input'].value = '继续输入的新内容'; f.context.rememberDraft();
-  f.context.forgetDraft('new', '原内容');
-  assert.equal(f.state.drafts.get('new').text, '继续输入的新内容');
-  f.context.forgetDraft('new', '继续输入的新内容');
-  await f.context.flushDraft('new');
+  const f = await fixture();
+  f.nodes['#message-input'].value = '原内容'; f.drafts.remember();
+  f.nodes['#message-input'].value = '继续输入的新内容'; f.drafts.remember();
+  f.drafts.forget('new', '原内容');
+  assert.equal(f.drafts.text('new'), '继续输入的新内容');
+  f.drafts.forget('new', '继续输入的新内容');
+  await f.drafts.flushAll();
   assert.equal(f.rows.get('new').content, '');
 });
 
 test('conflicting drafts survive a refresh and can be explicitly resolved using either version', async () => {
   for (const useLocal of [false, true]) {
-    const a = fixture();
-    const b = fixture({rows: a.rows});
-    a.nodes['#message-input'].value = 'A 待保存'; a.context.rememberDraft();
-    b.nodes['#message-input'].value = 'B 已保存'; b.context.rememberDraft();
-    await b.context.flushDraft('new'); await a.context.flushDraft('new');
+    const a = await fixture();
+    const b = await fixture({rows: a.rows});
+    a.nodes['#message-input'].value = 'A 待保存'; a.drafts.remember();
+    b.nodes['#message-input'].value = 'B 已保存'; b.drafts.remember();
+    await b.drafts.flushAll(); await a.drafts.flushAll();
     assert.equal(a.rows.get('new').content, 'B 已保存');
     assert.equal(a.nodes['#draft-conflict'].hidden, false);
     assert.match(a.nodes['#draft-conflict-preview'].textContent, /B 已保存/);
-    a.nodes['#message-input'].value = 'A 修改后'; a.context.rememberDraft();
-    const refreshed = fixture({rows: a.rows, sharedStorage: a.sharedStorage});
-    await refreshed.context.loadDrafts();
-    assert.equal(refreshed.state.drafts.get('new').text, 'A 修改后');
-    assert.equal(refreshed.state.draftConflicts.get('new').content, 'B 已保存');
-    refreshed.context.resolveDraftConflict(useLocal);
-    await refreshed.context.flushDraft('new');
+    a.nodes['#message-input'].value = 'A 修改后'; a.drafts.remember();
+    const refreshed = await fixture({rows: a.rows, sharedStorage: a.sharedStorage});
+    assert.equal(refreshed.drafts.text('new'), 'A 修改后');
+    assert.match(refreshed.nodes['#draft-conflict-preview'].textContent, /B 已保存/);
+    refreshed.drafts.resolveConflict(useLocal);
+    await refreshed.drafts.flushAll();
     assert.equal(a.rows.get('new').content, useLocal ? 'A 修改后' : 'B 已保存');
-    assert.equal(refreshed.state.drafts.get('new').text, a.rows.get('new').content);
-    assert.equal(refreshed.state.draftPending.size, 0);
+    assert.equal(refreshed.drafts.text('new'), a.rows.get('new').content);
+    assert.equal(refreshed.sharedStorage.length, 0);
   }
 });
 
 test('legacy pending text survives refresh when another page has a different server version', async () => {
-  const f = fixture();
-  f.nodes['#message-input'].value = '已保存'; f.context.rememberDraft(); await f.context.flushDraft('new');
+  const f = await fixture();
+  f.nodes['#message-input'].value = '已保存'; f.drafts.remember(); await f.drafts.flushAll();
   f.sharedStorage.setItem('roundtable:pending-draft:synthetic-user:new', JSON.stringify({
-    content: '旧页面未确认', conversation_id: null, project_id: null, sequence: 2, writer_id: f.state.draftWriter
+    content: '旧页面未确认', conversation_id: null, project_id: null, sequence: 2, writer_id: f.rows.get('new').writer_id
   }));
-  const refreshed = fixture({rows: f.rows, sharedStorage: f.sharedStorage});
-  await refreshed.context.loadDrafts();
+  const refreshed = await fixture({rows: f.rows, sharedStorage: f.sharedStorage});
   assert.equal(f.rows.get('new').content, '已保存');
-  assert.equal(refreshed.state.drafts.get('new').text, '旧页面未确认');
-  assert.equal(refreshed.state.draftConflicts.get('new').content, '已保存');
+  assert.equal(refreshed.drafts.text('new'), '旧页面未确认');
+  assert.match(refreshed.nodes['#draft-conflict-preview'].textContent, /已保存/);
 });
 
 test('an offline refresh restores this page’s pending text and checks its revision at reconnection', async () => {
-  const a = fixture();
-  a.nodes['#message-input'].value = '离线编辑'; a.context.rememberDraft();
+  const a = await fixture();
+  a.nodes['#message-input'].value = '离线编辑'; a.drafts.remember();
   const network = {offline: true};
-  const refreshed = fixture({rows: a.rows, sharedStorage: a.sharedStorage, network});
-  await refreshed.context.loadDrafts();
-  assert.equal(refreshed.state.drafts.get('new').text, '离线编辑');
-  const b = fixture({rows: a.rows});
-  b.nodes['#message-input'].value = '其他页面在线编辑'; b.context.rememberDraft();
-  await b.context.flushDraft('new');
+  const refreshed = await fixture({rows: a.rows, sharedStorage: a.sharedStorage, network});
+  assert.equal(refreshed.drafts.text('new'), '离线编辑');
+  const b = await fixture({rows: a.rows});
+  b.nodes['#message-input'].value = '其他页面在线编辑'; b.drafts.remember();
+  await b.drafts.flushAll();
   network.offline = false;
-  await refreshed.context.flushDraft('new');
-  assert.equal(refreshed.state.draftConflicts.get('new').content, '其他页面在线编辑');
-  assert.equal(refreshed.state.drafts.get('new').text, '离线编辑');
+  await refreshed.drafts.flushAll();
+  assert.match(refreshed.nodes['#draft-conflict-preview'].textContent, /其他页面在线编辑/);
+  assert.equal(refreshed.drafts.text('new'), '离线编辑');
 });
 
 test('a newer edit can continue after a lost acknowledgement for the same page’s prior save', async () => {
-  const f = fixture({network: {loseAck: true}});
-  f.nodes['#message-input'].value = '第一段'; f.context.rememberDraft(); await f.context.flushDraft('new');
-  assert.equal(f.state.draftPending.size, 1);
-  f.nodes['#message-input'].value = '第一段和第二段'; f.context.rememberDraft();
-  await f.context.flushDraft('new'); await f.context.flushDraft('new');
-  assert.equal(f.state.draftConflicts.size, 0);
-  assert.equal(f.state.draftPending.size, 0);
+  const f = await fixture({network: {loseAck: true}});
+  f.nodes['#message-input'].value = '第一段'; f.drafts.remember(); await f.drafts.flushAll();
+  assert.equal(f.sharedStorage.length, 1);
+  f.nodes['#message-input'].value = '第一段和第二段'; f.drafts.remember();
+  await f.drafts.flushAll(); await f.drafts.flushAll();
+  assert.equal(f.nodes['#draft-conflict'].hidden, true);
+  assert.equal(f.sharedStorage.length, 0);
   assert.equal(f.rows.get('new').content, '第一段和第二段');
+});
+
+test('one corrupt entry does not suppress other pending drafts for this account', async () => {
+  const sharedStorage = storage();
+  sharedStorage.setItem('roundtable:pending-draft:synthetic-user:other', 'not JSON');
+  const first = await fixture({sharedStorage});
+  first.nodes['#message-input'].value = '继续同步';
+  first.drafts.remember();
+  const restored = await fixture({sharedStorage});
+  assert.equal(restored.nodes['#message-input'].value, '继续同步');
+  assert.equal(restored.rows.get('new').content, '继续同步');
+});
+
+test('a late save from a prior session cannot acknowledge or enqueue edits for the new account', async () => {
+  const {state, drafts, nodes, pending, sharedStorage} = await fixture({deferred: true});
+  nodes['#message-input'].value = '上一位';
+  drafts.remember();
+  const first = drafts.flushAll();
+  state.authVersion++;
+  state.user = {id: 'another-user'};
+  drafts.reset();
+  await drafts.load();
+  nodes['#message-input'].value = '下一位';
+  drafts.remember();
+  pending[0]();
+  await first;
+  assert.equal(pending.length, 1);
+  const saved = JSON.parse(sharedStorage.getItem('roundtable:pending-draft:another-user:new'));
+  assert.equal(saved.content, '下一位');
+  assert.equal(saved.base_revision, null);
+});
+
+test('leaving the page sends only edits without an unresolved conflict, and removal clears the queued edit', async () => {
+  const first = await fixture();
+  const other = await fixture({rows:first.rows});
+  first.nodes['#message-input'].value = '本页';
+  first.drafts.remember();
+  other.nodes['#message-input'].value = '异地';
+  other.drafts.remember();
+  await other.drafts.flushAll();
+  await first.drafts.flushAll();
+  assert.equal(first.nodes['#draft-conflict'].hidden, false);
+  const posts = [];
+  first.context.fetch = async (path, options) => posts.push({path, ...options});
+  first.state.conversation = {id:'chat'};
+  first.nodes['#message-input'].value = '另一对话';
+  first.drafts.saveOnPageHide();
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].path, '/api/drafts');
+  assert.equal(posts[0].keepalive, true);
+  assert.equal(JSON.parse(posts[0].body).conversation_id, 'chat');
+  first.drafts.remove('chat');
+  assert.equal(first.drafts.text('chat'), undefined);
+  assert.equal(first.sharedStorage.getItem('roundtable:pending-draft:synthetic-user:chat'), null);
+  assert.equal(first.drafts.text('new'), '本页');
 });

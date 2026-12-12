@@ -112,6 +112,12 @@ class TeamRun(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
+    def next_public_order(self):
+        """Allocate a turn under the conversation lock, including for long-lived workers."""
+        TeamRun.objects.filter(pk=self.pk).update(discussion_counter=models.F('discussion_counter') + 1)
+        self.refresh_from_db(fields=['discussion_counter'])
+        return self.discussion_counter
+
     class Meta:
         ordering = ['-created_at', '-id']
 
@@ -183,4 +189,3 @@ class QualitySample(models.Model):
     class Meta:
         ordering = ['position']
         constraints = [models.UniqueConstraint(fields=['round', 'position'], name='quality_round_position_unique')]
-

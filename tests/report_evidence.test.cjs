@@ -191,20 +191,6 @@ test('other sections, unknown IDs, ordinary replies and unexecuted calculations 
   }
 });
 
-test('the timeline groups only adjacent equivalent contributions and preserves an interjection', () => {
-  const app = read('app.js');
-  const controller = app.slice(app.indexOf('function renderDiscussionTimeline('), app.indexOf('function teamChatMessage('));
-  const ctx = {teamChatMessage: (item, run, label, members) => [label, members.map(m => m.role).join(',')]};
-  vm.runInNewContext(controller, ctx);
-  const run = {id: 'round', steps: [{role:'analysis_p1', output:'same'}, {role:'analysis_p2', output:'same'},
-    {role:'analysis_p3', output:'other source'}]};
-  const turn = role => ({run, item: {role, content:'相同可见文本'}});
-  const result = ctx.renderDiscussionTimeline([turn('analysis_p1'), turn('analysis_p2'), turn('analysis_p3'),
-    {node: '补充'}, turn('analysis_p1')]);
-  assert.deepEqual(Array.from(result, row => typeof row === 'string' ? row : Array.from(row)),
-    [['独立分析','analysis_p1,analysis_p2'], ['', 'analysis_p3'], '补充', ['独立分析','analysis_p1']]);
-});
-
 test('a concise team answer copies just the conclusion and keeps individual replies under details', async () => {
   const copied = [];
   const el = (tag, props = {}, children = []) => {
@@ -220,32 +206,13 @@ test('a concise team answer copies just the conclusion and keeps individual repl
   const brief = '22张应选甲店，省22元。';
   const members = [{role:'clarifier', provider:'DeepSeek', content:brief},
     {role:'quick_p2', provider:'Kimi', content:'选甲店，22张共98元，比乙店的120元便宜22元。'}];
-  const run = {id:'quick', decision:{concise_reply:brief}};
-  const node = ctx.teamChatMessage({...members[0],content:brief}, run, '', members);
+  const run = {id:'quick', workflow:'decision_v1', decision:{concise_reply:brief, response_kind:'quick_group'}, discussion: members};
+  vm.runInNewContext(read('discussion-presentation.js'), ctx);
+  const [entry] = ctx.window.RoundtableDiscussion.timeline([], [run], []);
+  const node = ctx.teamChatMessage(entry.item, entry.run, entry.stage, entry.members);
   assert.equal(node.find('details').length, 1);
   assert.equal(node.find('summary')[0].textContent, '查看成员答复');
   assert.equal(node.find('details')[0].find('p').length, 2);
   await node.find('button')[0].click();
   assert.deepEqual(copied, [brief]);
-});
-
-test('completed reviews use their checked claim and response identity rather than visible text or raw claim IDs', () => {
-  const app = read('app.js');
-  const controller = app.slice(app.indexOf('function renderDiscussionTimeline('), app.indexOf('function teamChatMessage('));
-  const ctx = {teamChatMessage: (item, run, label, members) => members.map(m => m.role).join(',')};
-  vm.runInNewContext(controller, ctx);
-  const run = {id:'offers', steps:[]};
-  const review = (n, equivalence) => ({run, item:{role:'review_p' + n, content:'岗位职责可从乙的录用通知中核对。', equivalence}});
-  const same = [review(1, 'same'),review(2, 'same'),review(3, 'same')];
-  assert.deepEqual(Array.from(ctx.renderDiscussionTimeline(same)), ['review_p1,review_p2,review_p3']);
-  const addressed = ['Kimi', '千问'].map((label, index) => {
-    const entry = review(index + 1, 'same');
-    entry.item.turn = {text:entry.item.content, reply_to:{kind:'member', label, text:'相同观点'}};
-    return entry;
-  });
-  assert.deepEqual(Array.from(ctx.renderDiscussionTimeline(addressed)), ['review_p1','review_p2']);
-  for (const changed of ['different', undefined]) {
-    assert.deepEqual(Array.from(ctx.renderDiscussionTimeline([same[0],review(2, changed),same[2]])),
-      ['review_p1','review_p2','review_p3']);
-  }
 });

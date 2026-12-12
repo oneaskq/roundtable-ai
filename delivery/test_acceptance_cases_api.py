@@ -55,11 +55,11 @@ class AcceptanceCasesAPITests(TestCase):
         self.url = f'/api/conversations/{self.conversation.pk}/acceptance-cases'
         self.run_url = f'/api/conversations/{self.conversation.pk}/collaborate'
         self.connections = {role: SimpleNamespace(provider='synthetic', model='offline') for role, _ in ROLES}
-        self.resolve = self.patch('delivery.team_views.resolve_team', return_value=self.connections)
-        self.patch('delivery.team_views.team_summary', return_value={'revision': 'team-consent', 'readiness': 'available'})
-        self.readiness = self.patch('delivery.team_views.readiness', return_value={'available_tools': ['python_stdio']})
+        self.resolve = self.patch('delivery.team_config.resolve_team', return_value=self.connections)
+        self.patch('delivery.team_config.team_summary', return_value={'revision': 'team-consent', 'readiness': 'available'})
+        self.readiness = self.patch('delivery.execution.readiness', return_value={'available_tools': ['python_stdio']})
         self.api_readiness = self.patch('workspace.views.readiness', return_value={'available_tools': []})
-        self.engine = self.patch('delivery.team_views.run_team', side_effect=ProviderError('合成停止；没有发出模型请求。'))
+        self.engine = self.patch('delivery.team_runner.run_team', side_effect=ProviderError('合成停止；没有发出模型请求。'))
 
     def patch(self, target, **kwargs):
         item = patch(target, **kwargs)

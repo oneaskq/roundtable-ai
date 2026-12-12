@@ -6,12 +6,14 @@ from django.utils import timezone
 
 from workspace.models import SourceMaterial
 from workspace.sources import sources_revision
-from workspace.views import lock_conversation
+from workspace.conversation_lock import lock_conversation
 from .acceptance_cases import case_revision
 from .connections import ConnectionError
 from .decision_team_engine import _call, _decision_conversation, _text
-from .models import AgentStep, RequestBudget, TeamInterjection, TeamRun
+from .models import AgentStep, TeamInterjection, TeamRun
 from .provider import ProviderError, merge_token_usage, usage_tracking
+from .run_presentation import quoted_member_turn
+from .team_config import run_team_context, summary_for_owner
 from .team_engine import MAX_PACKET_CHARS, _json
 
 
@@ -29,14 +31,13 @@ def room_for_mention(run, *, include_queued=False):
 
 def check_mention(run, target, connections, *, uses_server_key, verified_fingerprints):
     from .member_address import member_connection
-    from .team_views import _summary_for_owner
     state, task = run.decision_state, run.task
     if (not task.owner.is_active or task.owner_id != task.conversation.owner_id or task.superseded_by_message_id
             or task.status != 'waiting' or run.status != 'awaiting_input' or state.get('phase') != 'awaiting_input'
             or task.updated_at.isoformat() != state.get('waiting_task_updated_at')
             or not state.get('participants')):
         raise ProviderError('这轮讨论已变化，无法继续本次点名。')
-    summary = _summary_for_owner(connections, uses_server_key, verified_fingerprints)
+    summary = summary_for_owner(connections, uses_server_key, verified_fingerprints)
     if summary['readiness'] != 'available' or summary['revision'] != run.team_revision:
         raise ProviderError('团队配置已变化，请刷新后重新开始。')
     if (case_revision(task.conversation.acceptance_cases) != case_revision(run.acceptance_cases)
@@ -69,7 +70,6 @@ def _fail(item, error):
 
 
 def _claim(item):
-    from .team_views import run_team_context
     run = item.run
     try:
         conns, uses_server_key, verified_fps = run_team_context(run)
@@ -103,7 +103,6 @@ def _claim(item):
 
 
 def _reply_packet(item):
-    from .team_views import quoted_member_turn
     run = item.run
     packet = {'conversation': _decision_conversation(run.input_context), 'brief': run.decision_state.get('brief_draft', {}),
               'question_to_you': item.content, 'sources': run.decision_state.get('sources', [])}
@@ -126,7 +125,6 @@ def _reply(item, connection, packet):
 
 
 def process_waiting_mention():
-    from .team_views import run_team_context
     # Visits running rows only to retire an abandoned claim; never replays it.
     stale = timezone.now() - timezone.timedelta(minutes=10)
     candidates = TeamInterjection.objects.filter(

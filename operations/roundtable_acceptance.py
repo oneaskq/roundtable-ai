@@ -170,7 +170,7 @@ def perform(group, spec, digest, *, claim_folder=None, transport_factory=None):
     from delivery import decision_team_engine as engine
     from delivery.models import CapabilityEvidence, TeamRun
     from delivery.team_config import resolve_team, team_summary
-    from delivery.team_views import serialize_run
+    from delivery.run_presentation import serialize_run
     from delivery.background import process_next_run
     from operations.version import APP_VERSION
     from workspace.models import Conversation, Message, Task

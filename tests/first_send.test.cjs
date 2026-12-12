@@ -14,7 +14,7 @@ function section(start, end) {
 function setup({loseAck = false, beforeResponse, formatCheck = () => ({requested_formats: []})} = {}) {
   const nodes = new Map(), storage = new Map(), posts = [], runs = [], acceptedGoals = [], choices = [];
   const state = {user:{id:'user1'}, view:'roundtable', viewVersion:1, authVersion:1, messages:[], tasks:[],
-    messageSaveIds:new Map(), drafts:new Map(), replyFeedback:{}, conversation:null, aiConsentFor:null};
+    messageSaveIds:new Map(), replyFeedback:{}, conversation:null, aiConsentFor:null};
   state.capabilities = {team:{revision:'team', default_member_ids:['a','b'],
     members:[{id:'a',provider:'kimi',model:'K1',ready:true},{id:'b',provider:'qwen',model:'Q1',ready:true}]}};
   function $(key) {
@@ -34,7 +34,7 @@ function setup({loseAck = false, beforeResponse, formatCheck = () => ({requested
     modelIdentity:()=>[state.deliveryMode, state.conversation?.sources_revision || 'team'].join(':'),
     sourcesUI:{getState:()=>({busy:false})}, modelName:()=>'Test A、Test B', providerName:name=>name, el:(_tag, attrs)=>attrs, deliveryLimit:()=>14,
     renderChat:noop,renderModelControls:noop,resizeComposer:noop,rememberConversation:noop,
-    rememberDraft:noop,forgetDraft:noop,reloadConversation:async()=>{},refreshWorkspace:async()=>{},showToast:noop,
+    composerDrafts:{remember:noop,forget:noop,text:noop},reloadConversation:async()=>{},refreshWorkspace:async()=>{},showToast:noop,
     api:async(url, opt)=>{
       if (url === '/api/delivery-format') return formatCheck(opt.body.content);
       posts.push({url,body:opt.body});
@@ -46,7 +46,7 @@ function setup({loseAck = false, beforeResponse, formatCheck = () => ({requested
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../static/delivery-intent.js'), 'utf8'), c);
   vm.runInContext(section('function deliveryLimit(', 'function providerName('), c);
   vm.runInContext(section('function hasTeamConsent()', 'function renderParticipantOptions('), c);
-  vm.runInContext(section('function closeAiConsent()', 'function pendingDraftKey('), c);
+  vm.runInContext(section('function closeAiConsent()', 'const composerDrafts ='), c);
   vm.runInContext(section('function promptAIConsent(', '$("#refresh-connection").addEventListener'), c);
   vm.runInContext(section('$("#request-reply").addEventListener', '$("#skip-clarification").addEventListener'), c);
   vm.runInContext(section('$("#composer").addEventListener("submit"', '$("#pause-task").addEventListener'), c);

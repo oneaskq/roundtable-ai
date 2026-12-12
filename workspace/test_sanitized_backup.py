@@ -12,7 +12,8 @@ from django.contrib.auth import get_user_model
 from django.db import connection
 from django.test import Client, TransactionTestCase
 
-from accounts.models import DeviceSession
+from accounts.attempts import attempt_key, count_attempt
+from accounts.models import DeviceSession, LoginAttempt
 from delivery.models import AgentStep, QualityRound, TeamRun
 from operations.backups import create_snapshot, check_snapshot
 from operations.deletion_backups import export_ledger, inspect_snapshot, sanitized_snapshot
@@ -54,6 +55,11 @@ class SanitizedBackupTests(TransactionTestCase):
             self.client.force_login(deleted)
             deleted_session_key = self.client.session.session_key
             DeviceSession.objects.create(user=deleted, session_key=deleted_session_key)
+            owner_key = attempt_key('login-email', owner.email)
+            deleted_key = attempt_key('login-email', deleted.email)
+            count_attempt(owner_key)
+            count_attempt(deleted_key)
+            count_attempt(attempt_key('mfa', str(deleted.pk)))
             source_file = root / 'source.sqlite3'
             connection.ensure_connection()
             with closing(sqlite3.connect(source_file)) as target:
@@ -68,6 +74,9 @@ class SanitizedBackupTests(TransactionTestCase):
             account_result = self.client.post('/api/data/delete-account', json.dumps({
                 'password': password, 'confirmation': '删除我的账号', 'acknowledge_backup': True}), content_type='application/json')
             self.assertEqual(account_result.status_code, 200)
+            self.assertEqual(list(LoginAttempt.objects.values_list('key', flat=True)), [owner_key])
+            # A new login attempt after deletion belongs only to the live database.
+            count_attempt(deleted_key)
             self.client.force_login(owner)
             response = self.client.delete(f'/api/conversations/{removed_chat.pk}', json.dumps({
                 'password': password, 'confirmation': '删除此对话'}), content_type='application/json')
@@ -99,7 +108,9 @@ class SanitizedBackupTests(TransactionTestCase):
             self.assertEqual((original / 'snapshot.sqlite3').read_bytes(), original_bytes)
             self.assertEqual(check_snapshot(clean)['status'], 'passed')
             self.assertEqual(inspect_snapshot(clean, ledger_file=ledger)['status'], 'no_recorded_matches')
+            self.assertTrue(LoginAttempt.objects.filter(key=deleted_key).exists())
             with closing(sqlite3.connect(clean / 'snapshot.sqlite3')) as restored:
+                self.assertEqual(restored.execute('SELECT key FROM accounts_loginattempt').fetchall(), [(owner_key,)])
                 self.assertEqual(restored.execute('SELECT COUNT(*) FROM accounts_user WHERE id=?', (deleted.pk,)).fetchone()[0], 0)
                 self.assertEqual(restored.execute('SELECT COUNT(*) FROM django_session WHERE session_key=?', (deleted_session_key,)).fetchone()[0], 0)
                 self.assertEqual(restored.execute('SELECT project_id FROM workspace_conversation WHERE id=?', (preserved_chat.pk.hex,)).fetchone()[0], None)

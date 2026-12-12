@@ -1,12 +1,10 @@
 """Regression tests for multi-user deployment security and reliability hardening."""
 import hashlib
-import io
 import json
 import sqlite3
 import tempfile
 import uuid
 from contextlib import closing
-from dataclasses import replace
 from importlib import import_module
 from pathlib import Path
 from types import SimpleNamespace
@@ -28,7 +26,7 @@ from .connections import ProviderConnection
 from .decision_team_engine import _member_output, make_state, run_decision
 from .execution import CommandResult, validate_execution
 from .models import AgentStep, CapabilityEvidence, GlobalRequestBudget, RequestBudget, TeamRun
-from .provider import ProviderError, generate_reply
+from .provider import generate_reply
 from .test_decision_team import connections, fixture
 from .test_release_readiness import production_environment
 
@@ -97,8 +95,8 @@ class GlobalBudgetAndBackgroundTests(TestCase):
         self.alice_task = Task.objects.create(owner=self.alice, conversation=self.alice_chat, goal='比较方案', status='waiting')
         self.bob_task = Task.objects.create(owner=self.bob, conversation=self.bob_chat, goal='比较方案', status='waiting')
         self.team = connections()
-        for path, value in [('delivery.team_views.resolve_team', self.team),
-                            ('delivery.team_views.team_summary', {'readiness': 'available', 'revision': 'a' * 64})]:
+        for path, value in [('delivery.team_config.resolve_team', self.team),
+                            ('delivery.team_config.team_summary', {'readiness': 'available', 'revision': 'a' * 64})]:
             patcher = patch(path, return_value=value)
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -154,8 +152,8 @@ class ParallelAtomicBatchBudgetTests(TransactionTestCase):
                 'expected_max_calls': 14, 'expected_task': str(task.id),
                 'expected_task_updated_at': task.updated_at.isoformat(),
                 'expected_sources': sources_revision([])}
-        with patch('delivery.team_views.resolve_team', return_value=team), \
-             patch('delivery.team_views.team_summary', return_value={'readiness': 'available', 'revision': 'a' * 64}), \
+        with patch('delivery.team_config.resolve_team', return_value=team), \
+             patch('delivery.team_config.team_summary', return_value={'readiness': 'available', 'revision': 'a' * 64}), \
              patch('delivery.decision_team_engine.generate_reply',
                    side_effect=lambda *a, **kw: json.dumps(fixture(AgentStep.objects.get(status='running').role), ensure_ascii=False)) as gen:
             self.assertEqual(self.client.post(f'/api/conversations/{conversation.id}/collaborate',
@@ -188,8 +186,8 @@ class PromptInjectionSearchExfiltrationTests(TestCase):
         Message.objects.create(conversation=self.conversation, role='user', content='帮我审查这份报价')
         self.task = Task.objects.create(owner=self.user, conversation=self.conversation, goal='帮我审查这份报价', status='waiting')
         self.team = connections()
-        for path, value in [('delivery.team_views.resolve_team', self.team),
-                            ('delivery.team_views.team_summary', {'readiness': 'available', 'revision': 'a' * 64})]:
+        for path, value in [('delivery.team_config.resolve_team', self.team),
+                            ('delivery.team_config.team_summary', {'readiness': 'available', 'revision': 'a' * 64})]:
             patcher = patch(path, return_value=value)
             patcher.start()
             self.addCleanup(patcher.stop)

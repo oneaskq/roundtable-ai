@@ -8,9 +8,10 @@ import ast
 import csv
 from html.parser import HTMLParser
 import io
-import json
 import unicodedata
 import zipfile
+
+from .json_parsing import loads_strict
 
 
 MAX_FILES = 12
@@ -29,23 +30,6 @@ CHECK_SCOPE = ('静态检查阶段仅检查文件路径、UTF-8 文本格式和�
 
 class BundleError(ValueError):
     """Safe, user-readable rejection of an invalid bundle."""
-
-
-def _unique_object(pairs):
-    result = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError('duplicate JSON key')
-        result[key] = value
-    return result
-
-
-def _reject_constant(value):
-    raise ValueError('non-finite JSON number')
-
-
-def _json_loads(raw):
-    return json.loads(raw, object_pairs_hook=_unique_object, parse_constant=_reject_constant)
 
 
 def _utf8(value):
@@ -122,7 +106,7 @@ def parse_bundle(raw):
         raise BundleError('成果 JSON 为空或超过允许大小。')
     _utf8(raw)
     try:
-        bundle = _json_loads(raw)
+        bundle = loads_strict(raw)
     except (ValueError, TypeError, RecursionError):
         raise BundleError('成果 JSON 格式无效或包含重复字段，请重新生成。') from None
     return validate_bundle(bundle)
@@ -173,7 +157,7 @@ def check_bundle(bundle, *, required_formats=()):
             add(path, 'Python 运行与测试', 'not_run', '本阶段未安装依赖或运行程序；如另有运行验收，以对应记录为准。')
         elif extension == '.json':
             try:
-                _json_loads(content)
+                loads_strict(content)
             except (ValueError, TypeError, RecursionError):
                 add(path, 'JSON 解析', 'failed', 'JSON 格式无效、字段重复或含非标准数值。')
             else:

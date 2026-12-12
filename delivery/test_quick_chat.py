@@ -22,8 +22,8 @@ class QuickChatTests(TestCase):
         self.message = Message.objects.create(conversation=self.conversation, role='user', content='hello')
         self.task = Task.objects.create(owner=self.user, conversation=self.conversation, goal='hello', status='waiting')
         self.revision = 'a' * 64
-        self.team_patch = patch('delivery.team_views.resolve_team', return_value=connections())
-        self.summary_patch = patch('delivery.team_views.team_summary', return_value={'readiness': 'available', 'revision': self.revision})
+        self.team_patch = patch('delivery.team_config.resolve_team', return_value=connections())
+        self.summary_patch = patch('delivery.team_config.team_summary', return_value={'readiness': 'available', 'revision': self.revision})
         self.team_patch.start()
         self.summary_patch.start()
         self.addCleanup(self.team_patch.stop)
@@ -84,9 +84,11 @@ class QuickChatTests(TestCase):
         self.assertEqual(run.steps.get().provider, 'kimi')
         self.assertFalse(Message.objects.filter(conversation=self.conversation, role='assistant').exists())
 
-    @patch('delivery.team_views.generate_reply')
+    @patch('delivery.team_runner.generate_reply')
     @patch('delivery.decision_team_engine.generate_reply')
     def test_named_followup_during_quick_group_goes_to_requested_member_only(self, first, target):
+        from .team_runner import TeamExecution
+
         def posted(messages, **kwargs):
             step = AgentStep.objects.get(status='running')
             payload = {'run_id': str(step.run_id), 'content': '千问呢？', 'client_request_id': str(uuid.uuid4())}
@@ -95,10 +97,21 @@ class QuickChatTests(TestCase):
                 response = self.client.post(endpoint, json.dumps(payload), content_type='application/json')
                 self.assertEqual(response.status_code, status, response.content)
             return '{"mode":"quick","quick_reply":"先听大家意见。"}'
+        # A new round may forward pending notes as soon as publication returns.
+        after_step = TeamExecution.after_step
+        published = []
+
+        def observe_publication(execution, role, *args, **kwargs):
+            after_step(execution, role, *args, **kwargs)
+            if role.startswith('mention_'):
+                published.append((execution.run.steps.get(role=role).status, execution.run.interjections.get().status))
+
         first.side_effect = posted
         target.return_value = '我的看法是先明确时间。'
         self.start('hello')
-        process_next_run()
+        with patch.object(TeamExecution, 'after_step', observe_publication):
+            process_next_run()
+        self.assertEqual(published, [('completed', 'answered')])
         run = TeamRun.objects.get()
         self.assertEqual((run.status, run.calls_used), ('completed', 2))
         self.assertEqual(first.call_count, 1)
@@ -172,6 +185,19 @@ class QuickChatTests(TestCase):
         result.refresh_from_db()
         self.assertEqual(result.content, old)
         self.assertIn('选乙店', json.loads(run.steps.get(role='clarifier').output)['quick_reply'])
+
+        # A follow-up must see the same answer the user just read, even on an old archive.
+        question = '@Kimi 现在应该选哪个？'
+        self.message = Message.objects.create(conversation=self.conversation, role='user', content=question)
+        self.task = Task.objects.create(owner=self.user, conversation=self.conversation, goal=question, status='waiting')
+        generate.side_effect = [json.dumps({'reply': expected})]
+        self.start(question, calls=1)
+        process_next_run()
+        self.assertEqual(generate.call_count, 3)
+        packet = json.loads(generate.call_args.args[0][0]['content'])
+        self.assertEqual([item['content'] for item in packet['conversation'] if item['role'] == 'assistant'], [expected])
+        result.refresh_from_db()
+        self.assertEqual(result.content, old)
 
     def test_opposed_choices_qualifiers_amounts_and_quotes_never_become_consensus(self):
         from .quick_answers import concise_group_reply, final_quick_text

@@ -8,7 +8,7 @@ from django.http import Http404
 from django.utils import timezone
 
 from workspace.models import Task, TaskEvent
-from workspace.views import lock_conversation
+from workspace.conversation_lock import lock_conversation
 from .models import AgentStep, TeamRun
 
 
@@ -158,7 +158,7 @@ def claim_next_run():
 
 def process_next_run():
     """No retries here: a process crash leaves its started run for explicit recovery."""
-    from .team_views import execute_team_run
+    from .team_runner import execute_team_run
     run = claim_next_run()
     if run is None:
         from .clarification_mentions import process_waiting_mention

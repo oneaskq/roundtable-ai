@@ -6,7 +6,8 @@ from django.shortcuts import get_object_or_404
 from .models import Conversation, Project, SourceMaterial, Task
 from .source_parsers import SourceParseError, parse_uploaded_source
 from .sources import MAX_SOURCES, MAX_TOTAL_SOURCE_CHARS, serialize_source, source_limits, sources_revision
-from .views import APIError, api_required, lock_conversation, parse_uuid, payload, serialize_conversation
+from .conversation_lock import lock_conversation
+from .views import APIError, api_required, parse_uuid, payload, serialize_conversation
 
 
 def owned_sources(conversation, owner):

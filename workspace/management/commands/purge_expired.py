@@ -10,7 +10,7 @@ from django.utils import timezone
 from delivery.models import TeamRun
 from workspace.deletion import record_deletion
 from workspace.models import Conversation, DataPolicy, Task
-from workspace.views import lock_conversation
+from workspace.conversation_lock import lock_conversation
 
 
 class Command(BaseCommand):

@@ -6,7 +6,7 @@ from django.db import IntegrityError, OperationalError, transaction
 from django.http import JsonResponse
 from django.utils import timezone
 
-from accounts.views import attempt_key, blocked, count_attempt
+from accounts.attempts import attempt_key, blocked, count_attempt
 from .connections import ConnectionError, ENDPOINTS, ProviderConnection
 from .models import UserProviderConnection, UserTeamConfig
 from .provider import ProviderError, list_models

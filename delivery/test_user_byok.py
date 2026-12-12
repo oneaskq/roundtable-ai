@@ -6,7 +6,7 @@ from unittest.mock import patch
 from django.contrib.auth import get_user_model
 from django.test import TestCase, override_settings
 
-from workspace.models import Conversation, Message, SourceMaterial, Task
+from workspace.models import Conversation, Message, Task
 from workspace.sources import sources_revision
 from workspace.views import export_data
 from .background import process_next_run

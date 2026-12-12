@@ -7,6 +7,7 @@ import json
 import re
 
 from .connections import ProviderConnection
+from .json_parsing import loads_unique
 from .provider import ProviderError, generate_reply, record_reply_usage
 from .team_config import MAX_OUTPUT_TOKENS, ROLES
 from .text_guidance import text_guidance_for_context
@@ -132,24 +133,21 @@ def _compact_discussion(discussion, covered_contents=(), *, drop_roles=(), cover
     return kept
 
 
-def _unique_object(pairs):
-    result = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError('duplicate field')
-        result[key] = value
-    return result
+def parse_review(output):
+    """Read even a rejected review without treating it as approval."""
+    review = loads_unique(output)
+    if (not isinstance(review, dict) or set(review) != {'approved', 'issues'}
+            or type(review['approved']) is not bool or not isinstance(review['issues'], list)
+            or len(review['issues']) > 20
+            or any(not isinstance(issue, str) or not issue.strip() or len(issue) > 1000
+                   for issue in review['issues'])):
+        raise ValueError()
+    return review
 
 
 def _require_approved(output):
     try:
-        review = json.loads(output, object_pairs_hook=_unique_object)
-        if (not isinstance(review, dict) or set(review) != {'approved', 'issues'}
-                or type(review['approved']) is not bool or not isinstance(review['issues'], list)
-                or len(review['issues']) > 20
-                or any(not isinstance(issue, str) or not issue.strip() or len(issue) > 1000
-                       for issue in review['issues'])):
-            raise ValueError()
+        review = parse_review(output)
     except (ValueError, TypeError, RecursionError):
         raise TeamReviewError('最终核验未返回有效结果；草稿和协作记录已保留，本轮未完成。') from None
     if not review['approved'] or review['issues']:

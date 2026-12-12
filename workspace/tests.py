@@ -189,6 +189,31 @@ class WorkspaceIsolationTests(TestCase):
         self.assertEqual(value["tasks"][0]["artifacts"][0]["name"], "note.txt")
         self.assertNotIn("content", value["tasks"][0]["artifacts"][0])
 
+    def test_conversation_batches_old_rounds_and_filters_misowned_artifacts(self):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+        from delivery.models import TeamRun
+
+        url = f"/api/conversations/{self.conversation.id}"
+
+        def add_round(task):
+            TeamRun.objects.create(task=task, execution_id=uuid.uuid4(), status="completed", team_revision="test")
+
+        add_round(self.task)
+        with CaptureQueriesContext(connection) as first:
+            self.assertEqual(self.client.get(url).status_code, 200)
+        for index in range(3):
+            task = Task.objects.create(owner=self.alice, conversation=self.conversation,
+                                       status="completed", goal=f"历史问题 {index}")
+            add_round(task)
+        Artifact.objects.create(owner=self.bob, task=task, name="private.txt", content="other owner")
+        with CaptureQueriesContext(connection) as history:
+            tasks = self.client.get(url).json()["tasks"]
+        self.assertEqual(len(tasks), 4)
+        self.assertEqual(sum(len(t["runs"]) for t in tasks), 4)
+        self.assertEqual([a["name"] for t in tasks for a in t["artifacts"]], ["note.txt"])
+        self.assertEqual(len(history), len(first))
+
     def test_foreign_memories_cannot_be_edited_or_deleted(self):
         url = f"/api/memories/{self.other_memory.id}"
         self.assertEqual(self.post(url, {"content": "更改"}, "patch").status_code, 404)

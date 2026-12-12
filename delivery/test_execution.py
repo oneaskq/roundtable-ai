@@ -9,7 +9,7 @@ from django.core.management import call_command
 from django.test import SimpleTestCase, override_settings
 
 from .bundles import BundleError
-from .execution import (CommandResult, OUTPUT_LIMIT, _PYTHON_RUNNER, _create_arguments,
+from .execution import (CommandResult, _PYTHON_RUNNER, _create_arguments,
                         _environment, _invoke, policy_fingerprint, readiness, validate_execution)
 
 

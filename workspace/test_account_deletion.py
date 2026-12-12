@@ -94,7 +94,7 @@ class AccountDeletionTests(TestCase):
     def test_last_administrator_cannot_be_deleted(self):
         self.owner.is_staff = self.owner.is_superuser = True
         self.owner.save(update_fields=['is_staff', 'is_superuser'])
-        device = MFADevice.objects.create(user=self.owner, enabled=True, encrypted_secret='synthetic')
+        MFADevice.objects.create(user=self.owner, enabled=True, encrypted_secret='synthetic')
         session = self.client.session
         session['mfa_verified'] = True
         session.save()

@@ -194,8 +194,8 @@ def sanitized_snapshot(snapshot_path, output_directory, *, ledger_file=None):
     from django.contrib.sessions.models import Session
     from django.core.management import call_command
     from django.db import connections, transaction
-    from accounts.models import DeviceSession, LoginAttempt
-    from accounts.views import attempt_key
+    from accounts.attempts import clear_account_attempts
+    from accounts.models import DeviceSession
     from delivery.models import AgentStep, QualityRound, TeamRun
     from workspace.models import Conversation, DataPolicy, Memory, Project, SourceMaterial, Task
 
@@ -251,10 +251,7 @@ def sanitized_snapshot(snapshot_path, output_directory, *, ledger_file=None):
                     continue
                 session_keys = DeviceSession.objects.using(alias).filter(user_id=user.pk).values_list('session_key', flat=True)
                 Session.objects.using(alias).filter(session_key__in=session_keys).delete()
-                keys = [attempt_key(scope, str(user.pk)) for scope in (
-                    'account-deletion', 'password-change', 'mfa', 'mfa-setup', 'mfa-enable', 'mfa-recovery-rotate')]
-                keys.append(attempt_key('login-email', user.email))
-                LoginAttempt.objects.using(alias).filter(key__in=keys).delete()
+                clear_account_attempts(user, using=alias)
                 user.delete(using=alias)
                 counts['accounts'] += 1
             for kind, model in models.items():
