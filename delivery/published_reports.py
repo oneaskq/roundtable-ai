@@ -2,6 +2,7 @@
 from .decision_questions import compact_report_questions
 from .decision_review import deadline_source_texts, guard_quoted_deadlines
 from .draft_wording import public_draft_wording
+from .user_basis import recorded_user_basis
 
 
 def display_summary(run, user_notes):
@@ -10,7 +11,7 @@ def display_summary(run, user_notes):
     if not isinstance(summary, dict):
         return summary
     answers = (state.get('brief') or {}).get('answers', '')
-    sources = deadline_source_texts([run.task.goal, answers, *user_notes], evidence=state.get('evidence', []))
+    sources = deadline_source_texts([run.task.goal, answers, *(text for text, _ in user_notes)], evidence=state.get('evidence', []))
     # Completed runs discard full material bodies. An excerpt can positively
     # identify a date but cannot establish its absence from the full document.
     complete = not (run.source_snapshot or (state.get('public_research') or {}).get('sources'))
@@ -21,6 +22,14 @@ def display_summary(run, user_notes):
         return guard_quoted_deadlines(public_draft_wording(text), sources, sources_complete=complete)
 
     result = dict(summary)
+    if isinstance(summary.get('basis'), list):
+        from .report_followups import split_report_quote
+        statements = [split_report_quote(run.task.goal)[2], answers]
+        for raw, target in user_notes:
+            text = split_report_quote(raw)[2]
+            prefix = '【协作过程中的用户发言' + (f'，指定 {target}' if target else '') + '】\n'
+            statements.extend((text, prefix + text))
+        result['basis'] = [recorded_user_basis(item, state.get('evidence', []), statements) for item in summary['basis']]
     if 'recommendation' in summary:
         result['recommendation'] = checked(summary['recommendation'])
     for field in ('conditions', 'next_steps'):
@@ -49,13 +58,25 @@ def display_report(text, original, displayed):
             replacements = {'- ' + left: '- ' + right for left, right in zip(old, new)
                             if isinstance(left, str) and isinstance(right, str) and left != right}
             text = before + marker + '\n'.join(replacements.get(line, line) for line in items.split('\n')) + end + rest
+    if original.get('basis') != displayed.get('basis'):
+        from .decision_team_engine import _basis_line, _citation_suffix
+        before, marker, remainder = text.partition('\n\n## 主要依据\n')
+        if marker:
+            body, end, rest = remainder.partition('\n\n## ')
+            changes = {'- ' + _basis_line(old): '- ' + _basis_line(new) + _citation_suffix(new['evidence_ids'])
+                       for old, new in zip(original['basis'], displayed['basis']) if old != new}
+            text = before + marker + '\n'.join(changes.get(line, line) for line in body.split('\n')) + end + rest
     return compact_report_questions(text)
 
 
 def report_for_run(text, run):
+    if run.decision_state.get('response_kind') in ('quick_group', 'direct_member'):
+        from .team_views import serialize_run
+        from .quick_answers import quick_transcript
+        return quick_transcript(text, serialize_run(run)['decision'].get('concise_reply'))
     if not text.startswith(_REPORT_START):
         return text
-    notes = [note.content for note in run.interjections.all() if note.status in ('included', 'answered')]
+    notes = [(note.content, note.target_provider) for note in run.interjections.all() if note.status in ('included', 'answered')]
     return display_report(text, run.decision_state.get('summary'), display_summary(run, notes))
 
 
@@ -63,7 +84,7 @@ def artifact_report(artifact):
     # Older text artifacts predate a run FK. Require an exact match to that
     # task's saved assistant result before applying any report presentation.
     text = artifact.content
-    if artifact.kind != 'text' or not text.startswith(_REPORT_START) or artifact.name != '圆桌协作成果.md':
+    if artifact.kind != 'text' or artifact.name != '圆桌协作成果.md':
         return text
     from workspace.models import Message
     from .models import TeamRun

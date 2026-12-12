@@ -1369,6 +1369,14 @@ function renderChat(preserveArtifacts = false) {
     }
     for (const run of runsForChat) {
       if (run.workflow !== 'decision_v1' || run.decision?.response_kind === 'quick') continue;
+      if (run.decision?.concise_reply && run.discussion?.length) {
+        const members = run.discussion;
+        const first = members[0];
+        const item = {...first, content: run.decision.concise_reply};
+        const node = teamChatMessage(item, run, "", members);
+        timeline.push({node, time: members[members.length - 1].created_at || run.created_at || '', order: 1});
+        continue;
+      }
       for (const item of run.discussion || []) {
         if (!item.content || item.status === 'forwarded') continue;
         if (item.kind !== 'user' && item.role === 'synthesizer' && item.turn?.reply_to?.kind !== 'user') continue;
@@ -1516,6 +1524,13 @@ function teamChatMessage(item, run, stage = null, members = [item]) {
   const subtitle = [label, speakers.length === 1 && speakers[0].assignment?.label].filter(Boolean).join(" · ");
   const target = isUser && item.target_provider ? `@${providerName(item.target_provider)}` : "";
   const text = el("div", { class: "team-chat-bubble" });
+  if (item.later_user_notes?.length) {
+    const notes = run.discussion.filter(entry => item.later_user_notes.includes(entry.id));
+    text.append(el("details", {class: "turn-reference", dataset: {analysisKey: item.id + "/updates"}}, [
+      el("summary", {text: "依据补充前的信息 · 查看后续补充"}),
+      ...notes.map(entry => el("blockquote", {text: entry.content})),
+    ]));
+  }
   const address = (item.content || "").trimStart().replace(/^[@＠]\s*/, "").toLowerCase();
   if (target && ![target.slice(1), item.target_provider].some(name => address.startsWith(name.toLowerCase()))) {
     text.append(el("span", { class: "team-chat-mention", text: target + " " }));
@@ -1542,9 +1557,16 @@ function teamChatMessage(item, run, stage = null, members = [item]) {
   } else if (!isUser && item.sendable_text && window.RoundtableMessage) {
     text.append(window.RoundtableMessage.render(item.content, null, false, item.sendable_text));
   } else text.append(renderText(item.content || ""));
+  if (run.decision?.concise_reply === item.content && members.length > 1) {
+    text.append(el("details", {class: "full-analysis", dataset: {analysisKey: run.id + "/members"}}, [
+      el("summary", {text: "查看成员答复"}),
+      ...members.map(member => el("p", {}, [el("strong", {text: providerName(member.provider) + "："}), document.createTextNode(member.content)])),
+    ]));
+  }
   const copyLabel = isUser ? "复制消息" : item.sendable_text ? "复制完整回复" : "复制回复";
   const copy = el("button", {type:"button", class:"message-action", title:copyLabel, "aria-label":copyLabel}, [messageIcon("copy")]);
-  const copyText = turn?.text && !turn.detail ? [turn.decision, turn.text].filter(Boolean).join("。") : item.content || "";
+  const body = turn?.text && !turn.detail ? [turn.decision, turn.text].filter(Boolean).join("。") : item.content || "";
+  const copyText = item.later_user_notes?.length ? "【依据补充前的信息】\n" + body : body;
   copy.addEventListener("click", async () => { try { await navigator.clipboard.writeText(copyText); showToast("已复制"); } catch { showToast("复制失败，请选中文字复制。", true); } });
   const receipts = {included: "已纳入讨论", answered: "成员已回应", mention_failed: "点名回复未完成，你的消息已保留。"};
   const status = !isUser ? "" : item.status === "pending" ? (["queued", "running", "awaiting_input"].includes(run.status) ? "等待后续讨论采用" : "本轮未处理，已留给下一轮") : receipts[item.status] || "";

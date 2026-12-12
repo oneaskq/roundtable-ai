@@ -1,3 +1,4 @@
+import hashlib
 import uuid
 
 from django.contrib.auth import get_user_model
@@ -51,3 +52,28 @@ class PublishedReportTests(TestCase):
         self.assertEqual(self.client.get(f'/api/artifacts/{other.pk}/download').content.decode(), other.content)
         messages = self.client.get(f'/api/conversations/{self.chat.pk}').json()['messages']
         self.assertEqual(next(m['content'] for m in messages if m['id'] == str(user_turn.pk)), self.raw)
+
+    def test_archived_user_quote_matches_in_json_download_and_followup_without_editing_source(self):
+        quote = '甲店90元只含20张。'
+        self.task.goal = '比较最新报价。' + quote
+        self.task.save(update_fields=['goal'])
+        text = '用户更正：' + quote
+        self.run.decision_state['summary']['basis'] = [{'text': text, 'status': 'unverified', 'evidence_ids': []}]
+        self.run.decision_state['evidence'] = [{'id': 'E4', 'source': 'U1', 'type': 'user', 'excerpt': quote,
+            'scope': '本轮报价', 'name': '用户原话', 'source_sha256': hashlib.sha256(self.task.goal.encode()).hexdigest()}]
+        self.run.save(update_fields=['decision_state'])
+        raw = self.raw + '\n- [暂无法核实] ' + text
+        self.message.content = self.artifact.content = raw
+        self.message.save(update_fields=['content'])
+        self.artifact.save(update_fields=['content'])
+
+        chat = self.client.get(f'/api/conversations/{self.chat.pk}').json()
+        shown = chat['messages'][0]['content']
+        self.assertIn('[用户提供（未经外部核实）] ' + quote + '（依据 E4）', shown)
+        self.assertEqual(chat['tasks'][0]['runs'][0]['decision']['report_references'][0]['ids'], ['E4'])
+        self.assertEqual(self.client.get(f'/api/artifacts/{self.artifact.pk}/download').content.decode(), shown)
+        followup = resolve_report(self.chat, '上一轮报告的依据是什么？')
+        self.assertEqual(followup['report'], shown)
+        self.assertEqual(followup['prior_evidence'][0]['excerpt'], quote)
+        self.message.refresh_from_db()
+        self.assertEqual(self.message.content, raw)

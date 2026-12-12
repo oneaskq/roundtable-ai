@@ -150,7 +150,11 @@ def serialize_task(task, detail=False, *, report_messages=None):
                 state = run.decision_state
                 message = report_messages.get(state.get('result_message_id'))
                 if message:
-                    message['content'] = display_report(message['content'], state.get('summary'), public['decision'].get('summary'))
+                    if state.get('response_kind') in ('quick_group', 'direct_member'):
+                        from delivery.quick_answers import quick_transcript
+                        message['content'] = quick_transcript(message['content'], public['decision'].get('concise_reply'))
+                    else:
+                        message['content'] = display_report(message['content'], state.get('summary'), public['decision'].get('summary'))
         value["events"] = [serialize_event(e) for e in task.events.all()]
         value["artifacts"] = [serialize_artifact(a) for a in task.artifacts.filter(owner=task.owner)]
     return value
