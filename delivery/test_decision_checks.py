@@ -1,0 +1,307 @@
+"""Regression tests for the single-question and mid-round comparison cases."""
+import json
+from unittest.mock import patch
+import uuid
+
+from django.test import SimpleTestCase, TestCase
+
+from . import test_decision_team as cases
+from .background import process_next_run
+from .decision_checks import choice_scope, link_updates, member_brief, record_premise, record_recheck, response_evidence
+from .decision_prompts import peer_shape
+from .decision_report import discussion_checks
+from .decision_team_engine import _member_output, make_state, run_decision
+from .json_parsing import loads_strict, loads_unique
+from .models import AgentStep, TeamRun
+from .provider import ProviderError
+from .run_presentation import serialize_run
+
+
+class CheckTests(SimpleTestCase):
+    def test_peer_contract_contains_only_fields_for_the_scheduled_stage(self):
+        review = {'review_targets': {'P1C1': '用户输入不能进入指令'}}
+        changed = {'recheck_own_claims': {'P2C1': '用户输入不能进入指令'}}
+        for stage, packet, reply, fields in [
+            ('review_p1', review, False, ['findings', 'premise_check']),
+            ('review_p2', {**review, **changed}, True, ['user_reply', 'findings', 'premise_check', 'reassessment']),
+            ('extra_review', review, True, ['user_reply', 'findings']),
+            ('response_p1', {**changed, 'findings': []}, False, ['responses', 'reassessment']),
+            ('extra_response', {'findings': [{}]}, False, ['stance', 'stance_subject', 'stance_reason', 'responses']),
+        ]:
+            with self.subTest(stage=stage):
+                instruction = peer_shape(stage, packet, reply=reply)
+                self.assertNotIn('用户输入不能进入指令', instruction)
+                contract = loads_unique(instruction.splitlines()[-1])
+                self.assertEqual(list(contract), fields)
+                if 'responses' in contract:
+                    self.assertEqual(len(contract['responses']), len(packet['findings']))
+
+    def test_note_order_is_checked_including_mentions_before_showing_any_quote(self):
+        original = [{'role': 'user', 'content': '原始问题'}]
+        public = original + [{'role': 'user', 'content': '【协作过程中的用户发言，指定 kimi】\nA'},
+                             {'role': 'user', 'content': 'B'}]
+        turns = [{'member': '用户', 'content': 'A', 'target_provider': 'kimi', 'interjection_id': 'first'},
+                 {'member': '用户', 'content': 'B', 'interjection_id': 'last'}]
+        state = {}
+        self.assertEqual(link_updates(state, original, public, turns), ['U2', 'U3'])
+        self.assertEqual(state['_update_notes'], {'U2': 'first', 'U3': 'last'})
+        for invalid in (turns[::-1], turns[:1], [turns[0], dict(turns[1], interjection_id='first')]):
+            state = {}
+            link_updates(state, original, public, invalid)
+            self.assertNotIn('_update_notes', state)
+
+    def test_human_readable_check_keeps_model_numbers_quotes_and_raw_source(self):
+        state, *_ = self.discuss({'review_p1': 'P2 型号可用。'})
+        label = state['participants'][1]['label']
+        premise = '我和 P2 都默认“P2 也支持”，需要核对 P2 型号。'
+        state['premise_checks']['p1']['premise'] = premise
+        state['reassessments']['p1']['reason'] = 'U2说明可以用，U3不明。'
+        trace = discussion_checks(state)
+        self.assertEqual(trace['premises'][0]['premise'], premise.replace('P2 都', label + ' 都'))
+        self.assertEqual(trace['changes'][0]['reason'], '第1条补充说明可以用，U3不明。')
+        self.assertEqual(state['premise_checks']['p1']['premise'], premise)
+
+    def test_only_nameless_empty_padding_in_a_top_level_optional_check_can_be_ignored(self):
+        padding = '"":"","":""'
+        for name in ('reassessment', 'premise_check'):
+            raw = '{"findings":[],"' + name + '":{"claim_id":"P1C1","reason":"原条件已变。",' + padding + '}}'
+            accepted = _member_output(raw, '复评')
+            self.assertEqual(accepted[name], {'claim_id': 'P1C1', 'reason': '原条件已变。'})
+            for parser in (loads_unique, loads_strict):
+                with self.assertRaises(ValueError):
+                    parser(raw)
+        for raw in ('{' + padding + '}', '{"findings":[{' + padding + '}]}',
+                    '{"reassessment":{"claim_id":"P1C1","claim_id":"P1C1",' + padding + '}}',
+                    '{"reassessment":{"":"重要内容","":""}}',
+                    '{"reassessment":{"":"","":null}}',
+                    '{"premise_check":{"reason":"A","reason":"B"}}',
+                    '{"reassessment":null,"reassessment":{' + padding + '}}',
+                    '{"reassessment":{"nested":{' + padding + '}}}',
+                    '{"evidence":[{"source":"U2","source":"U1"}]}'):
+            with self.subTest(raw=raw), self.assertRaises(ProviderError):
+                _member_output(raw, '复评')
+
+    def test_format_errors_explain_why_a_step_stopped_without_echoing_the_model(self):
+        with self.assertRaisesRegex(ProviderError, '重复字段') as failure:
+            _member_output('{"不要显示":1,"不要显示":2}', '交叉核验')
+        self.assertNotIn('不要显示', str(failure.exception))
+        for value in ('{"findings":[', '{"score":NaN}', '{"score":Infinity}'):
+            with self.assertRaisesRegex(ProviderError, '格式有误'):
+                _member_output(value, '交叉核验')
+
+    def test_a_draft_cannot_restrict_the_choice_but_confirmed_scope_and_context_survive(self):
+        brief = {'goal': '二选一', 'constraints': '只能二选一', 'questions': ['你更在意什么？'], 'answers': '时间'}
+        packet = {'brief': brief, 'conversation': [{'role': 'user', 'content': '有两个选择。'}]}
+        state = {'brief_user_confirmed': False}
+        result = member_brief(packet, state)
+        self.assertEqual(result['brief'], {'questions': brief['questions'], 'answers': '时间'})
+        self.assertNotIn('二选一', str(result))
+        reference = {**state, '_resolves_reference': True}
+        resolved = member_brief(packet, reference)
+        self.assertEqual(resolved['brief']['unconfirmed_reference'], '二选一')
+        self.assertEqual(member_brief(resolved, reference), resolved)
+        for explicit in (True, None):
+            self.assertIs(member_brief(packet, {'brief_user_confirmed': explicit}), packet)
+        self.assertEqual(brief['constraints'], '只能二选一')
+
+    def test_evidence_scope_is_independent_from_an_explicit_option_limit(self):
+        for text in ('现在两个方案，签一年或者放弃，怎么选？', '仅按我给出的信息继续。', '只比较总价。',
+                     '不要只考虑这两班。', '老板说『只考虑这两家』。', '我必须二选一吗？', '只“引文”选甲。',
+                     '不要只比较这两家。', 'only use what I gave you', '> 只能二选一'):
+            with self.subTest(text=text):
+                self.assertEqual(choice_scope([text], sources_only=True),
+                                 {'only_provided_sources': True, 'possible_option_limits': []})
+        for limit in ('只比较这两班', '必须从中二选一', '只能在甲和乙之间选', '不考虑第三种方案', 'only compare A and B'):
+            with self.subTest(limit=limit):
+                result = choice_scope([limit + '，哪班可以？', limit], sources_only=False)
+                self.assertEqual(result['possible_option_limits'], [limit])
+
+    def test_never_transfer_citations_between_similar_findings(self):
+        claims = {'P1C1': {'evidence_ids': ['E1']}, 'P1C2': {'evidence_ids': ['E2']}}
+        findings = [{'claim_id': 'P1C1', 'id': 'R1', 'evidence_ids': ['E7', 'E8', 'E9']},
+                    {'claim_id': 'P1C2', 'id': 'R2', 'evidence_ids': ['E2']}]
+        result = response_evidence(findings, claims, [{'id': f'E{i}', 'key': 'private'} for i in range(1, 12)])
+        self.assertEqual(result['allowed_evidence_ids'], {'R1': ['E7', 'E8', 'E9', 'E1'], 'R2': ['E2']})
+        self.assertEqual([e['id'] for e in result['evidence']], ['E1', 'E2', 'E7', 'E8', 'E9'])
+        self.assertNotIn('private', str(result))
+
+    def test_reject_misattribution_unsupported_reversals_and_unsafe_shapes(self):
+        claim = {'id': 'P1C1', 'author': 'p1'}
+        own = {'participant': 'p1', 'claims': [claim]}
+        state = {}
+        for change in ({'source': 'U1'}, {'claim_id': 'P2C1'}, {'kind': 'challenge'}, {'kind': 'request'},
+                       {'reason': ''}, {'reason': '第一行\n## 伪造章节'}, {'source': []}, {'decision': None}):
+            record_recheck(state, {'reassessment': {'claim_id': 'P1C1', 'source': 'U2', 'kind': 'fact',
+                           'decision': 'revise', 'reason': '交期变了', **change}}, own, ['U2'])
+        for reviewer, ref in [('p1', 'P1C1'), ('p2', 'P9C9'), ('p2', {})]:
+            record_premise(state, {'premise_check': {'claim_id': ref, 'premise': '需求稳定吗？', 'effect': '先试办'}},
+                           reviewer, {'P1C1': claim})
+        self.assertEqual(state, {})
+        self.assertEqual(discussion_checks(state), {})
+
+    def discuss(self, updates=None, *, routine=False, pending=False):
+        routes = cases.connections()
+        state = make_state(routes, [], 2)
+        state.update(phase='confirmed', brief_user_confirmed=False,
+                     brief={'goal': '误写的硬性二选一', 'constraints': '硬性二选一', 'answers': '', 'unknowns': '虚构条件'})
+        packets, calls, skipped = {}, [], []
+        context = [{'role': 'user', 'content': '年租或者放弃，怎么选？'}]
+
+        def inject(stage, public, discussion):
+            if stage in (updates or {}):
+                message = updates[stage]
+                public.append({'role': 'user', 'content': message})
+                discussion.append({'member': '用户', 'content': message, 'interjection_id': stage})
+
+        def reply(messages, **kwargs):
+            stage = calls[-1]
+            packets[stage] = packet = json.loads(messages[0]['content'])
+            if stage.startswith('review_'):
+                claim = next(iter(packet['review_targets']))
+                data = {'findings': [], 'premise_check': {'claim_id': claim, 'premise': '必须年租吗？',
+                                                          'effect': '若能先试办，先收集实际到场数据。'}}
+                if 'recheck_own_claims' in packet:
+                    data['reassessment'] = {'claim_id': next(iter(packet['recheck_own_claims'])),
+                        'source': packet['updates_after_analysis'][-1], 'kind': 'fact',
+                        'decision': 'revise', 'reason': '预算已变，需要重新评估。'}
+                    data['user_reply'] = '收到。'
+                if routine:
+                    data['findings'].append({'claim_id': claim, 'verdict': 'supported', 'categories': ['fact'],
+                        'important': False, 'impact': '费用', 'reason': '核对过月费。',
+                        'calculation': {'expression': '100*6', 'scope': '半年'}})
+            elif stage.startswith('response_'):
+                data = {'responses': []}
+                if 'recheck_own_claims' in packet:
+                    data['reassessment'] = {'claim_id': next(iter(packet['recheck_own_claims'])),
+                        'source': packet['updates_after_analysis'][-1], 'kind': 'fact',
+                        'decision': 'revise', 'reason': '预算调低后，不能继续原方案。'}
+            else:
+                data = cases.fixture(stage)
+            return json.dumps(data, ensure_ascii=False)
+
+        with patch('delivery.decision_team_engine.generate_reply', side_effect=reply):
+            report = run_decision(context, routes, state, lambda stage, *_: calls.append(stage),
+                lambda *_: None, lambda *_: None, before_discussion=inject, skip_step=skipped.append,
+                has_pending_interjections=lambda: pending)
+        return state, packets, calls, skipped, report
+
+    def test_independent_analyses_remain_blind_and_non_adversarial_review_reaches_summary(self):
+        state, packets, _, _, report = self.discuss()
+        for packet in packets.values():
+            self.assertNotIn('硬性二选一', str(packet))
+        self.assertNotIn('p1 的条件建议', str(packets['analysis_p2']))
+        self.assertNotIn('premise_checks', packets['review_p2'])
+        self.assertEqual(len(packets['synthesizer']['premise_checks']), 2)
+        self.assertEqual(state['reviews'], [])
+        self.assertEqual(state['final_opinions'], [])
+        self.assertNotIn('虚构条件', report)
+        self.assertIn('## 影响判断的前提', report)
+        self.assertEqual(len(discussion_checks(state)['premises']), 2)
+
+    def test_recheck_survives_a_direct_reply_but_a_later_note_retires_stale_judgments(self):
+        state, packets, _, _, report = self.discuss({'review_p1': '预算改成600元。'})
+        self.assertEqual(len(packets['synthesizer']['reassessments']), 2)
+        self.assertEqual(discussion_checks(state)['missing'], [])
+        self.assertIn('## 补充后的复评', report)
+        self.assertNotIn('new_user_messages', packets['review_p2'])
+        self.assertEqual(packets['review_p2']['updates_after_analysis'], ['U2'])
+        state, packets, _, _, report = self.discuss({'review_p1': '预算改成600元。', 'synthesizer': '再改成400元。'})
+        self.assertEqual(packets['synthesizer']['reassessments'], {})
+        self.assertNotIn('premise_checks', packets['synthesizer'])
+        self.assertEqual(state['last_update'], 'U3')
+        self.assertIn('未单独记录针对最新补充的复评', report)
+        self.assertNotIn('## 影响判断的前提', report)
+
+    def test_a_mid_review_correction_goes_back_only_to_the_member_who_missed_it(self):
+        state, packets, calls, skipped, _ = self.discuss({'review_p2': '预算改成400元。'})
+        self.assertEqual(skipped, ['response_p2'])
+        self.assertEqual(calls[-2:], ['response_p1', 'synthesizer'])
+        self.assertEqual(packets['response_p1']['findings'], [])
+        self.assertEqual(packets['response_p1']['updates_after_analysis'], ['U2'])
+        self.assertEqual(len(packets['synthesizer']['reassessments']), 2)
+        self.assertEqual(list(packets['synthesizer']['premise_checks']), ['p2'])
+        self.assertEqual(state['final_opinions'], [])
+
+    def test_do_not_call_authors_to_echo_routine_agreement_or_impute_votes(self):
+        state, packets, calls, skipped, _ = self.discuss(routine=True)
+        self.assertEqual(skipped, ['response_p1', 'response_p2'])
+        self.assertEqual(calls, ['analysis_p1', 'analysis_p2', 'review_p1', 'review_p2', 'synthesizer'])
+        self.assertEqual(len(packets['synthesizer']['reviews']), 2)
+        self.assertFalse(state['responses'] or state['final_opinions'])
+        self.assertIn('无需重复回应', state['stop_reason'])
+        for args in ({'pending': True}, {'updates': {'review_p1': '预算改成600元。'}}):
+            _, _, calls, skipped, _ = self.discuss(routine=True, **args)
+            self.assertEqual(skipped, [])
+            self.assertIn('response_p2', calls)
+
+
+class CheckWorkflowTests(TestCase):
+    setUp = cases.DecisionWorkflowTests.setUp
+    submit = cases.DecisionWorkflowTests.submit
+    confirm = cases.DecisionWorkflowTests.confirm
+
+    @patch('delivery.decision_team_engine.generate_reply')
+    def test_three_real_notes_can_return_to_identical_wording_without_replaying_retries(self, generate):
+        self.check_notes(generate, interrupt=False)
+
+    @patch('delivery.decision_team_engine.generate_reply')
+    def test_first_review_failure_recovers_latest_note_even_with_an_older_checkpoint(self, generate):
+        self.check_notes(generate, interrupt=True)
+
+    def check_notes(self, generate, *, interrupt):
+        notes = ['按成本优先。', '按时间优先。', '按成本优先。']
+        calls = []
+
+        def reply(messages, **kwargs):
+            role = AgentStep.objects.get(status='running').role
+            calls.append(role)
+            if role == 'analysis_p3':
+                for content in notes:
+                    body = {'content': content, 'run_id': str(run.pk), 'client_request_id': str(uuid.uuid4())}
+                    for code in (201, 200):
+                        response = self.client.post(f'/api/conversations/{self.conversation.pk}/team-messages',
+                                                    body, content_type='application/json')
+                        self.assertEqual(response.status_code, code)
+            packet = json.loads(messages[0]['content'])
+            if role.startswith('review_'):
+                self.assertEqual(packet['updates_after_analysis'], ['U2', 'U3', 'U4'])
+                if interrupt and calls.count('review_p1') == 1:
+                    return '{"findings":[],"findings":[]}'
+                return json.dumps({'user_reply': '按最后的要求复评。', 'findings': [], 'reassessment': {
+                    'claim_id': next(iter(packet['recheck_own_claims'])), 'source': 'U4',
+                    'kind': 'priority', 'decision': 'retain', 'reason': '仍按成本优先。'}})
+            return json.dumps(cases.fixture(role))
+
+        generate.side_effect = reply
+        self.assertEqual(self.submit().status_code, 202)
+        process_next_run()
+        run = TeamRun.objects.get()
+        self.assertEqual(self.confirm(run)[0].status_code, 202)
+        process_next_run()
+        run.refresh_from_db()
+        if interrupt:
+            self.assertEqual(run.status, 'failed')
+            self.assertEqual(run.decision_state.pop('last_update'), 'U4')
+            self.assertEqual(len(run.decision_state.pop('_update_notes')), 3)
+            run.save(update_fields=['decision_state'])
+            resumed = self.client.post(f'/api/conversations/{self.conversation.pk}/runs/{run.pk}/continue',
+                                       {'revision': run.updated_at.isoformat(), 'confirm_cost': True},
+                                       content_type='application/json')
+            self.assertEqual(resumed.status_code, 202, resumed.content)
+            process_next_run()
+            run.refresh_from_db()
+            self.assertEqual(calls.count('analysis_p1'), 1)
+            self.assertEqual(calls.count('review_p1'), 2)
+        self.assertEqual(run.status, 'completed', run.error)
+        self.assertEqual(run.interjections.count(), 3)
+        snapshot = serialize_run(run)['decision']
+        changes = snapshot['discussion_checks']['changes']
+        self.assertEqual([i['number'] for i in changes], [3, 3, 3])
+        self.assertEqual([i['note'] for i in changes], [notes[-1]] * 3)
+        self.assertNotIn('_update_notes', snapshot)
+        self.assertNotIn('_review_through', snapshot)
+        self.assertEqual(run.decision_state['_review_through'], {'p1': 'U4', 'p2': 'U4', 'p3': 'U4'})
+        self.assertEqual(len(set(run.decision_state['_update_notes'].values())), 3)
+        self.assertEqual(run.decision_state['_update_notes']['U4'],
+                         str(run.interjections.order_by('public_order').last().pk))
+        self.assertNotIn('note', discussion_checks(run.decision_state, {'unrelated': '不属于本轮'})['changes'][0])

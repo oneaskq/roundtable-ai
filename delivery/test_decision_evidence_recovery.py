@@ -5,12 +5,27 @@ from unittest.mock import patch
 
 from django.test import SimpleTestCase
 
+from .decision_evidence import _analysis_result, _calculation
 from .decision_team_engine import _evidence, _finding, _responses, make_state, run_decision
 from .provider import ProviderError
 from .test_decision_team import connections
 
 
 class RecordedCitationTests(SimpleTestCase):
+    def test_qualitative_claim_can_omit_metric_but_cannot_supply_another_type(self):
+        def analyse(claim):
+            value = {'recommendation': '先试办', 'stance_reason': '降低长期承诺', 'claims': [claim]}
+            return _analysis_result({'id': 'p1'}, value, self.state, self.sources)['claims'][0]
+
+        claim = {'text': '用户没有排除先试办的可能。'}
+        self.assertEqual(analyse(claim), analyse(dict(claim, metric=None)))
+        self.assertEqual(analyse(dict(claim, metric='成本'))['metric'], '成本')
+        for bad in (False, 0, [], {}):
+            with self.assertRaises(ProviderError):
+                analyse(dict(claim, metric=bad))
+        with self.assertRaises(ProviderError):
+            analyse({'text': None, 'metric': None})
+
     def setUp(self):
         self.quote = ('补充一个硬条件：小林每周二、周四必须返校，两家都没说能不能每周只到岗三天。'
                       '请按这个条件重新考虑，给小林一句可以原样发给招聘方的问题。')
@@ -51,6 +66,21 @@ class RecordedCitationTests(SimpleTestCase):
         with self.assertRaisesRegex(ProviderError, '缺少可追溯'):
             self.reply('E9')
 
+    def test_echoed_calculation_must_match_its_recorded_expression_scope_and_result(self):
+        calculation = _calculation({'expression': '300-260', 'scope': '安装费临界点'}, self.state)
+        self.finding['evidence_ids'] = [calculation['id']]
+        cited = {'source': calculation['id'], 'quote': '300-260', 'scope': '安装费临界点'}
+        reply = self.reply(cited)
+        self.assertEqual(reply['new_evidence_ids'], [calculation['id']])
+        self.assertFalse(reply['important_new_evidence'])
+        for change in ({'quote': '40'}, {'quote': '300-250'}, {'quote': None}, {'scope': '安装费报价'},
+                       {'result': '50'}, {'source': 'E8'}, {'excerpt': '300-260'}):
+            with self.subTest(change=change), self.assertRaisesRegex(ProviderError, '缺少可追溯'):
+                self.reply({**cited, **change})
+        calculation['result'] = '50'
+        with self.assertRaisesRegex(ProviderError, '缺少可追溯'):
+            self.reply(cited)
+
     def test_reviewer_may_only_reuse_ids_attached_to_the_eligible_claim(self):
         claim = {'id': 'P1C1', 'author': 'p1', 'evidence_ids': ['E9']}
         for ref, verdict in [('E8', 'unverified'), ('E9', 'supported')]:
@@ -58,6 +88,55 @@ class RecordedCitationTests(SimpleTestCase):
                 item = {'categories': ['fact'], 'verdict': 'supported', 'reason': '复核用户硬约束',
                         'impact': '到岗安排', 'evidence': [{'evidence_id': ref}]}
                 self.assertEqual(_finding(item, 'p2', claim, self.state, self.sources, 1)['verdict'], verdict)
+
+    def test_reply_level_correction_requires_the_same_revision_finding_and_exact_source(self):
+        revision = {'claim_id': 'P1C1', 'source': 'U3', 'through': 'U3', 'decision': 'revise', 'kind': 'fact'}
+        self.state.update(last_update='U3', reassessments={'p1': revision})
+        cite = {'source': 'U3', 'quote': self.quote.split('。')[0] + '。', 'scope': '返校限制'}
+        reply = {'finding_id': 'R3', 'decision': 'accept', 'changed': True, 'change_basis': 'new_evidence',
+                 'reason': '因此先确认到岗要求。', 'new_evidence': [], 'important_new_evidence': True,
+                 'new_evidence_impact': '先确认条件'}
+
+        def check(citation=cite, item=reply, extra=()):
+            return _responses({'responses': [item], 'evidence': [citation]}, 'p1',
+                              [self.finding, *extra], self.state, self.sources)[0]
+
+        result = check()
+        self.assertEqual(result['new_evidence_ids'], ['E9'])
+        self.assertFalse(result['important_new_evidence'])
+        self.assertEqual(self.state['evidence'][-1]['scope'], self.scope)
+        self.assertTrue(result['reused_correction'])
+        for change in ({'source': 'U1'}, {'quote': '每周二、周四必须返校'}, {'id': 'E8'},
+                       {'quote': '本周都不返校。'}, {'quote': None}):
+            with self.subTest(change=change), self.assertRaisesRegex(ProviderError, '缺少可追溯'):
+                check({**cite, **change})
+        with self.assertRaises(ProviderError):
+            check(item={**reply, 'new_evidence': ['E8']})
+        with self.assertRaises(ProviderError):
+            check(extra=[dict(self.finding, id='R4', verdict='supported', important=False)])
+        def accept(finding):
+            return _responses({'responses': [reply]}, 'p1', [finding], self.state, self.sources)[0]
+
+        self.assertEqual(accept(self.finding)['new_evidence_ids'], ['E9'])
+        # An optional acknowledgement of another claim cannot receive this
+        # citation. The author explicitly answered R3 and only R3.
+        optional = dict(self.finding, id='R4', claim_id='P1C2', verdict='supported', important=False)
+        result = _responses({'responses': [reply]}, 'p1', [self.finding, optional], self.state, self.sources)
+        self.assertEqual([(r['finding_id'], r['new_evidence_ids']) for r in result], [('R3', ['E9'])])
+        with self.assertRaises(ProviderError):
+            accept(dict(self.finding, evidence_ids=['E8', 'E9']))
+        old = self.state['evidence'][-1]['excerpt']
+        self.state['evidence'][-1]['excerpt'] = '必须返校'
+        with self.assertRaises(ProviderError):
+            accept(self.finding)
+        self.state['evidence'][-1]['excerpt'] = old
+        for change in ({'decision': 'retain'}, {'claim_id': 'P1C2'}, {'source': 'U2'}, {'through': 'U2'},
+                       {'kind': 'challenge'}, {'kind': 'request'}):
+            self.state['reassessments']['p1'] = {**revision, **change}
+            with self.assertRaises(ProviderError):
+                check()
+            with self.assertRaises(ProviderError):
+                accept(self.finding)
 
 
 class CorrectedPreferenceReportTests(SimpleTestCase):

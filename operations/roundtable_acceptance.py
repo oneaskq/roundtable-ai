@@ -65,11 +65,11 @@ def refuse(*args, **kwargs):
     raise TrialError('本轮只允许所选服务的有界文字生成，禁止搜索、流式旁路及其他请求。')
 
 
-class Transport:
+class TrialTransport:
     """Claim each actual POST before sending, including attempts with unknown costs."""
-    def __init__(self, group, folder, send):
-        self.cap = CAPS[group]
-        self.allowed = {'kimi'} if group.endswith('-single') else set(MODELS)
+    def __init__(self, folder, send, *, models, cap):
+        self.cap = cap
+        self.allowed = dict(models)
         self.folder = folder
         self.send = send
         self.condition = threading.Condition()
@@ -78,7 +78,7 @@ class Transport:
 
     def __call__(self, connection, suffix, payload=None, *, timeout=50):
         bound = payload.get('max_completion_tokens', payload.get('max_tokens')) if isinstance(payload, dict) else None
-        if (connection.provider not in self.allowed or connection.model != MODELS[connection.provider]
+        if (connection.provider not in self.allowed or connection.model != self.allowed[connection.provider]
                 or suffix != '/chat/completions' or type(bound) is not int or not 0 < bound <= 4096
                 or payload.get('model') != connection.model or payload.get('stream') is not False
                 or any(k in payload for k in ('tools', 'functions', 'enable_search', 'web_search_options'))):
@@ -89,7 +89,8 @@ class Transport:
             self.count += 1
             prefix = self.folder / f'call-{self.count:02d}'
             save_new(prefix.with_suffix('.request.json'), {'started': now(), 'provider': connection.provider,
-                     'model': connection.model, 'messages': payload['messages'], 'output_token_cap': bound})
+                     'model': connection.model, 'messages': payload['messages'], 'output_token_cap': bound,
+                     'json_object': payload.get('response_format') == {'type': 'json_object'}})
             self.active += 1
         t = time.monotonic()
         outcome = {'status': 'unknown'}
@@ -121,6 +122,12 @@ class Transport:
         with self.condition:
             self.closed = True
             self.condition.wait_for(lambda: self.active == 0)
+
+
+class Transport(TrialTransport):
+    def __init__(self, group, folder, send):
+        models = {'kimi': MODELS['kimi']} if group.endswith('-single') else MODELS
+        super().__init__(folder, send, models=models, cap=CAPS[group])
 
 
 def configure_trial(tmp):

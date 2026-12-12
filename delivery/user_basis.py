@@ -24,6 +24,35 @@ def basis_quote(text, statements):
     return ''
 
 
+def complete_user_quote(text, statements):
+    """Restore a unique verbatim clause to the complete sentence(s) it came from.
+
+    Only for an explicit user_stated request in a new synthesis. Never certify
+    a substring on its own or apply this repair to an archived assertion.
+    """
+    if not isinstance(text, str):
+        return ''
+    literal = text.strip().rstrip('。！!').strip()
+    if len(literal) < 5 or any(c in literal for c in '\n\r?？'):
+        return ''
+    # Both sides must already be clause boundaries. Exclude colon in particular
+    # so that a fragment of a time can never be read as a quantity.
+    clause = re.compile(r'(?:^|(?<=[，,；;。！？!?\n]))[ \t]*(' + re.escape(literal)
+                        + r')(?=[ \t]*(?:[，,；;。！!]|\n|$))')
+    matches = [(source, match) for source in dict.fromkeys(statements) if isinstance(source, str)
+               for match in clause.finditer(source)]
+    if len(matches) != 1:
+        return ''
+    source, match = matches[0]
+    punctuation = '。！？!?\n'
+    start = max(source.rfind(c, 0, match.start(1)) for c in punctuation) + 1
+    end = next((i + 1 for i in range(match.end(1), len(source)) if source[i] in punctuation), len(source))
+    full = source[start:end].strip()
+    if len(full) > 600 or literal == full:
+        return ''
+    return basis_quote(full, [source])
+
+
 def recorded_user_basis(item, evidence, statements):
     """Recover an archived citation only when both the source and full quote survive."""
     if (not isinstance(item, dict) or item.get('status') != 'unverified' or item.get('claim_id')

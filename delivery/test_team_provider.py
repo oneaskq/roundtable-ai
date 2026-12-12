@@ -8,6 +8,14 @@ from .provider import ProviderError, generate_reply
 
 class TeamProviderProtocolTests(SimpleTestCase):
     @patch('delivery.provider._request')
+    def test_blank_structured_output_never_triggers_a_hidden_paid_retry(self, request):
+        request.return_value = {'choices': [{'finish_reason': 'stop', 'message': {'content': '  '}}]}
+        with self.assertRaises(ProviderError):
+            generate_reply([{'role': 'user', 'content': '{}'}], ProviderConnection('deepseek', 'demo', 'synthetic'),
+                           system_instruction='输出 JSON 对象。')
+        request.assert_called_once()
+
+    @patch('delivery.provider._request')
     def test_role_prompt_is_system_and_kimi_private_thinking_is_not_carried(self, request):
         request.return_value = {'choices': [{'finish_reason': 'stop', 'message': {
             'role': 'assistant', 'content': '公开成果', 'reasoning_content': '私有推理不会保留'}}]}

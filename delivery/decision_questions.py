@@ -11,12 +11,17 @@ _EXPANDED_REQUEST = re.compile(r'(?:详细|展开|完整)(?:分析|解释|说明
 _NEGATED_SHORT = re.compile(r'(?:不要|别|不能|不必|不是|并非)(?:只|(?:给我?|用|写成|限制在)[一两二12]句)')
 
 
-def requests_short_answer(text):
-    """Recognize an explicit request for short delivery in the user's own words."""
+def unquoted_request(text):
+    """Exclude quoted material without joining words across a quotation."""
     from .report_followups import split_report_quote
     if not isinstance(text, str):
-        return False
-    wording = _QUOTED_REQUEST.sub('', split_report_quote(text)[2])
+        return ''
+    return _QUOTED_REQUEST.sub(' ', split_report_quote(text)[2])
+
+
+def requests_short_answer(text):
+    """Recognize an explicit request for short delivery in the user's own words."""
+    wording = unquoted_request(text)
     wording = re.sub(r'(?:不用|无需|不必|不要|别)(?:再)?' + _EXPANDED_REQUEST.pattern, '', wording)
     return bool(_BRIEF_REQUEST.search(wording) and not _NEGATED_SHORT.search(wording) and not _EXPANDED_REQUEST.search(wording))
 

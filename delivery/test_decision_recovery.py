@@ -3,6 +3,7 @@ from unittest.mock import patch
 
 from django.test import TestCase
 from .background import process_next_run
+from .decision_recovery import retry_details
 from .models import AgentStep, RequestBudget, TeamRun
 from .provider import ProviderError
 from . import test_decision_team as cases
@@ -13,13 +14,16 @@ class DecisionRecoveryTests(TestCase):
     submit = cases.DecisionWorkflowTests.submit
     confirm = cases.DecisionWorkflowTests.confirm
 
-    def start_failure(self, generate, *, legacy=False):
+    def start_failure(self, generate, *, legacy=False, routine=False):
         seen = []
 
         def reply(messages, **kwargs):
             step = AgentStep.objects.get(status='running')
             seen.append(step.role)
             value = cases.fixture(step.role)
+            if routine and step.role == 'review_p1':
+                value['findings'][0].update(verdict='supported', important=False, categories=['fact'],
+                                            calculation={'expression': '100*5', 'scope': '成本'})
             if step.role == 'response_p1' and not legacy:
                 value['responses'][0]['finding_id'] = 'missing'
             return json.dumps(value, ensure_ascii=False)
@@ -64,6 +68,7 @@ class DecisionRecoveryTests(TestCase):
 
         def valid_reply(*args, **kwargs):
             role = AgentStep.objects.get(status='running').role
+            self.assertEqual('用户确认继续之前中断的讨论' in kwargs['system_instruction'], role == 'response_p1')
             calls.append(role)
             return json.dumps(cases.fixture(role), ensure_ascii=False)
 
@@ -74,6 +79,27 @@ class DecisionRecoveryTests(TestCase):
         self.assertEqual(calls, ['response_p1', 'response_p2', 'response_p3', 'synthesizer'])
         self.assertEqual(run.calls_used, old_calls + len(calls))
         self.assertEqual(run.input_context, [])
+
+    @patch('delivery.decision_team_engine.generate_reply')
+    def test_recovery_does_not_bill_or_schedule_an_already_skipped_agreement(self, generate):
+        run = self.start_failure(generate, routine=True)
+        self.assertEqual(run.decision_state['skipped_agreements'], ['p2'])
+        self.assertEqual(retry_details(run)['needed'], 3)
+        self.assertEqual(self.continue_run(run).status_code, 202)
+        calls = []
+
+        def reply(*args, **kwargs):
+            stage = AgentStep.objects.get(status='running').role
+            calls.append(stage)
+            return json.dumps(cases.fixture(stage))
+
+        generate.side_effect = reply
+        process_next_run()
+        run.refresh_from_db()
+        self.assertEqual(run.status, 'completed', run.error)
+        self.assertEqual(calls, ['response_p1', 'response_p3', 'synthesizer'])
+        self.assertEqual(run.steps.get(role='response_p2').status, 'skipped')
+        self.assertNotIn('p2', [op['participant'] for op in run.decision_state['final_opinions']])
 
     @patch('delivery.decision_team_engine.generate_reply')
     def test_simple_legacy_run_revalidates_saved_response_offline(self, generate):

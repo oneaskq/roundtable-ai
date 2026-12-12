@@ -349,6 +349,40 @@ def _member_turns(run, steps, discussion, goal, user_notes):
     return final_draft, updated_replies
 
 
+def _reply_question(decision, discussion, latest):
+    """Prefer a direct answer, then a sole review that saw the same request."""
+    from .draft_wording import requested_reply_question
+    note, text = latest
+    if note['status'] not in ('included', 'answered') or note['target_provider']:
+        return None
+    direct, reviewed = [], []
+    through = decision.get('last_update')
+    known = through and decision.get('_update_notes', {}).get(through) == note['id']
+    names = {m['id']: m['label'] for m in decision.get('participants', [])}
+    for item in discussion:
+        if (item['kind'] != 'assistant' or not item.get('sendable_text')
+                or not item['role'].startswith(('review_', 'response_'))):
+            continue
+        role = item['role']
+        member = role.split('_', 1)[1]
+        if member not in names:
+            continue
+        question = requested_reply_question(text, item['sendable_text'])
+        if not question:
+            continue
+        reply = decision.get('user_replies', {}).get(role, {})
+        if note['id'] in reply.get('interjection_ids', []):
+            direct.append((names[member], question))
+        elif (known and role.startswith('review_')
+              and decision.get('_review_through', {}).get(member) == through
+              and decision.get('reassessments', {}).get(member, {}).get('through') == through):
+            # A group note is answered once. A peer can still have supplied a
+            # checked draft in its own review of that exact batch of messages.
+            reviewed.append((names[member], question))
+    candidates = direct or reviewed
+    return candidates[0] if len(candidates) == 1 else None
+
+
 def _timeline(run, steps, decision):
     from .report_followups import split_report_quote
     discussion = _user_turns(run)
@@ -365,13 +399,20 @@ def _timeline(run, steps, decision):
         decision['unresolved'] = unique_open_questions(decision['unresolved'])
     if updated_replies:
         decision['user_replies'] = {**decision['user_replies'], **updated_replies}
+    included = [(note, text) for note, text in user_notes if note['status'] in ('included', 'answered')]
+    latest_request = included[-1][1] if included else goal
     if run.workflow == 'decision_v1' and run.status == 'completed' and decision.get('summary'):
+        from .decision_report import discussion_checks
         from .published_reports import display_summary
-        decision['summary'] = display_summary(run, [(text, note['target_provider']) for note, text in user_notes
-                                                    if note['status'] in ('included', 'answered')])
+        if checks := discussion_checks(run.decision_state, {note['id']: text for note, text in included}):
+            decision['discussion_checks'] = checks
+        decision['summary'] = display_summary(run, [(text, note['target_provider']) for note, text in included])
+        if requests_short_answer(latest_request):
+            decision['short_delivery'] = True
+            if not final_draft and user_notes:
+                if fallback := _reply_question(run.decision_state, discussion, user_notes[-1]):
+                    decision['draft_from'], final_draft = fallback
     if final_draft:
-        latest_request = next((text for note, text in reversed(user_notes)
-                               if note['status'] in ('included', 'answered')), goal)
         if requests_short_answer(latest_request):
             decision['draft_first'] = True
         decision['sendable_text'] = final_draft

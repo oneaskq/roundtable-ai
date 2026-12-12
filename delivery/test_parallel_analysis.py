@@ -10,6 +10,7 @@ from django.contrib.auth import get_user_model
 from django.test import SimpleTestCase, TransactionTestCase
 
 from .decision_team_engine import _parallel_analyses, make_state, run_decision
+from .decision_recovery import retry_details
 from .background import process_next_run
 from .models import AgentStep, TeamRun
 from .provider import ProviderError
@@ -201,6 +202,15 @@ class ParallelAnalysisTests(SimpleTestCase):
 
 class ParallelDatabaseTests(TransactionTestCase):
     def test_background_run_uses_parallel_providers_and_sequential_database_updates(self):
+        self.run_parallel()
+
+    def test_only_unfinished_analyses_are_retried_after_explicit_confirmation(self):
+        self.run_parallel(interrupted=('analysis_p1',))
+
+    def test_out_of_order_completed_sibling_survives_multiple_invalid_results(self):
+        self.run_parallel(interrupted=('analysis_p1', 'analysis_p3'))
+
+    def run_parallel(self, interrupted=()):
         user = get_user_model().objects.create_user(email='parallel@example.test', password='ExamplePass123!')
         self.client.force_login(user)
         conversation = Conversation.objects.create(owner=user, title='讨论')
@@ -211,16 +221,24 @@ class ParallelDatabaseTests(TransactionTestCase):
         barrier = threading.Barrier(3, timeout=3)
         worker_threads = []
         payload_styles = {}
+        analysis_calls = []
+        continuing = False
 
         def transport(connection, endpoint, payload, **kwargs):
             system = payload['messages'][0]['content']
             if '只依据同一份问题说明独立分析' in system:
                 worker_threads.append(threading.get_ident())
-                barrier.wait()
                 stage = 'analysis_' + {'deepseek': 'p1', 'kimi': 'p2', 'qwen': 'p3'}[connection.provider]
+                analysis_calls.append(stage)
+                if not continuing:
+                    barrier.wait()
+                self.assertEqual('用户确认继续之前中断的讨论' in system, continuing)
+                self.assertNotIn('p2 的条件建议', payload['messages'][-1]['content'])
             else:
                 stage = AgentStep.objects.get(status='running').role
             payload_styles[stage] = '用英文回复、回答简短一些' in system
+            if not continuing and stage in interrupted:
+                return {'choices': [{'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': '{"claims":'}}]}
             return {'choices': [{'finish_reason': 'stop', 'message': {
                 'role': 'assistant', 'content': json.dumps(fixture(stage), ensure_ascii=False)}}]}
 
@@ -245,9 +263,30 @@ class ParallelDatabaseTests(TransactionTestCase):
                             'expected_max_calls': 14}), content_type='application/json')
             self.assertEqual(response.status_code, 202)
             process_next_run()
+            if interrupted:
+                run.refresh_from_db()
+                self.assertEqual(run.status, 'failed')
+                self.assertEqual(len(analysis_calls), 3)
+                completed = run.steps.filter(status='completed', role__startswith='analysis_')
+                saved = dict(completed.values_list('role', 'public_order'))
+                self.assertEqual(set(saved), set(analysis_calls) - set(interrupted))
+                self.assertEqual(retry_details(run)['needed'], 4 + len(interrupted))
+                self.assertFalse(run.steps.filter(role__startswith='review_', status='completed').exists())
+                url = f'/api/conversations/{conversation.id}/runs/{run.pk}/continue'
+                request = {'revision': run.updated_at.isoformat(), 'confirm_cost': False}
+                self.assertEqual(self.client.post(url, request, content_type='application/json').status_code, 400)
+                continuing = True
+                request['confirm_cost'] = True
+                self.assertEqual(self.client.post(url, request, content_type='application/json').status_code, 202)
+                self.assertEqual(self.client.post(url, request, content_type='application/json').status_code, 409)
+                process_next_run()
+                self.assertCountEqual(analysis_calls[3:], interrupted)
+                self.assertEqual(saved, dict(completed.filter(role__in=saved).values_list('role', 'public_order')))
+                run.refresh_from_db()
+                self.assertEqual([a['participant'] for a in run.decision_state['analyses']], ['p1', 'p2', 'p3'])
         run.refresh_from_db()
-        self.assertEqual((run.status, run.calls_used), ('completed', 12))
-        self.assertEqual(len(set(worker_threads)), 3)
+        self.assertEqual((run.status, run.calls_used), ('completed', 12 + len(interrupted)), run.error)
+        self.assertEqual(len(set(worker_threads[:3])), 3)
         self.assertEqual(run.steps.filter(role__startswith='analysis_', status='completed').count(), 3)
         self.assertFalse(payload_styles['clarifier'])
         for stage in ('analysis', 'review', 'response'):

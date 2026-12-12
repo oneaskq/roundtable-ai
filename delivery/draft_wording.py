@@ -14,6 +14,9 @@ SENDABLE_INSTRUCTION = (
 )
 
 _DRAFT_REQUEST = re.compile(r'原样发|直接发给|可直接发|代写|帮我写.{0,12}(?:消息|回信|邮件)|怎么(?:开口|问对方)|给.{0,12}一句.{0,18}(?:问题|问话|发给)|单独.{0,8}复制')
+_ASK_RECIPIENT = re.compile(
+    r'(?:^|[，,。！？!?；;\n])\s*(?:请|麻烦)?(?:帮我|替我)?(?:用|写|拟|给我)[一两二12]句话?[，, ]*'
+    r'(?:问(?:一下|问)?|询问|向|跟)(?!我|你|自己|题)(?:对方|[^\s，。！？；,!?;]{1,10}(?:方|店|老师|同事|同学|负责人|客服|经理))')
 _DRAFT_LABEL = re.compile(
     r'(?:可(?:以)?(?:单独)?复制(?:这一[句行]|的(?:问句|话术))?|(?:可(?:以)?)?(?:原样|直接)(?:复制|转)?'
     r'发(?:送|给)(?:给)?(?:招聘方|场地方|对方)?|(?:可以|直接|开口)(?:这样|这么)?问(?:对方)?'
@@ -77,12 +80,43 @@ def public_draft_wording(text, draft=''):
     return revised.strip() or draft
 
 
+def _requests_draft(turn):
+    if _DRAFT_REQUEST.search(turn):
+        return True
+    # A request to ask the user a question, or a quoted example, isn't a draft.
+    own = '\n'.join(line for line in turn.splitlines() if not line.lstrip().startswith('>'))
+    return bool(_ASK_RECIPIENT.search(_QUOTE.sub('', own)))
+
+
+def requested_reply_question(request, draft):
+    """A narrow fallback for an already displayed, directly addressed question.
+
+    A different member may have changed the recommendation. Do not promote
+    their peer's offers, appointed dates, or multi-sentence advice.
+    """
+    from .decision_questions import unquoted_request
+    if (not isinstance(draft, str) or not re.fullmatch(r'(?:您好[，, ]*)?请问[^。！？!?；;\n\r]{3,120}[？?]', draft)
+            or _OFFER.search(draft) or re.search(r'\d|我方|我们|本人|代订|预约|承诺|保证|同意|决定', draft)):
+        return ''
+    own = unquoted_request(request)
+    match = _ASK_RECIPIENT.search(own)
+    if not match or re.search(r'(?:不要|不必|无需|不用|取消委托|别再)', own):
+        return ''
+    # The topic after the recipient must be recognizable in the question.
+    # Never combine parts of competing messages to manufacture new wording.
+    topic = own[match.end():]
+    if not any(topic[i:i+3] in draft for i in range(len(topic) - 2)):
+        return ''
+    checked = sendable_draft({'sendable_text': draft}, [request], [])
+    return checked if checked == draft else ''
+
+
 def _draft_words(words):
     # A new drafting task cannot inherit a concession made to a previous
     # recipient. Keep subsequent clarifications for the current draft.
     start, had_request = 0, False
     for index, turn in enumerate(words):
-        requested = bool(_DRAFT_REQUEST.search(turn))
+        requested = _requests_draft(turn)
         if _NEW_RECIPIENT.search(turn) or (had_request and requested):
             start = index
         had_request = had_request or requested
@@ -159,7 +193,7 @@ def _has_message(body):
 def guard_draft(text, packet):
     words = _draft_words(_user_words(packet))
     label = _draft_label(text)
-    if not label and not any(_DRAFT_REQUEST.search(turn) for turn in words):
+    if not label and not any(_requests_draft(turn) for turn in words):
         return text
     prefix = text[:label.end()] if label else ''
     body = text[len(prefix):]
@@ -188,7 +222,7 @@ def sendable_draft(value, words, texts):
     Never infer a draft from an evidence quotation or a substring of a report.
     """
     words = _draft_words(words)
-    requested = any(_DRAFT_REQUEST.search(turn) for turn in words)
+    requested = any(_requests_draft(turn) for turn in words)
     explicit = value.get('sendable_text') if isinstance(value, dict) else None
     candidates = []
     if requested and isinstance(explicit, str) and 0 < len(explicit) <= 1200:
@@ -257,12 +291,12 @@ def guard_decision_wording(value, packet):
     # Members sometimes include a clearly labelled draft inside their final
     # stance or review instead of the intended user_reply field. Leave source
     # excerpts, claims and any reported speech intact.
-    explanations = [value]
+    explanations = [value, *(value[k] for k in ('premise_check', 'reassessment') if isinstance(value.get(k), dict))]
     for field in ('findings', 'responses'):
         if isinstance(value.get(field), list):
             explanations.extend(item for item in value[field] if isinstance(item, dict))
     for item in explanations:
-        for field in ('reason', 'stance_reason'):
+        for field in ('reason', 'stance_reason', 'premise', 'effect'):
             text = item.get(field)
             if isinstance(text, str):
                 revised = public_draft_wording(guard_draft(text, packet) if _draft_label(text) else text, draft)

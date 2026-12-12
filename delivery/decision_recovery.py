@@ -211,15 +211,26 @@ def retry_details(run):
     if not failed:
         return None
     needed = 1  # Final synthesis.
+    if failed.role.startswith('analysis_'):
+        analyses = [s for s in steps if s.role.startswith('analysis_')]
+        expected = {'analysis_' + p['id'] for p in run.decision_state.get('participants', [])}
+        if (not run.input_context or run.input_context != checkpoint.get('public')
+                or {s.role for s in analyses} != expected or len(analyses) != len(expected)
+                or any(s.status == 'completed' and not s.output for s in analyses)
+                or run.decision_state.get('reviews')):
+            return None
+        needed += sum(s.status != 'completed' for s in analyses)
     if failed.role in ('extra_review', 'extra_response'):
         needed += 2 if failed.role == 'extra_review' else 1
     if failed.role != 'synthesizer':
+        authors = {f['author'] for f in run.decision_state['reviews']}
+        authors.update(run.decision_state.get('_recheck_targets', []))
+        authors.difference_update(run.decision_state.get('skipped_agreements', []))
         needed += sum(
             s.position >= failed.position
             and (
                 s.role.startswith('review_')
-                or s.role.startswith('response_')
-                and any(f['author'] == s.role[9:] for f in run.decision_state['reviews'])
+                or s.role.startswith('response_') and s.role[9:] in authors
             )
             for s in steps
         )
