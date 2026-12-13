@@ -63,6 +63,12 @@ def link_updates(state, original, public, discussion):
     sources = update_sources(original, public)
     if not sources:
         return []
+    if state.get('discussion_mode') and sources[-1] != state.get('last_update') and state.get('final_opinions'):
+        # These answers remain in the transcript, but nobody has yet taken
+        # a position on the new conditions. Don't count them as current votes.
+        previous = state.setdefault('previous_opinions', {})
+        previous.update({opinion['participant']: opinion for opinion in state['final_opinions']})
+        state['final_opinions'] = []
     state['last_update'] = sources[-1]
     state['_update_sources'] = sources
     rows = [row for row in public[len(original):] if row['role'] == 'user']
@@ -110,6 +116,30 @@ def record_premise(state, value, reviewer, eligible):
     }
 
 
+def record_shared_check(state, value, own, eligible):
+    """Link a hypothesis to two real claims. It is never a new source or vote."""
+    item = value.get('shared_check')
+    if state.get('discussion_mode') != 'deep' or not isinstance(item, dict):
+        return
+    own_id = _line(item.get('own_claim_id'), 12).upper()
+    peer = eligible.get(_line(item.get('peer_claim_id'), 12).upper())
+    reviewer = own['participant']
+    if (not peer or peer['author'] == reviewer
+            or own_id not in {claim['id'] for claim in own['claims'] if claim['author'] == reviewer}):
+        return
+    fields = {key: _line(item.get(key), 240) for key in ('premise', 'alternative', 'test', 'effect')}
+    if not all(fields.values()) or len(set(fields.values())) != len(fields):
+        return
+    state.setdefault('shared_checks', {})[reviewer] = {
+        'own_claim_id': own_id, 'peer_claim_id': peer['id'], **fields, 'through': state.get('last_update'),
+    }
+
+
+def current_shared_checks(state):
+    return {member: check for member, check in state.get('shared_checks', {}).items()
+            if check.get('through') == state.get('last_update')}
+
+
 def review_update_request(packet, instruction, own, updates):
     if not updates:
         return packet, instruction
@@ -143,6 +173,15 @@ def update_coverage(state):
     return result
 
 
+def needs_recheck(state, member):
+    """New discussions ask for an effect on each note, including earlier notes in a batch."""
+    if not state.get('last_update'):
+        return False
+    if not state.get('discussion_mode'):
+        return member not in current_rechecks(state)
+    return any(member not in row['effects'] for row in update_coverage(state))
+
+
 def record_recheck(state, value, own, updates):
     """A self-assessment belongs to one of this author's claims and a real new user turn."""
     item = value.get('reassessment')
@@ -163,6 +202,12 @@ def record_recheck(state, value, own, updates):
         for key in updates:
             if key != source and (effect := _line(effects.get(key), 240)):
                 checked[key] = effect
+    previous = state.get('reassessments', {}).get(own['participant'], {})
+    if previous.get('through') == updates[-1] and state.get('discussion_mode'):
+        # A retry may omit a different note. Never combine two potentially
+        # inconsistent decisions, or lose an effect which was already recorded.
+        if not {previous['source'], *previous.get('effects', {})} <= {source, *checked}:
+            return
     state.setdefault('reassessments', {})[own['participant']] = {
         'claim_id': claim_id, 'source': source, 'through': updates[-1],
         'update_number': updates.index(source) + 1,
@@ -197,6 +242,8 @@ def current_premises(state):
 
 
 def add_synthesis_checks(packet, state):
+    if shared := current_shared_checks(state):
+        packet['shared_checks'] = shared
     checks = current_premises(state)
     if checks:
         packet['premise_checks'] = checks

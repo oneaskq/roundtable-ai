@@ -102,6 +102,21 @@ PREMISE = '''
 只说需要验证的条件，别断言别人一定持有某种看法。足以推翻结论的漏洞还须列入 findings。
 已明确的限制、已更正的旧条件和凭空猜测都不是盲区。若只是核对算式或没有决定性前提，premise_check 填 null。'''
 
+DEEP_ANALYSIS = '''
+先按用户真正想解决的问题独立判断。反过来想，哪条可观察的事实会让你改变选择？
+把最有影响的未证实条件和可行的替代解释写入已有字段。别把提问中的选项当成全部选择。'''
+
+SHARED_CHECK = '''
+再从自己的 own_claims_for_audit 和对方的 review_targets 各选一项，试着找出两者可能共同依赖的隐含前提。
+即使结论不同，也应核对双方是否混用了同一指标、时间范围或评价标准。不要断定对方内心的想法。
+只有能指出共同前提、另一种合理解释或做法、能区分两者的具体验证办法和结果怎样影响选择时，才填写 shared_check。
+没有这样一对主张就填 null。不要重复 premise_check，不要捏造分歧，不把用户明确的硬条件当成盲区。'''
+
+DEEP_SYNTHESIS = '''
+对照双方原始主张复核 shared_checks 中的假设。它们是可检验的猜想，不能作为已经核实的依据。
+先尝试用用户原话和已有材料排除这些猜想。只保留真正影响选择的条件和替代解释。
+若缺口仍在，用通俗的话写清核对什么、哪种结果会改变建议。没有重要分歧时不要安排正反方。'''
+
 REVIEW_LENSES = (
     '先核对问题边界。哪些限制是用户明确给出的？有没有被题目问法排除、值得先验证的一条路？',
     '先核对证据范围。观察结果还可能由什么导致？哪些分母、时间单位或条件会改变比较？',
@@ -116,7 +131,7 @@ source 选其中最影响判断的一条。kind 只选一个，事实更正用 f
 调整输出方式用 request，修正自己的推理用 reasoning。质疑或要求本身不足以改判。
 修正原主张用 revise，维持用 retain，无法判断用 open。即使已答用户，也要说明当前理由，不在理由中写内部编号。'''
 
-RECHECK_ONLY = DISCUSSION + '''用户在你核验之后又有补充。这一轮只重新评估自己的意见，没有需要回应的质疑。
+RECHECK_ONLY = DISCUSSION + '''用户在独立分析后有补充。这一轮只重新评估自己的意见，没有需要回应的质疑。
 只输出含有 responses 空数组和 reassessment 对象的 JSON，不要代替其他成员表态。'''
 
 
@@ -144,6 +159,12 @@ def peer_shape(stage, packet, *, reply):
     if stage.startswith('review_'):
         example['premise_check'] = {
             'claim_id': '对方主张编号', 'premise': '待验证的前提', 'effect': '怎么验证，什么结果会改变建议',
+        }
+    if 'own_claims_for_audit' in packet:
+        example['shared_check'] = {
+            'own_claim_id': '自己主张的编号', 'peer_claim_id': '对方主张的编号',
+            'premise': '两项判断可能共同依赖什么', 'alternative': '另一种解释或选择',
+            'test': '用什么观察或小实验区分', 'effect': '什么结果会改变选择，怎样改变',
         }
     if 'recheck_own_claims' in packet:
         example['reassessment'] = {

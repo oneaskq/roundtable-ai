@@ -21,12 +21,13 @@ from .action_claims import (
 from .connections import ProviderConnection
 from .decision_checks import (
     choice_scope,
-    current_rechecks,
     link_updates,
     member_brief,
+    needs_recheck,
     ordinary_agreements,
     record_premise,
     record_recheck,
+    record_shared_check,
     response_evidence,
     review_update_request,
 )
@@ -331,6 +332,9 @@ def prepare_brief(context, connections, state, before_step, after_step):
     latest = public[-1]['content'].strip()
     declined_lookup = state.get('round_sources_only') or declines_public_search(latest)
     prompt = prompts.CLARIFIER
+    if state.get('discussion_mode') in ('roundtable', 'deep'):
+        prompt += ('\n用户已选择多人讨论。保持 mode 为 discussion，按用户原话整理问题。'
+                   '信息足够时直接开始，只有缺少会实质改变建议的条件才补问。')
     if declined_lookup:
         prompt += '\n本轮仅使用对话和选定资料，缺少依据时说明缺口，不提出公开检索建议。'
     else:
@@ -363,7 +367,7 @@ def prepare_brief(context, connections, state, before_step, after_step):
     proposed_query = '' if declined_lookup else suggested_query(value)
     asks_for_lookup = not declined_lookup and re.search(
         r'联网|上网查|查一下|查一查|帮我查|查证|查找|帮我搜|搜一下|搜索|检索|最新|实时|\b(?:search|look up|latest)\b', latest, re.IGNORECASE)
-    if (mode == 'quick' and quick_allowed and not proposed_query and not asks_for_lookup
+    if (mode == 'quick' and not state.get('discussion_mode') and quick_allowed and not proposed_query and not asks_for_lookup
             and not state.get('quick_disabled') and len(latest) <= 200):
         return {'mode': 'quick', 'reply': _text(value.get('quick_reply', ''), '直接回复', 2000, required=True)}
     # A supplied source or an explicit complex task cannot silently bypass the
@@ -375,7 +379,7 @@ def prepare_brief(context, connections, state, before_step, after_step):
         value['unknowns'] = ''
     if mode == 'quick' and not value.get('goal'):
         value['goal'] = latest[:2000]
-        if value.get('unknowns', '') == '':
+        if not state.get('discussion_mode') and value.get('unknowns', '') == '':
             value['unknowns'] = '需由用户确认目标和相关条件。'
     draft = {key: _text(value.get(key, ''), key, 2000, required=key == 'goal')
              for key in DRAFT_SITUATION_FIELDS}
@@ -468,6 +472,9 @@ class _Discussion:
         self.members = {part['id']: part for part in state['participants']}
         self.claims = {}
         self.sources = {}
+        self.analysis_instruction = prompts.ANALYSIS
+        if state.get('discussion_mode') == 'deep':
+            self.analysis_instruction += prompts.DEEP_ANALYSIS
 
     def _enter(self, phase):
         self.state['phase'] = phase
@@ -492,7 +499,7 @@ class _Discussion:
         if stage == self.restart.get('stage'):
             if self.restart.get('late_update'):
                 instruction += ('\n这是收到新补充后重新形成的建议。沿用仍成立的核验信息，'
-                                '说明新补充如何改变或不改变判断。此前成员没有审查这条补充，不得替他们作出新表态。')
+                                '说明新补充如何改变或不改变判断。只引用已记录的复评，不得替成员作出新表态。')
             else:
                 instruction = prompts.RESUMING + instruction
             if packet.get('response_targets'):
@@ -509,7 +516,7 @@ class _Discussion:
             instruction += ('\n用户刚插话。先在独立字符串字段 user_reply 里用一两句直接回答 new_user_messages 中的新问题，'
                             '或说明这条补充怎样改变你的建议。如果用户引用了具体发言，先回应那句话。'
                             '若仍缺关键信息可只问一个具体问题。然后照常完成本阶段；不必为了回应用户硬找质疑。')
-        if stage.startswith(('review_', 'response_')) or stage in ('extra_review', 'extra_response'):
+        if stage.startswith(('review_', 'response_', 'reassess_')) or stage in ('extra_review', 'extra_response'):
             instruction += prompts.peer_shape(stage, packet, reply=bool(new_messages))
         if self.checkpoint:
             self.checkpoint(stage, self.public, self.discussion, self.pending,
@@ -577,7 +584,7 @@ class _Discussion:
             validated[stage] = value
 
         _parallel_analyses(
-            parts, self.connections, packet, (prompts.RESUMING if self.restart else '') + prompts.ANALYSIS,
+            parts, self.connections, packet, (prompts.RESUMING if self.restart else '') + self.analysis_instruction,
             self.before_step, self._check_deadline, lambda: MAX_DISCUSSION_SECONDS - (time.monotonic() - self.started),
             accept_parallel, before_batch=before_batch)
         if invalid:
@@ -633,7 +640,7 @@ class _Discussion:
             if stage in validated:
                 value = validated[stage]
             else:
-                member_packet, instruction = analysis_input(part, packet, prompts.ANALYSIS)
+                member_packet, instruction = analysis_input(part, packet, self.analysis_instruction)
                 value = self._ask(stage, '独立分析 · ' + part['label'], part['role'], member_packet, instruction)
             analysis = _analysis_result(part, value, state, self.sources)
             self.claims.update({claim['id']: claim for claim in analysis['claims']})
@@ -672,10 +679,14 @@ class _Discussion:
                 'sources': _model_sources(self.sources),
             }
             instruction = prompts.REVIEW + prompts.PREMISE + '\n' + prompts.REVIEW_LENSES[index]
+            if state.get('discussion_mode') == 'deep':
+                packet['own_claims_for_audit'] = {claim['id']: claim['text'] for claim in own['claims']}
+                instruction += prompts.SHARED_CHECK
             packet, instruction = review_update_request(packet, instruction, own, self.updates)
             value = self._ask(stage, '交叉核验 · ' + part['label'], part['role'], packet, instruction, new_messages)
             linked = _linked_findings(value, part, eligible, state, self.sources, len(findings), stage)
             record_premise(state, value, part['id'], eligible)
+            record_shared_check(state, value, own, eligible)
             record_recheck(state, value, own, self.updates)
             state.setdefault('_review_through', {})[part['id']] = state.get('last_update')
             findings.extend(linked)
@@ -697,7 +708,7 @@ class _Discussion:
                                               covered_finding_ids=[f['id'] for f in findings]),
         })
         instruction = prompts.RESPONSE if findings else prompts.RECHECK_ONLY
-        recheck = own and self.updates and author['id'] not in current_rechecks(self.state)
+        recheck = own and self.updates and needs_recheck(self.state, author['id'])
         if recheck:
             packet, instruction = review_update_request(packet, instruction, own, self.updates)
         value = self._ask(stage, label, author['role'], packet, instruction, new_messages)
@@ -729,7 +740,8 @@ class _Discussion:
             # challenged them. Use only their still-reserved response slot.
             state['_recheck_targets'] = [
                 member for member, through in state.get('_review_through', {}).items()
-                if through != self.updates[-1] and member not in by_author]
+                if member not in by_author and (through != self.updates[-1]
+                    or state.get('discussion_mode') and needs_recheck(state, member))]
         for member in state.get('_recheck_targets', []):
             by_author.setdefault(member, [])
         # A supported, non-material check already includes an explanation and
@@ -803,7 +815,7 @@ class _Discussion:
 
     def review_extra(self, prepare_optional, skip_optional, skip_step, allow_extra_round, has_pending_interjections):
         restart_at = self.restart.get('stage')
-        if restart_at == 'synthesizer':
+        if restart_at == 'synthesizer' or (restart_at or '').startswith('reassess_'):
             return  # Already handled when the checkpoint was saved.
         state = self.state
         candidates = self._extra_candidates(has_pending_interjections)
@@ -847,11 +859,31 @@ class _Discussion:
         else:
             state['stop_reason'] = '已完成追加核验，未提出需回应的新质疑，达到追加轮次上限。'
 
-    def synthesize(self):
+    def _reassess_missing(self, prepare):
+        """One independent pass per missing author and batch, within the approved ceiling."""
+        if not prepare or not self.updates or self.state.get('discussion_mode') not in ('roundtable', 'deep'):
+            return
+        for own in self.state['analyses']:
+            participant = own['participant']
+            stage = f'reassess_{participant}_{self.updates[-1]}'
+            if stage in self.done or not needs_recheck(self.state, participant):
+                continue
+            part = self.members[participant]
+            if not prepare(stage, part):
+                continue
+            packet = {'conversation': self.public, 'brief': self.state['brief'],
+                      'own_analysis': own, 'sources': _model_sources(self.sources)}
+            packet, instruction = review_update_request(packet, prompts.RECHECK_ONLY, own, self.updates)
+            value = self._ask(stage, '复评补充 · ' + part['label'], part['role'], packet, instruction)
+            record_recheck(self.state, value, own, self.updates)
+            self.persist(self.state)
+
+    def synthesize(self, prepare_reassessment):
         state = self.state
         reviewed = assess_claims(state, self.claims)
         self._enter('synthesis')
         new_messages = self._collect_updates('synthesizer')
+        self._reassess_missing(prepare_reassessment)
         request = synthesis_request(state, reviewed, self.original, self.public, self.discussion, self.sources, self.has_updates)
         value = self._ask('synthesizer', '整理讨论结果', 'synthesizer', request.packet, request.instruction, new_messages)
         size = min(len(self.original), len(self.public))
@@ -885,7 +917,7 @@ def _skip_extra_review(state, candidates):
 def run_decision(context, connections, state, before_step, after_step, persist, *,
                  before_discussion=None, prepare_optional=None, skip_optional=None, skip_step=None,
                  parallel_analysis=False, allow_extra_round=None, has_pending_interjections=None, before_batch=None,
-                 restart=None, checkpoint=None, reuse_response=None, round_goal=None):
+                 restart=None, checkpoint=None, reuse_response=None, round_goal=None, prepare_reassessment=None):
     if state.get('version') != VERSION or state.get('phase') != 'confirmed':
         raise ProviderError('问题说明尚未确认，本轮不能开始独立分析。')
     discussion = _Discussion(
@@ -896,4 +928,4 @@ def run_decision(context, connections, state, before_step, after_step, persist, 
     discussion.review()
     discussion.respond(skip_step, has_pending_interjections)
     discussion.review_extra(prepare_optional, skip_optional, skip_step, allow_extra_round, has_pending_interjections)
-    return discussion.synthesize()
+    return discussion.synthesize(prepare_reassessment)

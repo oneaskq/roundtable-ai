@@ -2,7 +2,7 @@
 
 import re
 
-from .decision_checks import current_premises, current_rechecks, update_coverage
+from .decision_checks import current_premises, current_rechecks, current_shared_checks, update_coverage
 from .decision_questions import unique_open_questions
 from .provider import ProviderError
 from .public_research import research_note
@@ -53,19 +53,54 @@ def _check_wording(text, people, updates):
     return _CHECK_REFERENCE.sub(readable, text)
 
 
+_CHANGE_LABELS = {'revise': '修正原主张', 'retain': '维持原主张', 'open': '原主张待定'}
+
+
+def attach_reassessments(state, notes):
+    """Only attach an effect via the saved note ID, never by guessing from its text."""
+    links = state.get('_update_notes', {})
+    if not links or not notes:
+        return
+    people = {p['id']: p['label'] for p in state['participants']}
+    rows = update_coverage(state)
+    updates = {row['source']: f'第{row["number"]}条补充' for row in rows}
+    for row in rows:
+        source = row['source']
+        note = notes.get(links.get(source))
+        if not note:
+            continue
+        changes, missing = [], []
+        for member, name in people.items():
+            if effect := row['effects'].get(member):
+                check = state['reassessments'][member]
+                changes.append({'by': name, 'reason': _check_wording(effect, people, updates),
+                                'label': _CHANGE_LABELS[check['decision']] if check['source'] == source else '影响'})
+            else:
+                missing.append(name)
+        note['reassessment'] = {'changes': changes, 'missing': missing}
+
+
 def discussion_checks(state, notes=None):
     """One projection for the report and the chat preview. Don't relabel older decisions."""
-    if not state.get('last_update') and not state.get('premise_checks'):
+    if not state.get('last_update') and not state.get('premise_checks') and not state.get('shared_checks'):
         return {}
     people = {p['id']: p['label'] for p in state['participants']}
     claims = {c['id']: c for a in state['analyses'] for c in a['claims']}
     premises, changes, missing = [], [], []
     checks = current_premises(state)
+    shared = current_shared_checks(state)
+    hypotheses = []
     revisions = current_rechecks(state)
     updates = {item['source']: f'第{item["update_number"]}条补充' for item in revisions.values()}
     rows = update_coverage(state)
     updates.update({row['source']: f'第{row["number"]}条补充' for row in rows})
     for member, name in people.items():
+        if check := shared.get(member):
+            own, other = claims[check['own_claim_id']], claims[check['peer_claim_id']]
+            hypotheses.append({'by': name, 'about': people[other['author']],
+                               'own_claim': own['text'], 'peer_claim': other['text'],
+                               **{key: _check_wording(check[key], people, updates)
+                                  for key in ('premise', 'alternative', 'test', 'effect')}})
         if check := checks.get(member):
             claim = claims[check['claim_id']]
             premises.append({'by': name, 'about': people[claim['author']], 'claim': claim['text'],
@@ -73,7 +108,7 @@ def discussion_checks(state, notes=None):
                              'effect': _check_wording(check['effect'], people, updates)})
         if revision := revisions.get(member):
             changes.append({'by': name, 'claim': claims[revision['claim_id']]['text'],
-                            'label': {'revise': '修正原主张', 'retain': '维持原主张', 'open': '原主张待定'}[revision['decision']],
+                            'label': _CHANGE_LABELS[revision['decision']],
                             'number': revision['update_number'],
                             'reason': _check_wording(revision['reason'], people, updates)})
             note_id = state.get('_update_notes', {}).get(revision['source'])
@@ -82,6 +117,8 @@ def discussion_checks(state, notes=None):
         elif state.get('last_update'):
             missing.append(name)
     result = {'premises': premises, 'changes': changes, 'missing': missing}
+    if hypotheses:
+        result['shared'] = hypotheses
     if len(rows) > 1:
         result['coverage'] = []
         for row in rows:
@@ -113,6 +150,13 @@ def _check_sections(state):
                 lines.append(f'- 第{row["number"]}条补充 · {"、".join(row["missing"])}未单独记录影响。')
         if trace['missing'] and not trace.get('coverage'):
             lines.append('- ' + '、'.join(trace['missing']) + '未单独记录针对最新补充的复评。')
+    if trace.get('shared'):
+        lines.append('\n## 可能共同忽略的前提')
+        for item in trace['shared']:
+            lines.extend([f'- {item["by"]} 对照自己与 {item["about"]} 的判断，提出待验证的前提：{item["premise"]}',
+                          f'  两项判断：“{item["own_claim"]}”与“{item["peer_claim"]}”',
+                          f'  另一种可能：{item["alternative"]}',
+                          f'  验证方法：{item["test"]} {item["effect"]}'])
     if trace.get('premises'):
         lines.append('\n## 影响判断的前提')
         for item in trace['premises']:
@@ -226,6 +270,8 @@ def render_result(state):
         if opinion:
             subject = f'（{opinion["subject"]}）' if opinion['subject'] else '（未指定具体方案）'
             description = f'：{labels[opinion["stance"]]}{subject}；{opinion["reason"]}'
+        elif previous := state.get('previous_opinions', {}).get(part['id']):
+            description = f'（补充前的意见，不代表当前判断）：{previous["reason"]}'
         else:
             initial = next((item for item in state.get('analyses', []) if item['participant'] == part['id']), None)
             if not initial:

@@ -260,6 +260,11 @@ def collaborate(request, conversation_id):
     one_call_only = workflow == 'decision_v1' and type(consented_calls) is int and consented_calls == 1
     audience = request.payload.get('round_audience', 'auto')
     direct_id = request.payload.get('direct_member_id')
+    discussion_mode = request.payload.get('discussion_mode')
+    if 'discussion_mode' in request.payload and (
+            workflow != 'decision_v1' or discussion_mode not in ('quick', 'roundtable', 'deep')
+            or not member_ids or audience != ('member' if discussion_mode == 'quick' else 'team')):
+        return JsonResponse({'error': '讨论模式与确认的参与成员不一致，请重新选择。'}, status=400)
     if ('round_audience' in request.payload or 'direct_member_id' in request.payload) and (
             workflow != 'decision_v1' or audience not in ('auto', 'member', 'team')
             or (audience == 'member' and (not one_call_only or not member_ids or direct_id not in member_ids))
@@ -367,6 +372,8 @@ def collaborate(request, conversation_id):
             from .decision_team_engine import make_state
             try:
                 decision_state = make_state(connections, source_inputs, participant_count)
+                if discussion_mode:
+                    decision_state['discussion_mode'] = discussion_mode
             except ProviderError as error:
                 return JsonResponse({'error': str(error), 'code': 'team_pending'}, status=400)
         if not uses_server_key:

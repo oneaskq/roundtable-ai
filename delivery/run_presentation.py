@@ -84,6 +84,8 @@ def discussion_output(step, output=None):
             value = _decision_step_output(step) if output is None else output
             if step.role.startswith('quick_'):
                 return final_quick_text(str(value.get('reply', '')))
+            if step.role.startswith('reassess_'):
+                return ''  # Validated reasons are attached to the exact user note below.
             if step.role in ('clarifier', 'clarifier_peer'):
                 state = step.run.decision_state
                 if step.role == 'clarifier' and state.get('response_kind') in ('quick', 'quick_group'):
@@ -296,7 +298,7 @@ def _member_turns(run, steps, discussion, goal, user_notes):
     updated_replies = {}
     prior_order = 0
     for step in steps:
-        if (step.status != 'completed' or not step.output or step.role == 'planner'
+        if (step.status != 'completed' or not step.output or step.role == 'planner' or step.role.startswith('reassess_')
                 or (run.delivery_mode == 'files' and step.role in ('synthesizer', 'repair'))):
             continue
         role, label = step.role, step.label
@@ -406,6 +408,9 @@ def _timeline(run, steps, decision):
     if updated_replies:
         decision['user_replies'] = {**decision['user_replies'], **updated_replies}
     included = [(note, text) for note, text in user_notes if note['status'] in ('included', 'answered')]
+    if included and run.workflow == 'decision_v1':
+        from .decision_report import attach_reassessments
+        attach_reassessments(run.decision_state, {note['id']: note for note, _ in included})
     latest_request = included[-1][1] if included else goal
     if run.workflow == 'decision_v1' and run.status == 'completed' and decision.get('summary'):
         from .decision_report import discussion_checks

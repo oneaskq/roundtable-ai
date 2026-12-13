@@ -153,6 +153,8 @@ def synthesis_request(state, reviewed, original, public, discussion, source_map,
     last_user_text = next((turn['content'] for turn in reversed(public) if turn.get('role') == 'user'), '')
     short_delivery = requests_short_answer(last_user_text)
     summary_prompt = prompts.SYNTHESIS
+    if state.get('discussion_mode') == 'deep':
+        summary_prompt += prompts.DEEP_SYNTHESIS
     if has_updates:
         summary_prompt += ('\n将 brief 的每项假设、未知项和补问与用户后续发言对照。仍会影响判断且尚未回答的部分'
                            '逐项保留在 unknowns；日常插话或对其他事项的回答不能解决这些问题。')

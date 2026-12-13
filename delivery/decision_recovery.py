@@ -217,6 +217,8 @@ def retry_details(run):
     if not failed:
         return None
     needed = 1  # Final synthesis.
+    if failed.role.startswith('reassess_'):
+        needed += 1  # Retry of the interrupted member's own check.
     if failed.role.startswith('analysis_'):
         analyses = [s for s in steps if s.role.startswith('analysis_')]
         expected = {'analysis_' + p['id'] for p in run.decision_state.get('participants', [])}

@@ -572,6 +572,7 @@ class TeamExecution:
         return run_decision(
             self.context, self.connections, state, self.before_step, self.after_step, self.persist_decision,
             round_goal=self.task.goal, before_discussion=self.before_discussion, prepare_optional=self.prepare_optional,
+            prepare_reassessment=self.prepare_reassessment,
             skip_optional=self.skip_optional, skip_step=self.skip_step,
             allow_extra_round=lambda: TeamRun.objects.filter(pk=self.run.pk, calls_used__lte=self.run.max_calls - 3).exists(),
             has_pending_interjections=lambda: self.run.interjections.filter(status='pending').exists(),
@@ -592,6 +593,25 @@ class TeamExecution:
             return
         with self.locked():
             self.save_decision(value)
+
+    def prepare_reassessment(self, role, part):
+        """Keep one call for synthesis. The actual claim still goes through before_step."""
+        with self.locked():
+            steps = self.run.steps
+            current = TeamRun.objects.get(pk=self.run.pk)
+            budget = RequestBudget.snapshot(self.owner, uses_server_key=self.uses_server_key)
+            if min(current.max_calls - current.calls_used, budget['remaining']) < 2:
+                return False
+            if existing := steps.filter(role=role).first():
+                return existing.status == 'pending' and self.restart.get('stage') == role
+            final = steps.get(role='synthesizer', status='pending')
+            connection = self.connections[part['role']]
+            # Recovery resets steps from the failed position onwards. A saved
+            # recheck must precede synthesis, including after a second late note.
+            steps.filter(pk=final.pk).update(position=F('position') + 1)
+            AgentStep.objects.create(run=self.run, position=final.position, role=role,
+                label='复评补充 · ' + part['label'], provider=connection.provider, model=connection.model)
+            return True
 
     def prepare_optional(self, role, part):
         with self.locked():
@@ -740,7 +760,7 @@ class TeamExecution:
         except ProviderError as error:
             role = self.stage_checkpoint.get('stage', '')
             recover = (self.run.workflow == 'decision_v1' and format_failure(str(error))
-                       and (role.startswith(('analysis_', 'response_', 'review_'))
+                       and (role.startswith(('analysis_', 'response_', 'review_', 'reassess_'))
                             or role in ('extra_response', 'extra_review', 'synthesizer')))
             self.end_run(str(error), recover=recover)
             return RunResult(502, str(error))
