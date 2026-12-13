@@ -245,7 +245,9 @@
 
   function resolveEvidence(evidence, ids) {
     if (!Array.isArray(ids) || !ids.length) return [];
-    const entries = ids.map(id => evidence.get(id));
+    // One citation repeated in a reply is still one source. Duplicate source
+    // records stay ambiguous in evidenceIndex and invalidate the whole link.
+    const entries = Array.from(new Set(ids), id => evidence.get(id));
     return entries.every(entry => entry && (entry.type === "calculation"
       ? entry.status === "executed" && entry.expression && entry.result != null : entry.excerpt)) ? entries : [];
   }

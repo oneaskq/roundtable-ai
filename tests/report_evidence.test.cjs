@@ -241,6 +241,17 @@ test('review bubbles expose only unambiguous saved evidence and can open its exc
   assert.equal(sources({...state, evidence:[...state.evidence,state.evidence[0]]}, ['E1']).length, 0);
 });
 
+test('repeated references show each source once in first-use order without hiding a broken link', () => {
+  const sources = window.RoundtableMessage.sourceDetails;
+  const details = sources(state, ['E2', 'E1', 'E2', 'E1']);
+  assert.equal(details.length, 2);
+  assert.equal(details[0].find('code')[0].textContent, '100*6 = 600');
+  assert.equal(details[1].find('blockquote')[0].textContent, '<b>仅六个月</b>');
+  assert.equal(sources(state, ['E2', 'E2', 'missing']).length, 0);
+  const ambiguous = {...state, evidence:[...state.evidence, {...state.evidence[1], result:5}]};
+  assert.equal(sources(ambiguous, ['E2','E2']).length, 0);
+});
+
 test('show a short computed result beside a review while keeping the expression, scope and long decimals inside', () => {
   const readout = entry => window.RoundtableMessage.sourceDetails({evidence:[entry]}, ['E2']);
   const row = {...state.evidence[1], scope:'按两组的实际数量计算'};
