@@ -1,5 +1,5 @@
 """Only offline CLI tests with fictional material and a disconnected transport."""
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from copy import deepcopy
 from io import StringIO
 import json
@@ -18,6 +18,31 @@ from . import roundtable_acceptance as trial
 
 
 class DecisionTrialTests(unittest.TestCase):
+    def test_paired_modes_use_fixed_inputs_and_separate_cost_confirmation(self):
+        rows = trials.cases('updates')
+        self.assertEqual(list(rows), ['shiftmix', 'airtime', 'archivegift'])
+        self.assertFalse(rows.keys() & (trials.cases().keys() | trials.cases('holdout').keys()))
+        row = rows['airtime']
+        a, b = (trials.protocol(row, 'team', 'same', update_mode=m) for m in trials.UPDATE_MODES)
+        self.assertEqual({**a['case'], 'explicit_mode': 'deep'}, b['case'])
+        self.assertNotIn('explicit_mode', row)
+        self.assertNotEqual(a['token'], b['token'])
+        self.assertEqual(a['models'], {**trials.MODELS, 'qwen': 'qwen3.7-plus'})
+        self.assertEqual(b['models'], a['models'])
+        self.assertEqual(a['cap'], 14)
+        options = ['--bank', 'updates', '--series', 'same']
+        with patch.object(trial, 'configure_trial', side_effect=AssertionError), redirect_stderr(StringIO()):
+            with redirect_stdout(StringIO()) as out:
+                self.assertEqual(trials.main(options + ['--mode', 'deep']), 0)
+            self.assertIn(b['token'], out.getvalue())
+            self.assertEqual(out.getvalue().count('qwen3.7-plus'), 3)
+            for bad in [options, ['--mode', 'deep'], options + ['--mode', 'roundtable', '--arm', 'kimi']]:
+                with self.assertRaises(SystemExit):
+                    trials.main(bad)
+            with self.assertRaises(trial.TrialError):
+                trials.main(options + ['--mode', 'deep', '--case', 'airtime', '--arm', 'team',
+                                       '--live', '--confirm-cost', a['token']])
+
     def test_all_groups_are_opt_in_and_bound_to_frozen_cases(self):
         rows = trials.cases()
         self.assertEqual(len(rows), 20)
@@ -107,7 +132,7 @@ def smoke():
     os.environ['ROUNDTABLE_ENV'] = 'development'
     with patch.object(socket.socket, 'connect', trial.refuse), tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
-        synthetic_source(root, models=trials.MODELS)
+        synthetic_source(root, models=trials.UPDATE_MODELS)
         scratch = root / 'tmp'
         scratch.mkdir()
         with patch.object(trial, 'ROOT', root), patch.object(trials, 'OUTPUT', root / 'out'):
@@ -141,6 +166,23 @@ def smoke():
                     pass
                 else:
                     raise AssertionError('Changed questions must not be scored with archived answers.')
+                update = trials.cases('updates')['airtime']
+                for mode in trials.UPDATE_MODES:
+                    call_command('flush', verbosity=0, interactive=False)
+                    spec = trials.protocol(update, 'team', mode, update_mode=mode)
+                    with patch.object(provider, '_request', synthetic_reply):
+                        assert trials.run_case(spec, trials.OUTPUT / mode) == 0
+                    folder = trials.OUTPUT / mode / 'airtime-team'
+                    result = json.loads((folder / 'result.json').read_text('utf-8'))
+                    assert result['valid'] and 0 < result['calls'] <= 14 and len(result['turns']) == 1
+                    turn = result['turns'][0]
+                    assert turn['posted'] == update['updates']
+                    assert turn['decision']['discussion_mode'] == mode
+                    assert len(turn['decision']['reassessments']) == 3
+                    assert {m['provider'] for m in turn['decision']['participants']} == set(trials.UPDATE_MODELS)
+                    for path in folder.glob('*.request.json'):
+                        data = path.read_text('utf-8')
+                        assert 'test-only' not in data and not any(point in data for point in update['rubric'])
             finally:
                 connections.close_all()
 

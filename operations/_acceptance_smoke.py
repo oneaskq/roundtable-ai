@@ -18,7 +18,8 @@ from operations import roundtable_acceptance as trial
 
 def synthetic_source(folder, *, models=None):
     models = models or trial.MODELS
-    primary, secondary = models
+    primary, secondary, *others = models
+    reviewer = others[0] if others else secondary
     data = folder / 'data'
     data.mkdir()
     (data/'provider-connections').mkdir()
@@ -26,14 +27,14 @@ def synthetic_source(folder, *, models=None):
     (data/'mfa_encryption_key.key').write_bytes(key)
     (data/'django_secret_key.key').write_text('test-only-secret')
     (data/'team-routing.json').write_text(json.dumps({'version':1,'roles':{
-        'challenger':secondary,'reviewer':secondary,'verifier':secondary}}))
+        'challenger':secondary,'reviewer':reviewer,'verifier':secondary}}))
     db = sqlite3.connect(data/'roundtable.sqlite3')
     try:
         db.execute('create table delivery_capabilityevidence (capability text,provider text,connection_fingerprint text,model text,'
                    'service_region text,evidence text,verified_at datetime,expires_at datetime,region_approved bool,'
                    'compliance_approved bool,enabled bool)')
         base = datetime.now(tz=__import__('datetime').timezone.utc).replace(tzinfo=None)
-        for p in (primary, secondary):
+        for p in models:
             c = ProviderConnection(p,models[p],'test-only',service_region='cn-beijing',
                                    service_platform='bailian' if p=='qwen' else '')
             encrypted = Fernet(key).encrypt(json.dumps(dict(version=1,**asdict(c))).encode())
@@ -70,10 +71,19 @@ def synthetic_reply(connection, path, payload, **kwargs):
                              'change_basis':'none','new_evidence':[],'important_new_evidence':False,'new_evidence_impact':''}
                              for key in packet['response_targets']],
                'stance':'conditional','stance_subject':'A','stance_reason':'以条款为准'}
+    elif 'recheck_own_claims' in packet:
+        out = {'responses':[]}
     elif '"recommendation"' in instruction:
         out = {'recommendation':'核对报价','basis':['条款'],'conditions':['核对'],'next_steps':['核对报价'],'unknowns':[]}
     else:
         raise AssertionError('Unexpected simulated request.')
+    if packet.get('recheck_own_claims'):
+        *earlier, last = packet['updates_after_analysis']
+        out['reassessment'] = {
+            'claim_id':next(iter(packet['recheck_own_claims'])), 'source':last,
+            'kind':'fact', 'decision':'open', 'reason':'虚构复评，等待核对。',
+            'effects':{ref:'保留原始补充，按后续说明复评。' for ref in earlier},
+        }
     return {'choices':[{'message':{'role':'assistant','content':json.dumps(out,ensure_ascii=False)},'finish_reason':'stop'}]}
 
 

@@ -15,15 +15,17 @@ from . import roundtable_acceptance as trial
 CASES = trial.ROOT / 'tests' / 'fixtures' / 'decision_trials.json'
 OUTPUT = trial.ROOT / 'outputs' / 'decision-trials'
 MODELS = {'deepseek': 'deepseek-flash', 'kimi': 'kimi-k3.1-pro'}
+UPDATE_MODELS = {**MODELS, 'qwen': 'qwen3.7-plus'}
+UPDATE_MODES = ('roundtable', 'deep')
 ARMS = (*MODELS, 'team')
 CONFIRM = '没有别的补充。请仅按我给出的信息继续，没说的条件保留为未知。'
 TEAM_CALLS = 14
 
 
 def cases(bank='base'):
-    if bank not in ('base', 'holdout'):
+    if bank not in ('base', 'holdout', 'updates'):
         raise trial.TrialError('题库不存在。')
-    path = CASES if bank == 'base' else CASES.with_name('decision_holdout.json')
+    path = CASES if bank == 'base' else CASES.with_name(f'decision_{bank}.json')
     rows = json.loads(path.read_text(encoding='utf-8'))
     result = {}
     for row in rows:
@@ -39,17 +41,22 @@ def cases(bank='base'):
     return result
 
 
-def protocol(row, arm, series):
+def protocol(row, arm, series, *, update_mode=None):
     if arm not in ARMS or not re.fullmatch('[a-z0-9][a-z0-9-]{0,39}', series):
         raise trial.TrialError('组别或批次名无效。')
     cap = TEAM_CALLS if arm == 'team' else 1 + bool(row['updates'])
     models = MODELS if arm == 'team' else {arm: MODELS[arm]}
+    if update_mode is not None:
+        if arm != 'team' or update_mode not in UPDATE_MODES or not row['updates'] or 'explicit_mode' in row:
+            raise trial.TrialError('三成员插话复测必须使用指定题目和讨论方式。')
+        row = {**row, 'explicit_mode': update_mode}
+        models = UPDATE_MODELS
     spec = dict(case=row, series=series, arm=arm, cap=cap, models=models, confirmation=CONFIRM)
     digest = hashlib.sha256(json.dumps(spec, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
     return {**spec, 'digest': digest, 'token': f"{series}-{row['id']}-{arm}-{cap}-{digest[:12]}"}
 
 
-def _roster():
+def _roster(models):
     from django.core.management import call_command
     from django.db import connections
     from delivery.models import CapabilityEvidence
@@ -57,14 +64,14 @@ def _roster():
 
     call_command('migrate', database='default', verbosity=0, interactive=False)
     fields = [f.attname for f in CapabilityEvidence._meta.fields if f.attname not in ('id', 'reviewer_id')]
-    rows = CapabilityEvidence.objects.using('evidence_src').filter(provider__in=MODELS, enabled=True)
+    rows = CapabilityEvidence.objects.using('evidence_src').filter(provider__in=models, enabled=True)
     for row in rows.values(*fields):
         CapabilityEvidence.objects.create(**row)
     connections['evidence_src'].close()
     team = team_summary(resolve_team())
-    ids = {m['provider']: m['id'] for m in team['members'] if m['ready'] and MODELS.get(m['provider']) == m['model']}
-    if set(ids) != set(MODELS):
-        raise trial.TrialError('本机缺少验收有效的 DeepSeek、Kimi 指定连接。')
+    ids = {m['provider']: m['id'] for m in team['members'] if m['ready'] and models.get(m['provider']) == m['model']}
+    if set(ids) != set(models):
+        raise trial.TrialError('本机缺少验收有效的指定连接。请核对预览里的模型列表。')
     return team['revision'], ids
 
 
@@ -96,7 +103,8 @@ def _turn(spec, text, client, conversation, roster, gate):
     payload = dict(background=True, client_request_id=str(uuid.uuid4()), confirm_cost=True, expected_team=revision,
                    workflow='decision_v1', delivery_mode='text', expected_task=str(task.pk),
                    expected_task_updated_at=task.updated_at.isoformat(), expected_sources=sources_revision(conversation.sources.all()),
-                   participant_ids=[ids[name] for name in MODELS], round_sources_only=True, expected_max_calls=cap,
+                   participant_ids=[ids[name] for name in (spec['models'] if team else MODELS)],
+                   round_sources_only=True, expected_max_calls=cap,
                    round_audience='team' if team else 'member')
     if not team:
         payload['direct_member_id'] = ids[spec['arm']]
@@ -109,7 +117,7 @@ def _turn(spec, text, client, conversation, roster, gate):
     if run.calls_used or run.max_calls != cap or run.decision_state.get('round_sources_only') is not True:
         raise trial.TrialError('入队后的预算或外搜限制不匹配。')
 
-    # The only timing hook. Post real user messages after both initial opinions have
+    # The only timing hook. Post real user messages after all initial opinions have
     # been recorded, before the first reviewer reads pending messages.
     review = _Discussion.review
     posted = []
@@ -143,7 +151,7 @@ def run_case(spec, root):
 
     send = provider._request
     provider._request = provider._stream_reply = decision_team_engine.lookup_public_sources = trial.refuse
-    roster = _roster()
+    roster = _roster(spec['models'] if spec['arm'] == 'team' else MODELS)
     user = get_user_model().objects.create_user(email='trial@example.invalid')
     client = Client(HTTP_HOST='localhost')
     client.force_login(user)
@@ -174,22 +182,28 @@ def run_case(spec, root):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--bank', choices=('base', 'holdout'), default='base')
+    parser.add_argument('--bank', choices=('base', 'holdout', 'updates'), default='base')
+    parser.add_argument('--mode', choices=UPDATE_MODES, help='仅用于 updates 题库的三成员同题比较')
     parser.add_argument('--case')
     parser.add_argument('--arm', choices=ARMS)
     parser.add_argument('--series', default='trial')
     parser.add_argument('--live', action='store_true')
     parser.add_argument('--confirm-cost')
     args = parser.parse_args(argv)
+    if (args.bank == 'updates') != bool(args.mode) or (args.mode and args.arm not in (None, 'team')):
+        parser.error('updates 题库仅支持 team，须用 --mode 选择 roundtable 或 deep。其他题库沿用预设方式。')
     bank = cases(args.bank)
     if args.case is not None and args.case not in bank:
         parser.error('指定题目不在当前题库。')
     if args.live and not (args.case and args.arm) or args.confirm_cost and not args.live:
         parser.error('实测须指定一个题目、一个组别及对应的费用确认令牌。')
-    specs = [protocol(bank[key], arm, args.series) for key in ([args.case] if args.case else bank)
-             for arm in ([args.arm] if args.arm else ARMS)]
+    arms = [args.arm] if args.arm else (('team',) if args.mode else ARMS)
+    specs = [protocol(bank[key], arm, args.series, update_mode=args.mode)
+             for key in ([args.case] if args.case else bank) for arm in arms]
     if not args.live:
         print('仅预览。真实请求可能收费。每次最多 4096 输出 tokens。')
+        if args.mode:
+            print('三成员插话复测', 'Thinking' if args.mode == 'roundtable' else 'Pro')
         for spec in specs:
             print(f"{spec['token']}  上限 {spec['cap']} 次  {spec['case']['focus']}  {spec['models']}")
         return 0
