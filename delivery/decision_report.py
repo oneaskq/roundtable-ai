@@ -2,7 +2,7 @@
 
 import re
 
-from .decision_checks import current_premises, current_rechecks
+from .decision_checks import current_premises, current_rechecks, update_coverage
 from .decision_questions import unique_open_questions
 from .provider import ProviderError
 from .public_research import research_note
@@ -63,6 +63,8 @@ def discussion_checks(state, notes=None):
     checks = current_premises(state)
     revisions = current_rechecks(state)
     updates = {item['source']: f'第{item["update_number"]}条补充' for item in revisions.values()}
+    rows = update_coverage(state)
+    updates.update({row['source']: f'第{row["number"]}条补充' for row in rows})
     for member, name in people.items():
         if check := checks.get(member):
             claim = claims[check['claim_id']]
@@ -79,7 +81,21 @@ def discussion_checks(state, notes=None):
                 changes[-1]['note'] = notes[note_id]
         elif state.get('last_update'):
             missing.append(name)
-    return {'premises': premises, 'changes': changes, 'missing': missing}
+    result = {'premises': premises, 'changes': changes, 'missing': missing}
+    if len(rows) > 1:
+        result['coverage'] = []
+        for row in rows:
+            source = row['source']
+            extra = [{'by': people[member], 'effect': _check_wording(effect, people, updates)}
+                     for member, effect in row['effects'].items()
+                     if member in people and revisions.get(member, {}).get('source') != source]
+            item = {'number': row['number'], 'effects': extra,
+                    'missing': [name for member, name in people.items() if member not in row['effects']]}
+            note_id = state.get('_update_notes', {}).get(source)
+            if note_id and notes and note_id in notes:
+                item['note'] = notes[note_id]
+            result['coverage'].append(item)
+    return result
 
 
 def _check_sections(state):
@@ -90,7 +106,12 @@ def _check_sections(state):
         for item in trace['changes']:
             lines.append(f'- {item["by"]} · {item["label"]}（独立分析后的第{item["number"]}条补充）'
                          f'：{item["reason"]}')
-        if trace['missing']:
+        for row in trace.get('coverage', []):
+            for extra in row['effects']:
+                lines.append(f'- 第{row["number"]}条补充 · {extra["by"]}：{extra["effect"]}')
+            if row['missing']:
+                lines.append(f'- 第{row["number"]}条补充 · {"、".join(row["missing"])}未单独记录影响。')
+        if trace['missing'] and not trace.get('coverage'):
             lines.append('- ' + '、'.join(trace['missing']) + '未单独记录针对最新补充的复评。')
     if trace.get('premises'):
         lines.append('\n## 影响判断的前提')

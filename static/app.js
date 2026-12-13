@@ -1364,7 +1364,7 @@ function teamChatMessage(item, run, stage = null, members = [item]) {
   const body = turn?.text && !turn.detail ? [turn.decision, turn.text].filter(Boolean).join("。") : item.content || "";
   const copyText = item.later_user_notes?.length ? "【依据补充前的信息】\n" + body : body;
   const copy = copyButton(copyLabel, copyText);
-  const receipts = {included: "已纳入讨论", answered: "成员已回应", mention_failed: "点名回复未完成，你的消息已保留。"};
+  const receipts = {included: "已送达讨论", answered: "成员已回应", mention_failed: "点名回复未完成，你的消息已保留。"};
   const status = !isUser ? "" : item.status === "pending" ? (["queued", "running", "awaiting_input"].includes(run.status) ? "等待后续讨论采用" : "本轮未处理，已留给下一轮") : receipts[item.status] || "";
   return el("article", { class: `team-chat-message${isUser ? " is-user" : ""}`, dataset: isUser ? {userTurn: item.id} : {} }, [
     teamChatAvatar(item.provider, isUser),

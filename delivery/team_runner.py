@@ -285,7 +285,8 @@ class TeamExecution:
             reject_unperformed_action_claims(answer)
             answer = guard_draft(answer, {'conversation': public})
         self.after_step(role, answer, mention=item)
-        discussion.append({'member': connection.provider_label, 'role': '回应用户', 'content': answer})
+        discussion.append({'member': connection.provider_label, 'role': '回应用户',
+                           'target_provider': item.target_provider, 'content': answer})
 
     def on_draft(self, fragment):
         self.draft_parts.append(fragment)

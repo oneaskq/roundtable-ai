@@ -139,7 +139,7 @@ class CheckTests(SimpleTestCase):
         self.assertEqual(state, {})
         self.assertEqual(discussion_checks(state), {})
 
-    def discuss(self, updates=None, *, routine=False, pending=False):
+    def discuss(self, updates=None, *, routine=False, pending=False, first_only=False):
         routes = cases.connections()
         state = make_state(routes, [], 2)
         state.update(phase='confirmed', brief_user_confirmed=False,
@@ -149,9 +149,10 @@ class CheckTests(SimpleTestCase):
 
         def inject(stage, public, discussion):
             if stage in (updates or {}):
-                message = updates[stage]
-                public.append({'role': 'user', 'content': message})
-                discussion.append({'member': '用户', 'content': message, 'interjection_id': stage})
+                messages = updates[stage]
+                for i, message in enumerate(messages if isinstance(messages, list) else [messages]):
+                    public.append({'role': 'user', 'content': message})
+                    discussion.append({'member': '用户', 'content': message, 'interjection_id': f'{stage}-{i}'})
 
         def reply(messages, **kwargs):
             stage = calls[-1]
@@ -165,6 +166,8 @@ class CheckTests(SimpleTestCase):
                         'source': packet['updates_after_analysis'][-1], 'kind': 'fact',
                         'decision': 'revise', 'reason': '预算已变，需要重新评估。'}
                     data['user_reply'] = '收到。'
+                    if first_only:
+                        data['reassessment']['source'] = packet['updates_after_analysis'][0]
                 if routine:
                     data['findings'].append({'claim_id': claim, 'verdict': 'supported', 'categories': ['fact'],
                         'important': False, 'impact': '费用', 'reason': '核对过月费。',
@@ -209,8 +212,43 @@ class CheckTests(SimpleTestCase):
         self.assertEqual(packets['synthesizer']['reassessments'], {})
         self.assertNotIn('premise_checks', packets['synthesizer'])
         self.assertEqual(state['last_update'], 'U3')
-        self.assertIn('未单独记录针对最新补充的复评', report)
+        self.assertIn('第2条补充', report)
+        self.assertIn('未单独记录影响', report)
         self.assertNotIn('## 影响判断的前提', report)
+
+    def test_peer_reviews_do_not_see_previous_verdict_or_its_direct_reply(self):
+        _, packets, *_ = self.discuss({'review_p1': '现在有场地了。'}, routine=True)
+        later = packets['review_p2']
+        self.assertIn('现在有场地了。', str(later))
+        self.assertNotIn('核对过月费。', str(later))
+        self.assertNotIn('收到。', str(later))
+        self.assertIn('核对过月费。', str(packets['synthesizer']))
+        self.assertIn('收到。', str(packets['synthesizer']))
+
+    def test_an_earlier_effect_does_not_count_as_reviewing_a_later_note(self):
+        state, packets, _, _, report = self.discuss(
+            {'review_p1': ['预算调低。', '人数也变了。']}, first_only=True)
+        packet = packets['synthesizer']
+        self.assertFalse(packet['reassessments'])
+        self.assertEqual(packet['updates_without_recorded_effect'], ['U3'])
+        trace = discussion_checks(state, {'review_p1-0': '预算调低。', 'review_p1-1': '人数也变了。'})
+        self.assertFalse(trace['changes'])
+        first, second = trace['coverage']
+        self.assertEqual(len(first['effects']), 2)
+        self.assertEqual(len(second['missing']), 2)
+        self.assertEqual(second['note'], '人数也变了。')
+        self.assertIn('第2条补充', report)
+        self.assertIn('未单独记录影响', report)
+        own = state['analyses'][0]
+        item = {'claim_id': own['claims'][0]['id'], 'source': 'U2', 'kind': 'fact',
+                'decision': 'revise', 'reason': '费用超过预算。',
+                'effects': {'U3': '座位也不够。', 'U4': '虚构的补充', 'U2': '替换理由'}}
+        record_recheck(state, {'reassessment': item}, own, ['U2', 'U3'])
+        trace = discussion_checks(state)
+        self.assertEqual([row['reason'] for row in trace['changes']], ['费用超过预算。'])
+        self.assertEqual(trace['coverage'][1]['effects'][0]['effect'], '座位也不够。')
+        self.assertEqual(len(trace['coverage'][1]['missing']), 1)
+        self.assertNotIn('虚构的补充', str(trace))
 
     def test_a_mid_review_correction_goes_back_only_to_the_member_who_missed_it(self):
         state, packets, calls, skipped, _ = self.discuss({'review_p2': '预算改成400元。'})

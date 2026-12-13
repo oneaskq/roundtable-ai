@@ -110,6 +110,8 @@ REVIEW_LENSES = (
 
 RECHECK = '''
 最后复评自己的关键主张。按 updates_after_analysis 的顺序查 sources 中每条补充，只给一份当前 reassessment。
+有多条补充时，把除 source 以外每条补充的编号作为 effects 的键，逐条写明对判断的影响。
+即使只是追问或已由下一条替换，也说清保留或替换了什么。不得把用户的催促算成新事实。
 source 选其中最影响判断的一条。kind 只选一个，事实更正用 fact，改变取舍用 priority，单纯质疑或要求同意用 challenge，
 调整输出方式用 request，修正自己的推理用 reasoning。质疑或要求本身不足以改判。
 修正原主张用 revise，维持用 retain，无法判断用 open。即使已答用户，也要说明当前理由，不在理由中写内部编号。'''
@@ -149,6 +151,8 @@ def peer_shape(stage, packet, *, reply):
             'kind': 'fact|priority|challenge|request|reasoning', 'decision': 'revise|retain|open',
             'reason': '哪条原判断改变或仍成立，为什么，现在如何选',
         }
+        if len(packet.get('updates_after_analysis', [])) > 1:
+            example['reassessment']['effects'] = {'其他每条补充的U编号': '分别说明改变或保留了什么'}
     return ('\n按下列顺序输出一个简短 JSON 对象。带 | 的值只选一个。每个键只写一次，不留空键。\n'
             + json.dumps(example, ensure_ascii=False, separators=(',', ':')))
 
@@ -172,6 +176,9 @@ SYNTHESIS = DISCUSSION + '''用用户最后澄清的意思回答原问题。更�
 若有一种低代价的尝试能消除关键不确定性，在 recommendation 本身说清怎么试、观察什么、什么结果才值得继续。
 把“不宜现在承诺”与“应该永久放弃”分开。不能把条件性试验只放进报告附录，不能因为一位核验者反对就删掉合理路径。
 reassessments 只包含看过截至 last_update 的补充并单独复评的成员。以最新用户条件为准，不能把先前立场当作当前表态。
+对 updates_without_recorded_effect 的每条原文独立重算。若有未落实的硬约束，先处理它，不能称成员已经采纳。
+发出前对照仍有效的用户条件、已反驳的主张和证据适用范围，逐句核对建议及可转发正文里的人数、时间、金额、对象。
+复核结果如与成员判断不同，解释具体依据。缺少能解决冲突的新依据时保留冲突，给出可执行的条件建议。
 若建议维持但理由变了，也要解释。不要为了迎合而建议打破硬约束。不要拿用户已经给定的数据反复要求用户再确认。
 若分歧在于一项他人要求能否调整，把需另行同意的备选和遵循当前要求的做法都放在建议里，明确区分，不能假称已经获准。
 引用截止时间时逐字核对本轮用户发言或所选材料。时间不清楚时指出应向谁核实哪一部分，不举材料以外的具体日期作类比。

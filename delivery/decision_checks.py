@@ -64,6 +64,7 @@ def link_updates(state, original, public, discussion):
     if not sources:
         return []
     state['last_update'] = sources[-1]
+    state['_update_sources'] = sources
     rows = [row for row in public[len(original):] if row['role'] == 'user']
     turns = [item for item in discussion if item.get('member') == '用户']
     # A pending note can already be part of the initial question. It is not
@@ -117,8 +118,25 @@ def review_update_request(packet, instruction, own, updates):
 
 
 def current_rechecks(state):
+    latest = state.get('last_update')
     return {member: check for member, check in state.get('reassessments', {}).items()
-            if check['through'] == state.get('last_update')}
+            if check['through'] == latest and (check.get('source') == latest or latest in check.get('effects', {}))}
+
+
+def update_coverage(state):
+    """A turn was visible to a member and a turn has a recorded effect are separate facts."""
+    checks = {member: check for member, check in state.get('reassessments', {}).items()
+              if check['through'] == state.get('last_update')}
+    result = []
+    for index, source in enumerate(state.get('_update_sources', []), 1):
+        effects = {}
+        for member, check in checks.items():
+            if source == check['source']:
+                effects[member] = check['reason']
+            elif source in check.get('effects', {}):
+                effects[member] = check['effects'][source]
+        result.append({'source': source, 'number': index, 'effects': effects})
+    return result
 
 
 def record_recheck(state, value, own, updates):
@@ -135,10 +153,17 @@ def record_recheck(state, value, own, updates):
             or decision not in ('revise', 'retain', 'open')
             or decision == 'revise' and kind in ('challenge', 'request')):
         return
+    effects = item.get('effects')
+    checked = {}
+    if isinstance(effects, dict):
+        for key in updates:
+            if key != source and (effect := _line(effects.get(key), 240)):
+                checked[key] = effect
     state.setdefault('reassessments', {})[own['participant']] = {
         'claim_id': claim_id, 'source': source, 'through': updates[-1],
         'update_number': updates.index(source) + 1,
         'kind': kind, 'decision': decision, 'reason': reason,
+        **({'effects': checked} if checked else {}),
     }
 
 
@@ -174,3 +199,5 @@ def add_synthesis_checks(packet, state):
     if state.get('last_update'):
         packet['last_update'] = state['last_update']
         packet['reassessments'] = current_rechecks(state)
+        packet['updates_without_recorded_effect'] = [
+            row['source'] for row in update_coverage(state) if not row['effects']]

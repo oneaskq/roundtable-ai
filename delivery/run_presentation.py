@@ -351,6 +351,7 @@ def _member_turns(run, steps, discussion, goal, user_notes):
 
 def _reply_question(decision, discussion, latest):
     """Prefer a direct answer, then a sole review that saw the same request."""
+    from .decision_checks import current_rechecks
     from .draft_wording import requested_reply_question
     note, text = latest
     if note['status'] not in ('included', 'answered') or note['target_provider']:
@@ -375,7 +376,7 @@ def _reply_question(decision, discussion, latest):
             direct.append((names[member], question))
         elif (known and role.startswith('review_')
               and decision.get('_review_through', {}).get(member) == through
-              and decision.get('reassessments', {}).get(member, {}).get('through') == through):
+              and member in current_rechecks(decision)):
             # A group note is answered once. A peer can still have supplied a
             # checked draft in its own review of that exact batch of messages.
             reviewed.append((names[member], question))

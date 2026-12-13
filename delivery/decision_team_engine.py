@@ -651,7 +651,12 @@ class _Discussion:
                               'claims': [claim['text'] for claim in own['claims']]},
                 'review_targets': {key: self.members[c['author']]['label'] for key, c in eligible.items()},
                 'evidence': cited_evidence,
-                'discussion': _compact_discussion(self.discussion, [a['recommendation'] for a in others]),
+                # Review independent claims before seeing another reviewer's verdict.
+                # Keep user turns, cited material and replies to explicit mentions.
+                'discussion': _compact_discussion(
+                    [turn for turn in self.discussion
+                     if turn.get('role') != '回应用户' or turn.get('target_provider')],
+                    [a['recommendation'] for a in others], drop_roles=('交叉核验',)),
                 'sources': _model_sources(self.sources),
             }
             instruction = prompts.REVIEW + prompts.PREMISE + '\n' + prompts.REVIEW_LENSES[index]
