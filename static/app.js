@@ -2184,6 +2184,13 @@ $("#open-model-settings")?.addEventListener("click", () => {
 $("#conversation-search").addEventListener("input", updateChatSearch);
 $("#chat-search-dialog").addEventListener("keydown", event => {
   if (event.isComposing || event.keyCode === 229 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  if (event.key === "Escape") {
+    // A search field would otherwise clear the query and consume the first Escape.
+    event.preventDefault();
+    event.stopPropagation();
+    event.currentTarget.close();
+    return;
+  }
   const input = $("#conversation-search");
   const results = [...$("#search-results").querySelectorAll(".conversation-item")];
   if (!results.length) return;

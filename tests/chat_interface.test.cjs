@@ -114,4 +114,10 @@ test('search navigation respects IME composition and opens only a deliberate cho
   assert.equal(selected, -1);
   key('Enter');
   assert.equal(opened, 0);
+  let closed = false;
+  const escape = {stopPropagation() {}, currentTarget: {close() { closed = true; }}};
+  key('Escape', {...escape, isComposing: true});
+  assert.equal(closed, false);
+  key('Escape', escape);
+  assert.equal(closed, true);
 });
