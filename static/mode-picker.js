@@ -175,11 +175,23 @@
 
     // The native checkbox is one pixel tall. Reveal its whole label, including
     // the model name, in either scroll container when navigating by keyboard.
+    function revealRow(target) {
+      (target.closest(".participant-option") || target).scrollIntoView({block: "nearest", inline: "nearest"});
+    }
     models.addEventListener("focusin", event => {
-      if (event.target.matches("input:focus-visible")) {
-        event.target.closest(".participant-option")?.scrollIntoView({block: "nearest", inline: "nearest"});
+      if (event.target.matches("input:focus-visible")) revealRow(event.target);
+    });
+    // A rotation can shrink the list without moving focus. The confirmation
+    // card may finish reflowing after the viewport's resize event, so watch
+    // both scroll containers. Leave pointer users free to scroll the list.
+    const observer = new ResizeObserver(() => {
+      const active = document.activeElement;
+      if ((panel.contains(active) || models.contains(active)) && active.matches(":focus-visible")) {
+        revealRow(active);
       }
     });
+    observer.observe(panel);
+    observer.observe(models);
     panel.addEventListener("keydown", event => {
       if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
       const rows = [...panel.querySelectorAll("button:enabled, input:enabled")];

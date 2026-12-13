@@ -70,7 +70,8 @@ test("both composer panes line up with the same edge and respect viewport pannin
 
 test("model choices stay at the composer while consent is invalidated and go back to the header on close", () => {
   const noop = () => {};
-  const ctx = {window: {innerWidth:900, innerHeight:700, addEventListener:noop}, document:{addEventListener:noop}};
+  const ctx = {window: {innerWidth:900, innerHeight:700, addEventListener:noop}, document:{addEventListener:noop},
+    ResizeObserver: class { observe() {} }};
   vm.runInNewContext(file("static/mode-picker.js"), ctx);
   const api = ctx.window.RoundtablePicker;
   function el(tag, attrs = {}, children = []) {
@@ -123,4 +124,36 @@ test("model choices stay at the composer while consent is invalidated and go bac
   assert.equal(button.attrs["aria-expanded"], "false");
   assert.equal(button.attrs["aria-haspopup"], "menu");
   assert.equal(ctx.document.activeElement, button);
+});
+
+test("reflow reveals the focused row in either menu without moving pointer selections or unrelated focus", () => {
+  const observed = [], revealed = [];
+  let resize;
+  const ctx = {
+    window: {addEventListener() {}},
+    document: {addEventListener() {}},
+    ResizeObserver: class {
+      constructor(fn) { resize = fn; }
+      observe(node) { observed.push(node); }
+    },
+  };
+  vm.runInNewContext(file("static/mode-picker.js"), ctx);
+  const container = () => ({addEventListener() {}, contains(node) { return node?.parentElement === this; }});
+  const panel = container(), models = container();
+  ctx.window.RoundtablePicker.create({panel, models});
+  assert.deepEqual(observed, [panel, models]);
+  const row = name => ({scrollIntoView(options) {
+    assert.equal(options.block, "nearest");
+    assert.equal(options.inline, "nearest");
+    revealed.push(name);
+  }});
+  const keyboard = {matches: selector => selector === ":focus-visible"};
+  const button = {...keyboard, ...row("Pro"), parentElement:panel, closest: () => null};
+  const input = {...keyboard, parentElement:models,
+    closest: selector => selector === ".participant-option" ? row("Kimi") : null};
+  for (const node of [button, input, {...button, matches: () => false}, {...button, parentElement:null}, null]) {
+    ctx.document.activeElement = node;
+    resize();
+  }
+  assert.deepEqual(revealed, ["Pro", "Kimi"]);
 });
