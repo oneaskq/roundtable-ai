@@ -197,6 +197,33 @@ class DiscussionPresentationTests(TestCase):
         self.assertEqual(ambiguous['reply_to']['text'], '可以先试一次。')
         self.assertNotIn('evidence_ids', ambiguous['reply_to'])
 
+    def test_user_reply_exposes_only_its_own_executed_review_calculation(self):
+        note = TeamInterjection.objects.create(run=self.run, client_request_id=uuid.uuid4(),
+            content='按新数量计算。', status='included')
+        state = self.run.decision_state
+        state['participants'] = [{'id': 'p1', 'label': '甲'}, {'id': 'p2', 'label': '乙'}]
+        state['analyses'] = [{'participant': 'p2', 'claims': [{'id': 'P2C1', 'author': 'p2', 'text': '数量有变化。'}]}]
+        state['user_replies'] = {'review_p1': {'text': '我估计能解决560单。', 'interjection_ids': [str(note.id)]}}
+        state['reviews'] = [{'id': 'R1', 'reviewer': 'p1', 'author': 'p2', 'claim_id': 'P2C1',
+                             'reason': '分两类算。', 'evidence_ids': ['E1', 'E2', 'E3']}]
+        calc = {'type': 'calculation', 'expression': '200*0.9+800*0.4', 'scope': '两类问题',
+                'status': 'executed', 'result': '500', 'id': 'E3'}
+        state['evidence'] = [{'id': 'E1', 'type': 'user', 'excerpt': '原话'}, {**calc, 'id': 'E2', 'scope': '旧条件'}, calc]
+        self.step('review_p1', {'findings': [{'claim_id': 'P2C1', 'reason': '分两类算。',
+            'calculation': {'expression': calc['expression'], 'scope': calc['scope']}}]}, 1)
+
+        def turn():
+            return next(item['turn'] for item in serialize_run(self.run)['discussion'] if item['role'] == 'review_p1')
+
+        self.assertEqual(turn()['reply_to'], {'kind': 'user', 'label': '你', 'text': note.content, 'evidence_ids': ['E3']})
+        self.assertEqual(turn()['text'], '我估计能解决560单。')
+        for field, bad in [('status', 'not_run'), ('scope', '其他条件'), ('expression', '2*250')]:
+            state['evidence'][-1] = {**calc, field: bad}
+            self.assertNotIn('evidence_ids', turn()['reply_to'])
+        state['evidence'][-1] = calc
+        state['reviews'].append({**state['reviews'][0], 'id': 'R2'})
+        self.assertNotIn('evidence_ids', turn()['reply_to'])
+
     def test_only_state_linked_user_replies_become_messages_even_for_empty_stages(self):
         note = TeamInterjection.objects.create(run=self.run, client_request_id=uuid.uuid4(),
             content='请给出已有的结论。', target_provider='kimi', status='included')

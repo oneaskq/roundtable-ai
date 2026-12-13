@@ -183,14 +183,44 @@ def _member_turn_candidates(step, state, rows, review):
     return [(row, None) for row in rows]
 
 
+def _reply_calculations(step, value, state):
+    """Show only a calculation that can be tied to this exact review and reply."""
+    if not step.role.startswith('review_') or not isinstance(value, dict):
+        return []
+    rows = value.get('findings')
+    if not _valid_reasons(rows) or len(rows) != 1 or not isinstance(rows[0].get('calculation'), dict):
+        return []
+    candidates = _member_turn_candidates(step, state, rows, True)
+    if len(candidates) != 1 or not candidates[0][1]:
+        return []
+    from .decision_arithmetic import checked_expressions
+    calculation = rows[0]['calculation']
+    expressions = checked_expressions(calculation.get('expression'))
+    scope = calculation.get('scope')
+    if not expressions or not isinstance(scope, str) or not scope.strip():
+        return []
+    refs = candidates[0][1].get('evidence_ids', [])
+    records = [row for row in state.get('evidence', []) if isinstance(row, dict) and row.get('id') in refs]
+    ids = []
+    for expression in expressions:
+        matches = [row['id'] for row in records if row.get('type') == 'calculation' and row.get('status') == 'executed'
+                   and row.get('scope') == scope.strip() and row.get('expression') == expression]
+        if len(matches) != 1:
+            return []
+        ids.extend(matches)
+    return list(dict.fromkeys(ids))
+
+
 def _discussion_turn(step, value, state, notes):
     """Show one complete thought, with a reply link only when its source resolves."""
     reply = state.get('user_replies', {}).get(step.role) or {}
     ids = reply.get('interjection_ids')
     if (isinstance(reply.get('text'), str) and reply['text'].strip() and isinstance(ids, list)
             and ids and all(isinstance(key, str) and key in notes for key in ids)):
-        return {'text': reply['text'].strip(), 'detail_label': '完整发言',
-                'reply_to': {'kind': 'user', 'label': '你', 'text': '\n\n'.join(notes[key] for key in ids)}}
+        reference = {'kind': 'user', 'label': '你', 'text': '\n\n'.join(notes[key] for key in ids)}
+        if calculated := _reply_calculations(step, value, state):
+            reference['evidence_ids'] = calculated
+        return {'text': reply['text'].strip(), 'detail_label': '完整发言', 'reply_to': reference}
     if not isinstance(value, dict):
         return None
     role = step.role

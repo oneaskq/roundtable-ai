@@ -228,6 +228,18 @@ test('review bubbles expose only unambiguous saved evidence and can open its exc
   assert.equal(sources({...state, evidence:[...state.evidence,state.evidence[0]]}, ['E1']).length, 0);
 });
 
+test('show a short computed result beside a review while keeping the expression, scope and long decimals inside', () => {
+  const readout = entry => window.RoundtableMessage.sourceDetails({evidence:[entry]}, ['E2']);
+  const row = {...state.evidence[1], scope:'按两组的实际数量计算'};
+  const [detail] = readout(row);
+  assert.equal(detail.find('summary')[0].textContent, '核验算式 · 600');
+  assert.equal(detail.find('code')[0].textContent, '100*6 = 600');
+  assert.equal(detail.find('p')[0].textContent, row.scope);
+  assert.equal(readout({...row, expression:'3-3', result:0})[0].find('summary')[0].textContent, '核验算式 · 0');
+  assert.equal(readout({...row, expression:'1/3', result:'0.333333333'})[0].find('summary')[0].textContent, '计算过程');
+  assert.equal(readout({...row, status:'not_run'}).length, 0);
+});
+
 test('ordinary replies, short answers and reports without a matching saved recommendation stay readable in full', () => {
   const full = '## 当前建议与条件\n先核对总价。\n\n## 下一步\n- 找到报价单。';
   for (const [text, decision] of [[full, null], [full, state], [full, {summary:{recommendation:'另一条建议。'}}],

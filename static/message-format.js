@@ -271,10 +271,12 @@
     return references;
   }
 
-  function sourceDetail(entry) {
+  function sourceDetail(entry, showResult = false) {
     const calculation = entry.type === "calculation";
     const detail = node("details", "report-evidence");
-    detail.append(node("summary", "", calculation ? "计算过程" : entry.name || "查看原文"));
+    const shortResult = showResult && /^-?\d{1,12}(?:\.\d{1,6})?$/.test(String(entry.result));
+    const title = shortResult ? "核验算式 · " + entry.result : "计算过程";
+    detail.append(node("summary", "", calculation ? title : entry.name || "查看原文"));
     detail.append(node(calculation ? "code" : "blockquote", "", calculation
       ? entry.expression + " = " + entry.result : entry.excerpt));
     if (entry.scope) detail.append(node("p", "", entry.scope));
@@ -381,7 +383,7 @@
           const element = node("li");
           appendInline(element, content.join("\n"));
           if (reference) {
-            element.append(...reference.entries.map(sourceDetail));
+            element.append(...reference.entries.map(entry => sourceDetail(entry)));
             cited?.push(reference);
           }
           list.append(element);
@@ -551,7 +553,7 @@
         || basisRows.find(row => row.basisKind === "correction") || basisRows[0];
       const evidence = node("div");
       appendInline(evidence, first.line);
-      evidence.append(...first.entries.map(sourceDetail));
+      evidence.append(...first.entries.map(entry => sourceDetail(entry)));
       add(first.basisKind === "conflict" ? "依据有冲突" : "报告依据", evidence);
     } else if (explicit && !compact) {
       const basis = decision.summary.basis?.find(item => item.text && item.text !== decision.summary.recommendation);
@@ -584,7 +586,7 @@
   window.RoundtableMessage = Object.freeze({
     sourceDetails(decision, ids) {
       if (!decision || !ids?.length) return [];
-      return resolveEvidence(evidenceIndex(decision), ids).map(sourceDetail);
+      return resolveEvidence(evidenceIndex(decision), ids).map(entry => sourceDetail(entry, true));
     },
     render(text, decision = null, expanded = false, sendableText = decision?.sendable_text) {
       const source = String(text ?? "").replace(/\r\n?/g, "\n");
