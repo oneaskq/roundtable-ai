@@ -156,6 +156,33 @@ test('reviews link the actual note, prior claim and peer check without inferring
   assert.equal(multi.find('a').length + multi.find('img').length, 0);
 });
 
+test('a shared assumption remains a hypothesis, with both claims and a test, never a source or vote', () => {
+  const content = '## 当前建议与条件\n先确认活动日期。\n\n## 下一步\n- 核对两个时段的价格';
+  const detail = {by:'甲',about:'乙',own_claim:'租一整天',peer_claim:'租一天',premise:'必须一次办完？',
+    alternative:'可以分两次开会',test:'<img src=x> 两组能否分开到场？',effect:'若能错峰则分场'};
+  const decision = {discussion_mode:'deep', discussion_checks:{shared:[detail]},
+    summary:{recommendation:'先确认活动日期。',basis:[{status:'inference',text:'这是估算结果'}],
+      unknowns:['会场可否拆分？'],conditions:['允许错峰'],next_steps:['核对两个时段的价格']},
+    participants:[{id:'p1',label:'甲'}, {id:'p2',label:'乙'}], final_opinions:[]};
+  const view = render(content, decision).find('dl')[0];
+  assert.deepEqual(view.find('dt').map(e => e.textContent), ['模型推断','可能的盲区','尚待核实','成立条件','下一步']);
+  assert.equal(view.find('img').length + view.find('a').length, 0);
+  assert.ok(view.find('summary')[0].textContent.includes('必须一次办完？'));
+  const items = view.find('div').map(el => el.textContent).join(' ');
+  for (const phrase of ['租一整天','租一天','分两次开会','若能错峰','<img src=x>']) assert.ok(items.includes(phrase));
+  decision.final_opinions = [{participant:'p1',stance:'support',subject:'分场',reason:'可以错峰'},
+    {participant:'p2',stance:'oppose',subject:'分场',reason:'场地只能连租'}];
+  const titles = () => render(content, decision).find('dl')[0].find('dt').map(e => e.textContent);
+  assert.ok(titles().includes('意见分歧'));
+  decision.final_opinions[1].subject = '增加预算';
+  assert.ok(!titles().includes('意见分歧'));
+  decision.short_delivery = true;
+  decision.discussion_checks.missing = ['乙'];
+  const short = render(content, decision);
+  assert.equal(short.find('dl').length, 0);
+  assert.ok(short.find('p').some(p => p.textContent.includes('缺少成员复评')));
+});
+
 test('the tally keeps distinct and unspecified proposals apart and counts only final opinions', () => {
   const participants = ['甲','乙','丙','丁'].map(label => ({id:label, label}));
   const final_opinions = [

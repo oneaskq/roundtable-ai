@@ -59,6 +59,101 @@ function setup({loseAck = false, beforeResponse, formatCheck = () => ({requested
 const workbookGoal = '生成一份 XLSX 工作簿';
 const csvOffer = {requested_formats:['XLSX'], replacement_formats:['CSV'], replacement_goal:'生成一份 CSV 表格'};
 
+test('automatic mode makes a local suggestion without posting, with explicit overrides before confirmation', async () => {
+  for (const [question, suggestion, mode] of [
+    ['你好！', 'a', 'quick'], ['今天晚上吃什么？', 'a', 'quick'],
+    ['请帮我润色这句话，明天见。', 'a', 'quick'],
+    ['你们分别评估两份工作。', 'team', 'roundtable'],
+    ['这句话里有什么逻辑漏洞？', 'deep', 'deep'],
+    ['请帮我检查这个判断里默认了哪些前提，有什么证据能推翻它？', 'deep', 'deep'],
+    ['什么是投资风险？请联网核实。', 'team', 'roundtable'],
+    ['@Kimi 说说你的意见', 'auto', undefined],
+  ]) {
+    const f = setup();
+    f.$('#message-input').value = question;
+    await f.submit();
+    assert.deepEqual(f.posts, []);
+    assert.equal(f.$('#consent-audience').value, suggestion, question);
+    if (mode === 'quick') {
+      assert.match(f.$('#ai-consent-text').textContent, /只调用该成员 1 次/);
+      assert.doesNotMatch(f.$('#ai-consent-text').textContent, /14 次/);
+    }
+    await f.confirm();
+    assert.equal(f.choices[0].mode, mode);
+    assert.equal(f.choices[0].audience, mode === 'quick' ? 'member' : mode ? 'team' : 'auto');
+  }
+  const f = setup();
+  f.state.discussionMode = 'deep';
+  f.$('#message-input').value = '你好';
+  await f.submit();
+  const picker = f.$('#consent-audience');
+  assert.equal(picker.value, 'deep');
+  assert.match(f.$('#ai-consent-text').textContent, /共同忽略的前提/);
+  picker.value = 'b';
+  picker.listeners.change();
+  assert.doesNotMatch(f.$('#ai-consent-text').textContent, /共同忽略|14 次/);
+  await f.confirm();
+  assert.equal(f.choices[0].mode, 'quick');
+  assert.equal(f.choices[0].memberId, 'b');
+});
+
+test('saved materials and follow-ups keep a team suggestion, short text does not preauthorize a call', async () => {
+  const {discussionChoice} = setup().context.window.RoundtableDelivery;
+  for (const options of [{materials:true}, {followup:true}]) {
+    assert.equal(discussionChoice('请帮我改写原文', 'auto', options).mode, 'roundtable');
+  }
+  assert.equal(discussionChoice('请帮我'.repeat(46)).mode, 'roundtable');
+  assert.equal(discussionChoice('@Kimi 找出盲点', 'roundtable').mode, 'roundtable');
+  assert.equal(discussionChoice('找盲点', 'quick').mode, 'quick');
+});
+
+test('one-round settings restore only to the same owner, conversation, task and run, then expire on acceptance', async () => {
+  const f = setup(), c = f.context;
+  f.state.tasks = [{id:'t', status:'waiting'}];
+  f.state.conversation = {id:'A'};
+  Object.assign(f.state, {roundSourcesOnly:true, pauseMemory:true, discussionMode:'deep'});
+  c.rememberRoundOptions();
+  f.state.conversation = {id:'B'};
+  c.restoreRoundOptions();
+  assert.equal(f.state.roundSourcesOnly, false);
+  assert.equal(f.state.pauseMemory, false);
+  assert.equal(f.state.discussionMode, 'auto');
+  f.state.user = {id:'user2'};
+  f.state.conversation = {id:'A'};
+  c.restoreRoundOptions();
+  assert.equal(f.state.pauseMemory, false);
+  f.state.user = {id:'user1'};
+  f.state.tasks[0].runs = [{id:'different'}];
+  c.restoreRoundOptions();
+  assert.equal(f.state.roundSourcesOnly, false);
+  f.state.tasks[0].runs = [];
+  c.restoreRoundOptions();
+  assert.equal(f.state.pauseMemory, true);
+  assert.equal(f.state.roundSourcesOnly, true);
+  assert.equal(f.state.discussionMode, 'deep');
+  await f.submit();
+  await f.confirm();
+  const sent = [];
+  Object.assign(c, {
+    AbortController, setTimeout, clearTimeout, replyContextCurrent: () => true, scheduleReplyPoll() {},
+    rememberSubmission:()=>true, forgetSubmission() {}, clearReplyMonitoring() {},
+    api: async (_url, {body}) => { sent.push(body); return {task:{id:'t'},run:{id:'accepted'},queued:true}; },
+  });
+  vm.runInContext(section('async function requestReply(', 'async function checkPendingSubmission('), c);
+  await c.requestReply(false, null, f.choices[0]);
+  assert.equal(sent[0].discussion_mode, 'deep');
+  assert.equal(sent[0].expected_max_calls, 14);
+  assert.equal(sent[0].round_audience, 'team');
+  assert.equal(sent[0].round_sources_only, true);
+  assert.equal(sent[0].pause_memory, true);
+  assert.equal(f.state.roundSourcesOnly, false);
+  assert.equal(f.state.pauseMemory, false);
+  assert.equal(f.state.discussionMode, 'auto');
+  f.state.tasks[0].runs = [];
+  c.restoreRoundOptions();
+  assert.equal(f.state.roundSourcesOnly, false);
+});
+
 test('a conversational style command uses the provided grammar and skips consent at any budget', async () => {
   // Django renders the grammar on the composer. The submit handler must use
   // it even if an active task is waiting or the hourly allowance is exhausted.
@@ -151,6 +246,7 @@ test('choosing one model authorizes one call and shows only comparable past usag
   assert.equal(sent[0].expected_max_calls, 1);
   assert.equal(sent[0].round_audience, 'member');
   assert.equal(sent[0].direct_member_id, 'b');
+  assert.equal(sent[0].discussion_mode, 'quick');
 });
 
 test('an unavailable output requires an explicit alternative and fresh cost consent', async () => {

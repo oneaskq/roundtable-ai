@@ -69,10 +69,15 @@ test('starting from a project sets the project before materials and the new draf
   const draftApi = context.api;
   context.api = (url, options) => url === '/api/projects'
     ? {projects: [{id: 'selected-project', title: '预算'}]} : draftApi(url, options);
+  Object.assign(context.state, {roundSourcesOnly:true, pauseMemory:true, discussionMode:'quick'});
+  vm.runInContext(source.slice(source.indexOf('function resetRoundOptions('), source.indexOf('function roundOptionsKey(')), context);
   vm.runInContext(source.slice(source.indexOf('function newConversation('), source.indexOf('function hideArtifacts(')), context);
   vm.runInContext(source.slice(source.indexOf('function createProject('), source.indexOf('async function memoriesPage(')), context);
   await context.projectsPage();
   startConversation();
+  assert.equal(context.state.pauseMemory, false);
+  assert.equal(context.state.roundSourcesOnly, false);
+  assert.equal(context.state.discussionMode, 'auto');
   assert.equal(firstMaterialsProject, 'selected-project');
   await context.composerDrafts.flushAll();
   assert.equal(rows.get('new').project_id, 'selected-project');
