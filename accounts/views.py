@@ -254,6 +254,9 @@ def register(request):
                     return error("请核对受邀邮箱和邀请码。邀请码仅可使用一次，失效后请联系邀请人。", 403,
                                  code="invalid_invite")
             user = User.objects.create_user(email, password, display_name=display_name)
+            if settings.INVITED_TRIAL:
+                from workspace.models import DataPolicy
+                DataPolicy.objects.create(user=user, cross_chat_memory=False)
     except IntegrityError:
         return error("此邮箱已注册，请登录或恢复账号。", 409)
     start_session(request, user, verified=False)

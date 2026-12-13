@@ -122,6 +122,15 @@ test('model-settings page lets users switch to personal keys only after verifyin
   await retestBtn.listeners.click[0]();
   assert.equal(apiCalls.some((c) => c.url.endsWith('/verify') && c.opts.body.confirm_cost === true), true);
 
+  Object.assign(mockData, {personal_only:true, mode:'personal'});
+  const trial = collectButtons(await ui.renderPage());
+  assert.ok(!trial.some(b => b.textContent.includes('服务器默认')));
+  assert.ok(trial.some(b => b.textContent === '回到圆桌讨论'));
+  Object.assign(mockData, {personal_team_ready:false, personal_ready_count:1, connections:mockData.connections.slice(0,1)});
+  const incomplete = collectButtons(await ui.renderPage());
+  assert.ok(incomplete.some(b => b.textContent === '先保存问题'));
+  assert.ok(!incomplete.some(b => b.textContent === '回到圆桌讨论'));
+
   delete global.document;
   delete global.window;
 });
@@ -155,6 +164,10 @@ test('auth registration policy hides signup when closed and requires invite code
   ctx.setAuthMode('register');
   assert.equal($('#auth-invite-field').hidden, false);
   assert.equal($('#auth-invite').required, true);
+  state.invitedTrial = true;
+  ctx.setAuthMode('register');
+  assert.match($('#auth-description').textContent, /受邀邮箱和一次性邀请码/);
+  assert.match($('#auth-description').textContent, /两个不同服务商/);
 
   // Open mode keeps invite input hidden even in register mode.
   ctx.applyRegistrationPolicy('open');

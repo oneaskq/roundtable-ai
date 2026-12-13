@@ -7,7 +7,7 @@
   <meta name="color-scheme" content="light">
   <meta name="theme-color" content="#ffffff">
   <meta name="referrer" content="no-referrer">
-  <title>圆桌 · 把目标交给团队</title>
+  <title>圆桌 · 看清依据，自己判断</title>
   <link rel="stylesheet" href="{% static 'app.css' %}?v=0.30.0">
   <link rel="icon" type="image/svg+xml" href="{% static 'favicon.svg' %}">
   <link rel="stylesheet" href="{% static 'report-followup.css' %}?v=0.31.0">
@@ -19,7 +19,7 @@
   <script src="{% static 'discussion-presentation.js' %}?v=0.30.0" defer></script>
   <script src="{% static 'delivery-intent.js' %}?v=0.25.1" defer></script>
   <script src="{% static 'conversation-outline.js' %}?v=1" defer></script>
-  <script src="{% static 'model-settings.js' %}?v=0.28.1" defer></script>
+  <script src="{% static 'model-settings.js' %}?v=0.32.0" defer></script>
   <script src="{% static 'composer-drafts.js' %}?v=1" defer></script>
   <script src="{% static 'app.js' %}?v=0.32.0" defer></script>
 </head>
@@ -46,7 +46,7 @@
           <circle cx="110" cy="110" r="92"/>
         </svg>
       </div>
-      <div class="story-footer"><span class="status-dot" aria-hidden="true"></span><span>本地运行 · 账号数据独立隔离</span></div>
+      <div class="story-footer"><span class="status-dot" aria-hidden="true"></span><span>{% if invited_trial %}受邀试用 · 使用你的模型密钥{% else %}本地运行 · 账号数据独立隔离{% endif %}</span></div>
     </section>
     <section class="auth-panel">
       <div class="auth-card">
@@ -79,8 +79,8 @@
         <div class="auth-aux">
           <button type="button" id="auth-back" class="text-button" hidden>返回登录</button>
         </div>
-        <p id="register-note" class="form-note" hidden>密码至少 12 位。每个账号拥有独立的数据空间。</p>
-        <p class="auth-footnote">圆桌 · 本地内测</p>
+        <p id="register-note" class="form-note" hidden>密码至少 12 位。{% if invited_trial %}讨论记录保存在网站上。新账号默认关闭跨对话记忆，可在个人记忆中开启。{% else %}每个账号拥有独立的数据空间。{% endif %}</p>
+        <p class="auth-footnote">圆桌 · {% if invited_trial %}受邀试用{% else %}本地内测{% endif %}</p>
       </div>
     </section>
   </main>
@@ -203,9 +203,9 @@
                     <summary>模型连接设置</summary>
                     <div class="connection-content">
                       <p id="connection-summary">正在读取团队状态。</p>
-                      <p>你可以在网页里直接填写并测试自己的 API 密钥（不消耗服务器共享额度），也可以使用管理员配好的默认模型。</p>
+                      <p>{% if invited_trial %}连接两个不同的模型服务商，使用你的 API 密钥讨论。测试和讨论可能由服务商计费。{% else %}你可以在网页里直接填写并测试自己的 API 密钥（不消耗服务器共享额度），也可以使用管理员配好的默认模型。{% endif %}</p>
                       <div class="connection-actions"><button type="button" id="open-model-settings" class="button primary">在网页里配置我的密钥</button><button type="button" id="refresh-connection" class="button">刷新成员状态</button></div>
-                      <details class="terminal-setup"><summary>本机自建部署的脚本配置方式</summary>
+                      {% if not invited_trial %}<details class="terminal-setup"><summary>本机自建部署的脚本配置方式</summary>
                         <p>在运行圆桌的电脑上，打开「打开圆桌.cmd」所在文件夹：</p>
                         <ol class="connection-steps">
                           <li>双击 <code>配置模型.cmd</code>，分别保存至少两位不同成员的模型连接。</li>
@@ -216,7 +216,7 @@
                         <code>.venv314/bin/python manage.py configure_model --provider deepseek</code>
                         <code>.venv314/bin/python manage.py verify_model --provider deepseek --interactive</code>
                         <code>.venv314/bin/python manage.py configure_team --interactive</code>
-                      </details>
+                      </details>{% endif %}
                       <p id="connection-refresh-result" role="status"></p>
                     </div>
                   </details>

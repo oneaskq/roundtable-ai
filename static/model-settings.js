@@ -162,7 +162,9 @@
       const reload = () => switchView("models");
       const byProvider = new Map((data.connections || []).map((item) => [item.provider, item]));
       const nodes = [
-        heading("模型与密钥", "平时可以直接用服务器配好的默认 AI，也可以填自己的 API 密钥（用自己的密钥不消耗服务器共享额度）。"),
+        heading("模型与密钥", data.personal_only
+          ? "用两个不同服务商的 API 密钥组成圆桌。分别填写、保存并测试连接，费用由服务商向你收取。"
+          : "平时可以直接用服务器配好的默认 AI，也可以填自己的 API 密钥（用自己的密钥不消耗服务器共享额度）。"),
       ];
 
       // 1. Mode switch & roster card
@@ -208,7 +210,12 @@
       );
       if (usingPersonal || data.personal_ready_count < 2) usePersonalBtn.disabled = true;
 
-      const modeCardChildren = [
+      const modeCardChildren = data.personal_only ? [
+        row(data.personal_team_ready ? "圆桌已就绪" : `已连通 ${data.personal_ready_count} 个服务商`,
+          data.personal_team_ready ? "回到圆桌，写下问题并确认参与成员。" : data.personal_hint,
+          button(data.personal_team_ready ? "回到圆桌讨论" : "先保存问题", () => switchView("roundtable"),
+            data.personal_team_ready ? "button primary" : "button")),
+      ] : [
         row("服务器默认模型", serverDesc, useServerBtn),
         row("我自己的 API 密钥", personalDesc, usePersonalBtn),
       ];
@@ -234,7 +241,7 @@
               `${conn.provider_label} · ${conn.model}`,
             ]);
           })),
-          button("保存组合并启用我的密钥", async () => {
+          button(data.personal_only ? "保存成员组合" : "保存组合并启用我的密钥", async () => {
             const selected = Array.from(chosenSet);
             if (selected.length < 2 || selected.length > 3) {
               showToast("请选择 2 至 3 个不同的已连通服务商。", true);
@@ -313,7 +320,7 @@
       });
 
       nodes.push(el("section", { class: "card" }, providerRows));
-      nodes.push(notice("安全说明：你填写的密钥会加密保存，仅用于你的账号发起对话，页面不会再次显示完整密钥；注销账号时会自动彻底清除。"));
+      nodes.push(notice("密钥由圆桌加密保存，调用模型时由服务端解密。保存后只显示末尾几位。可在这里删除，也可到服务商后台撤销。请勿把密钥贴进讨论。"));
       return nodes;
     }
 

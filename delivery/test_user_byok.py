@@ -314,11 +314,16 @@ class UserBYOKTests(TestCase):
         # Shared server global budget MUST remain untouched at 1!
         self.assertEqual(GlobalRequestBudget.objects.get(key=GlobalRequestBudget.SERVER_DEFAULT_KEY).attempts, 1)
 
-        # Meanwhile Bob (still in server mode) is blocked by the exhausted shared global cap.
+        # Bob has not configured a model. In the trial he also has no server fallback.
         self.client.force_login(self.bob)
         bob_caps = self.client.get('/api/capabilities').json()
-        self.assertEqual(bob_caps['key_source'], 'server')
-        self.assertEqual(bob_caps['hourly_budget']['remaining'], 0)
+        if bob_caps['personal_only']:
+            self.assertEqual(bob_caps['key_source'], 'personal')
+            self.assertFalse(bob_caps['team']['decision_ready'])
+            self.assertEqual(bob_caps['hourly_budget']['remaining'], RequestBudget.HOURLY_LIMIT)
+        else:
+            self.assertEqual(bob_caps['key_source'], 'server')
+            self.assertEqual(bob_caps['hourly_budget']['remaining'], 0)
 
     @override_settings(GLOBAL_HOURLY_REQUEST_LIMIT=1)
     def test_single_model_respond_uses_personal_key_without_touching_global_budget(self):

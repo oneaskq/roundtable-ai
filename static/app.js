@@ -267,6 +267,11 @@ function setAuthMode(mode) {
   state.mode = mode; $("#tab-login").classList.toggle("active", mode === "login"); $("#tab-register").classList.toggle("active", mode === "register");
   $("#auth-heading").textContent = ({ login: "欢迎回来", register: "留一个位置给想法", recover: "找回密码", reset: "设置新密码" })[mode];
   $("#auth-description").textContent = ({ login: state.registrationMode === "closed" ? "继续你的想法与项目。当前未开放自助注册，如需账号请联系管理员。" : "继续你的想法与项目。", register: state.registrationMode === "invite" ? "输入管理员提供的邀请码，创建你的圆桌账号。" : "创建属于你的圆桌空间。", recover: state.recoveryScope === "this_computer" ? "输入账号邮箱，并在这台电脑上打开收到的链接。" : "输入账号邮箱，我们会发送恢复链接。", reset: "设置新密码后，请重新登录。" })[mode];
+  if (state.invitedTrial && ordinary && state.registrationMode === "invite") {
+    $("#auth-description").textContent = mode === "register"
+      ? "填写受邀邮箱和一次性邀请码。讨论需要两个不同服务商的 API 密钥，模型费用由服务商向你收取。"
+      : "已获邀请？首次使用请选「创建账号」，准备好受邀邮箱和邀请码。";
+  }
   $("#auth-tabs").hidden = !ordinary; $("#auth-form").hidden = !ordinary;
   $("#auth-forgot").hidden = mode !== "login"; $("#auth-back").hidden = ordinary;
   $("#recovery-request-form").hidden = mode !== "recover"; $("#recovery-confirm-form").hidden = mode !== "reset";
@@ -285,6 +290,7 @@ async function useAuth(data) {
   if (state.user?.id !== data.user?.id) composerDrafts.reset();
   state.authVersion++; state.auth = data; state.user = data.user; state.recoveryScope = data.recovery_scope || null;
   if (data.registration_mode) state.registrationMode = data.registration_mode;
+  state.invitedTrial = Boolean(data.invited_trial);
   if (!data.authenticated) { showAuth(); setAuthMode("login"); return; }
   state.participantSelection = null;
   state.roundSourcesOnly = false;
@@ -301,6 +307,7 @@ async function useAuth(data) {
   $("#user-name").textContent = data.user.display_name || "我的账号"; $("#user-email").textContent = data.user.email || "";
   $("#user-avatar").textContent = (data.user.display_name || data.user.email || "你").slice(0, 1).toUpperCase();
   $("#auth-password").value = ""; $("#auth-code").value = "";
+  if ($("#auth-invite")) $("#auth-invite").value = "";
   if (isMfaBlocked()) { await switchView("security"); return; }
   $("#message-input").disabled = true;
   await composerDrafts.load();
@@ -527,6 +534,7 @@ function renderModelControls() {
     ? (names.length ? "已就绪 · " + names.join("、") + " · 去配置" : "配置圆桌成员")
     : (names.length ? "本轮成员 · " + names.join("、") : "选择讨论成员");
   if ($("#composer-options-label")) $("#composer-options-label").textContent = names.length ? names.join(" · ") : "讨论成员";
+  if (state.invitedTrial && needsModelSetup()) $("#home-team-settings").textContent = "连接我的模型";
   $("#starter-prompts").hidden = Boolean($("#message-input").value || $("#message-input").disabled || state.activeSave);
   const scope = $("#round-sources-only");
   scope.parentElement.hidden = state.deliveryMode !== "text";
@@ -1491,7 +1499,7 @@ function renderInterjectionControls() {
   const closed = !open && !["completed", "failed", "needs_review"].includes(run.status);
   const sending = state.teamChatSending.has(run.id);
   const input = $("#message-input");
-  input.placeholder = open ? "随时补充信息，或向团队提问…" : closed ? "这条补充属于已停止的讨论…" : "把这条补充留给下一轮…";
+  input.placeholder = open ? "补充信息，或向团队提问…" : closed ? "这条补充属于已停止的讨论…" : "把这条补充留给下一轮…";
   input.maxLength = 2000;
   const recipient = select.value ? "发送给 " + providerName(select.value) : "发送补充给全体";
   const label = open ? recipient : closed ? "核对这条补充" : "保存给下一轮";
@@ -1500,7 +1508,7 @@ function renderInterjectionControls() {
   $("#send-message").title = label;
   $("#send-label").textContent = sending ? "发送中…" : label;
   $("#send-message").disabled = sending || Boolean(state.activeSave) || !input.value.trim();
-  $("#availability-text").textContent = open ? "讨论进行中，随时可以补充。" : closed ? "原轮次已停止，可以核对是否已送达。" : "本轮已结束，这条补充将留给下一轮。";
+  $("#availability-text").textContent = open ? "补充会交给后续发言的成员。收尾时可能需要确认更新建议。" : closed ? "原轮次已停止，可以核对是否已送达。" : "本轮已结束，这条补充将留给下一轮。";
   if (run.status === "running" && run.decision?.phase === "synthesis") {
     input.placeholder = "补充最新条件…";
     $("#availability-text").textContent = "正在生成建议。此时补充可能需要确认再次调用模型，剩余次数不足时将留给下一轮。";
@@ -2170,7 +2178,7 @@ function renderConsentCost() {
     ? `${select.value === "auto" ? "单独点名只调用 1 次。" : ""}全队讨论最多调用 ${deliveryLimit()} 次。${state.roundSourcesOnly ? "本轮仅使用对话和选定资料，不联网检索。" : "需要查证时会自动检索公开关键词。"}`
     : `${state.deliveryMode === "files" ? "本轮将制作可下载的文件，支持 Markdown、纯文本、CSV、JSON、网页和源码。" : ""}每轮最多调用 ${deliveryLimit()} 次。`;
   const names = member ? `${providerName(member.provider)} · ${member.model}` : modelName();
-  const keyNote = state.capabilities?.key_source === "personal" ? "当前使用你的个人 API 密钥（不消耗服务器共享额度）。" : "当前连接未提供本轮报价，费用以服务商账单为准。";
+  const keyNote = state.capabilities?.key_source === "personal" ? "使用你的个人 API 密钥，实际费用以各服务商账单为准。" : "当前连接未提供本轮报价，费用以服务商账单为准。";
   const memoryNote = pauseRoundMemory() ? "本轮暂停读取和学习个人记忆。" : "开启跨对话记忆时，还会收到相关的个人记忆。";
   $("#ai-consent-text").textContent = `${cost}参与成员：${names}。模型会收到本次对话、相关成果和成员回复${materials}。${memoryNote}${keyNote}`;
   const selected = member ? [member] : selectedMembers();
@@ -2292,6 +2300,10 @@ $("#refresh-connection").addEventListener("click", () => busy($("#refresh-connec
 }));
 function openTeamSettings() {
   const setup = needsModelSetup();
+  if (setup && state.invitedTrial) {
+    void switchView("models");
+    return;
+  }
   $("#composer-options").open = true;
   $("#connection-help").open = setup;
   const target = setup ? $("#connection-help > summary") : $("#participant-options input:not(:disabled)");
@@ -2510,5 +2522,5 @@ sourcesUI = window.RoundtableSources?.create({api,
     if (state.resetLink) { showAuth(); setAuthMode("reset"); $("#recovery-password").focus(); }
     else await useAuth(auth);
   }
-  catch (error) { showAuth(); $("#auth-error").textContent = error.message || "无法连接本地服务，请稍后重试。"; $("#auth-error").hidden = false; }
+  catch (error) { showAuth(); $("#auth-error").textContent = error.message || "暂时无法连接圆桌，请稍后重试。"; $("#auth-error").hidden = false; }
 })();

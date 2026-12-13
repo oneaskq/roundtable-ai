@@ -33,6 +33,7 @@ class TrialInvitationTests(TestCase):
         self.assertEqual(self.register(code, email='wrong@example.org').status_code, 403)
         self.assertEqual(self.register(code, password='weak').status_code, 400)
         self.assertEqual(self.register(' ' + code + ' ').status_code, 201)
+        self.assertFalse(self.client.get('/api/memories').json()['enabled'])
         self.assertEqual(TrialInvitation.objects.get().token_hash, '')
         self.client.logout()
         self.assertEqual(self.register(code).status_code, 403)
@@ -74,3 +75,11 @@ class TrialInvitationTests(TestCase):
                 with self.assertRaises(CommandError):
                     call_command('invite_trial', self.email, stdout=StringIO())
         self.assertEqual(self.register(code).status_code, 201)
+
+    def test_trial_page_communicates_data_use_without_local_setup(self):
+        response = self.client.get('/')
+        self.assertContains(response, '受邀试用')
+        self.assertContains(response, '新账号默认关闭跨对话记忆')
+        self.assertNotContains(response, '配置模型.cmd')
+        self.assertNotContains(response, '本地内测')
+        self.assertNotContains(response, '管理员配好的默认模型')
