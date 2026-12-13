@@ -1243,6 +1243,9 @@ body > .site-filing {
 .mode-name { font-size: 15px; font-weight: 500; overflow-wrap: anywhere; }
 .mode-detail { color: var(--muted); font-size: 13px; line-height: 18px; }
 .picker-divider { height: 1px; margin: 5px 10px; background: var(--line); }
+.mode-menu .team-popover { display: contents; }
+.picker-back { min-height: 36px; gap: 8px; font-weight: 500; }
+.picker-back .picker-forward { margin: 0; transform: rotate(135deg); }
 .mode-menu.compact { width: min(182px, 100vw - 20px); border-radius: 16px; box-shadow: var(--panel-shadow); }
 .mode-menu.compact .mode-row { min-height: 36px; padding: 7px 8px; border-radius: 10px; }
 .mode-menu.compact .mode-copy { display: flex; gap: 0; align-items: baseline; white-space: nowrap; }

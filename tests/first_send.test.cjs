@@ -46,7 +46,7 @@ function setup({loseAck = false, beforeResponse, formatCheck = () => ({requested
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../static/delivery-intent.js'), 'utf8'), c);
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../static/mode-picker.js'), 'utf8'), c);
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../static/answer-review.js'), 'utf8'), c);
-  c.modePicker = {set: noop, close: noop};
+  c.modePicker = {set: noop, close: noop, closeFor: noop};
   vm.runInContext(section('function deliveryLimit(', 'function providerName('), c);
   vm.runInContext(section('function hasTeamConsent()', 'function renderParticipantOptions('), c);
   vm.runInContext(section('function closeAiConsent()', 'const composerDrafts ='), c);

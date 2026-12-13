@@ -49,3 +49,64 @@ test("the panel avoids the trigger and stays in the visible area, including the 
     }
   }
 });
+
+test("both composer panes line up with the same edge and respect viewport panning", () => {
+  const area = {left:100, top:210, width:420, height:440};
+  const rect = {left:300, right:470, top:250, bottom:286};
+  const compact = picker.geometry(rect, area, 235, true);
+  const models = picker.geometry(rect, area, 335, true, false);
+  assert.equal(compact.left + compact.width, rect.right);
+  assert.equal(models.left + models.width, rect.right);
+  assert.equal(compact.top, models.top);
+  assert.ok(models.width > compact.width);
+  for (const top of [-350, 122, 600, 1300]) {
+    for (const height of [165, 587]) {
+      const box = picker.geometry({...rect, top, bottom:top + 36}, area, height, true, false);
+      assert.ok(box.top >= area.top + 10);
+      assert.ok(box.top + Math.min(height, box.maxHeight) <= area.top + area.height - 10);
+    }
+  }
+});
+
+test("model choices stay at the composer while consent is invalidated and go back to the header on close", () => {
+  const noop = () => {};
+  const ctx = {window: {innerWidth:900, innerHeight:700, addEventListener:noop}, document:{addEventListener:noop}};
+  vm.runInNewContext(file("static/mode-picker.js"), ctx);
+  const api = ctx.window.RoundtablePicker;
+  function el(tag, attrs = {}, children = []) {
+    const classes = new Set();
+    return {tag, attrs, children, events:{}, style:{}, scrollHeight:250,
+      classList:{toggle:(key, yes)=>yes ? classes.add(key) : classes.delete(key),
+        remove:key=>classes.delete(key), contains:key=>classes.has(key)},
+      setAttribute(k, v) { attrs[k] = String(v); }, getAttribute:k=>String(attrs[k]),
+      append(...nodes) { for (const node of nodes) node.parentElement = this; this.children.push(...nodes); },
+      replaceChildren(...nodes) { this.children = nodes; for (const node of nodes) node.parentElement = this; },
+      addEventListener(k, fn) { this.events[k] = fn; }, focus() { ctx.document.activeElement = this; },
+      getBoundingClientRect:()=>({top:140,bottom:176,left:500,right:568,width:68,height:36}),
+      querySelector:key=>key === ".mode-current" ? {} : null, closest:()=>null};
+  }
+  const panel = el("div"), button = el("button"), home = el("details"), models = el("div");
+  button.id = "discussion-mode";
+  button.value = "auto";
+  home.append(models);
+  const ui = api.create({el, panel, models});
+  ui.set(button, "回答方式", api.modes(3), "A + B + C");
+  button.events.click();
+  panel.children.at(-1).events.click();
+  assert.equal(models.parentElement, panel);
+  assert.equal(panel.attrs.role, "dialog");
+  ui.closeFor(el("button"));
+  ui.set(button, "回答方式", api.modes(1), "B");
+  assert.equal(panel.hidden, false);
+  assert.equal(models.parentElement, panel);
+  panel.children[0].events.click();
+  assert.equal(models.parentElement, home);
+  assert.equal(panel.attrs.role, "menu");
+  assert.equal(panel.children.filter(row => row.disabled).length, 2);
+  panel.children.at(-1).events.click();
+  ui.close(true);
+  assert.equal(models.parentElement, home);
+  assert.equal(button.attrs["aria-expanded"], "false");
+  assert.equal(button.attrs["aria-haspopup"], "menu");
+  assert.equal(ctx.document.activeElement, button);
+});

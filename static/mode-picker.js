@@ -34,27 +34,37 @@
 
   // Fixed positioning outside scroll containers also works after the software
   // keyboard opens. Prefer the space below the anchor when both sides fit.
-  function geometry(rect, viewport, naturalHeight, alignEnd) {
+  function geometry(rect, viewport, naturalHeight, alignEnd, compact = alignEnd) {
     const gap = 6, margin = 10;
-    const width = Math.max(0, Math.min(alignEnd ? 182 : 280, viewport.width - margin * 2));
+    const width = Math.max(0, Math.min(compact ? 182 : 280, viewport.width - margin * 2));
     const x = alignEnd ? rect.right - width : rect.left;
     const left = Math.max(viewport.left + margin, Math.min(x, viewport.left + viewport.width - margin - width));
     const above = rect.top - viewport.top - margin - gap;
     const below = viewport.top + viewport.height - rect.bottom - margin - gap;
     const up = below < naturalHeight && above > below;
-    const maxHeight = Math.max(0, up ? above : below);
-    const top = up ? rect.top - Math.min(naturalHeight, maxHeight) - gap : rect.bottom + gap;
+    const maxHeight = Math.max(0, Math.min(viewport.height - 2 * margin, up ? above : below));
+    const height = Math.min(naturalHeight, maxHeight);
+    const y = up ? rect.top - height - gap : rect.bottom + gap;
+    const top = Math.max(viewport.top + margin, Math.min(y, viewport.top + viewport.height - margin - height));
     return {left, top, width, maxHeight};
   }
 
-  function create({el, panel, avatar, chooseModels}) {
+  function create({el, panel, avatar, models}) {
     let anchor = null;
+    // Both entry points use the same fieldset, change handlers and constraints.
+    const modelHome = models.parentElement;
+    const choosingModels = () => models.parentElement === panel;
     const bindings = new Map();
     function close(restore = false) {
       if (!anchor) return;
       const previous = anchor;
       anchor = null;
       panel.hidden = true;
+      if (choosingModels()) {
+        modelHome.append(models);
+        previous.setAttribute("aria-haspopup", "menu");
+        panel.setAttribute("role", "menu");
+      }
       panel.replaceChildren();
       previous.setAttribute("aria-expanded", "false");
       if (restore) previous.focus({preventScroll: true});
@@ -66,8 +76,29 @@
       const viewport = window.visualViewport;
       const area = {left: viewport?.offsetLeft || 0, top: viewport?.offsetTop || 0,
         width: viewport?.width || window.innerWidth, height: viewport?.height || window.innerHeight};
-      const size = geometry(rect, area, panel.scrollHeight + 2, anchor.id === "discussion-mode");
+      const size = geometry(rect, area, panel.scrollHeight + 2, anchor.id === "discussion-mode", panel.classList.contains("compact"));
       for (const [key, px] of Object.entries(size)) panel.style[key] = px + "px";
+    }
+    function backToModes() {
+      const button = anchor;
+      close();
+      open(button);
+    }
+    function showModels() {
+      const back = el("button", {class: "mode-row picker-back", type: "button", "aria-label": "返回回答方式"}, [
+        el("span", {class: "picker-forward", "aria-hidden": "true"}), "回答方式",
+      ]);
+      back.addEventListener("click", backToModes);
+      anchor.setAttribute("aria-haspopup", "dialog");
+      panel.setAttribute("role", "dialog");
+      panel.setAttribute("aria-label", "选择模型");
+      panel.classList.remove("compact");
+      panel.style.width = "";
+      panel.style.maxHeight = "";
+      panel.replaceChildren(back, models);
+      panel.scrollTop = 0;
+      place();
+      back.focus({preventScroll:true});
     }
     function open(button, last = false) {
       if (anchor === button) return close(true);
@@ -109,7 +140,8 @@
           el("span", {class: "picker-forward", "aria-hidden": "true"}),
         ]);
         footer.title = current.roster;
-        footer.addEventListener("click", () => { close(); chooseModels(); });
+        footer.setAttribute("aria-haspopup", "dialog");
+        footer.addEventListener("click", showModels);
         panel.append(el("div", {class: "picker-divider", role: "separator"}), footer);
       }
       panel.hidden = false;
@@ -131,23 +163,33 @@
       }
       const current = {title, options, roster};
       if (anchor === button && (button.disabled || button.closest("[hidden]") ||
-          JSON.stringify(current) !== JSON.stringify(bindings.get(button)))) close();
+          (!choosingModels() && JSON.stringify(current) !== JSON.stringify(bindings.get(button))))) close();
       bindings.set(button, current);
       const selected = options.find(row => row.value === button.value);
       button.querySelector(".mode-current").textContent = selected?.label || title;
       button.setAttribute("aria-label", title + "，" + (selected?.label || "请选择"));
       button.title = selected?.detail || title;
+      if (anchor === button && choosingModels()) place();
     }
 
     panel.addEventListener("keydown", event => {
       if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
+      const rows = [...panel.querySelectorAll("button:enabled, input:enabled")];
+      const i = rows.indexOf(document.activeElement);
+      if (event.key === "ArrowRight" && event.target.closest(".mode-models")) {
+        event.preventDefault();
+        return showModels();
+      }
+      if (event.key === "ArrowLeft" && choosingModels()) {
+        event.preventDefault();
+        return backToModes();
+      }
       if (event.key === "Escape" || event.key === "Tab") {
+        if (event.key === "Tab" && choosingModels() && (event.shiftKey ? i > 0 : i < rows.length - 1)) return;
         if (event.key === "Escape") event.preventDefault();
         event.stopPropagation();
         return close(true);
       }
-      const rows = [...panel.querySelectorAll("button:enabled")];
-      const i = rows.indexOf(document.activeElement);
       const next = {ArrowDown: i + 1, ArrowUp: i - 1, Home: 0, End: rows.length - 1}[event.key];
       if (typeof next !== "number") return;
       event.preventDefault();
@@ -164,7 +206,10 @@
     window.addEventListener("resize", place);
     window.visualViewport?.addEventListener("resize", place);
     window.visualViewport?.addEventListener("scroll", place);
-    return {set, close, place};
+    function closeFor(button) {
+      if (anchor === button) close();
+    }
+    return {set, close, closeFor, place};
   }
   window.RoundtablePicker = {modes, audience, geometry, create};
 })();

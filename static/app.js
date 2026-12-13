@@ -176,7 +176,7 @@ function cancelAutomaticChatScroll() {
   state.reportScrollTarget = null;
 }
 function closeAiConsent() {
-  if (state.pendingConsent) modePicker.close();
+  if (state.pendingConsent) modePicker.closeFor($("#consent-audience"));
   state.deliveryFormatCheck = null;
   state.pendingConsent = null;
   state.consentAction = null;
@@ -1171,6 +1171,7 @@ async function checkPendingSubmission(id) {
 }
 
 async function switchView(view) {
+  modePicker.close();
   answerReviews.close();
   resetSources();
   closeAiConsent();
@@ -2279,7 +2280,7 @@ const journal = window.RoundtableJournal.create({
 });
 
 const modePicker = window.RoundtablePicker.create({
-  el, panel: $("#mode-menu"), avatar: teamChatAvatar, chooseModels: openTeamPicker,
+  el, panel: $("#mode-menu"), avatar: teamChatAvatar, models: $(".team-popover"),
 });
 
 const modelSettingsUI = window.RoundtableModelSettings?.create({
