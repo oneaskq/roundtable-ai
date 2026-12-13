@@ -53,7 +53,7 @@
     const discuss = /比较|对比|选[择哪]|取舍|评估|决策|审查|审阅|讨论|一起|各自|分别|你们|全体|分析|风险|核实|检查|查证|搜[索一下]|联网|最新|实时|预算|投资|合同|药|诊断|治疗|材料|附件|报告|引用|@|compare|search|verify|review|debate|latest/iu;
     const greeting = /^(?:你[好早]|您好|在吗|嗨|哈[喽啰]|早[上安]|晚安|hi\b|hello\b|hey\b|谢谢|多谢)[呀啊哦吗呢好!！?？。~～\s]*$/iu;
     const wording = /^(?:请你?|麻烦|能否|可以)?(?:帮我)?(?:简单|再)?(?:翻译|润色|改写|缩写|精简|扩写|取个名字|起个名字|写一句|一句话解释|什么是)|^(?:translate|rewrite|rephrase)\b/iu;
-    const meal = /^(?:今天|明天|今晚|今[早晚]上?|早[上饭餐]|午[饭餐]|中午|晚[上饭餐])(?:想|可以|要|该)?吃(?:点|个)?什么/iu;
+    const meal = /^(?:(?:今天|明天)(?:早上|中午|晚上)?|今[早晚]上?|早[上饭餐]|午[饭餐]|中午|晚[上饭餐])(?:想|可以|要|该)?吃(?:点|个)?什么[好呢呀啊吗?？!！。\s]*$/iu;
     if (!materials && !followup && goal.length <= 160 && !discuss.test(goal) &&
         (greeting.test(goal) || wording.test(goal) || meal.test(goal))) {
       return {mode:"quick", reason:"日常小问题，建议先问一位成员。"};
