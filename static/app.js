@@ -507,6 +507,8 @@ function renderParticipantOptions(locked) {
   const labels = roster.map(person => roster.some(other => other.id !== person.id && other.provider === person.provider)
     ? person.model : providerName(person.provider));
   names.textContent = labels.join(" + ") || "选择模型";
+  names.dataset.count = String(labels.length);
+  $("#team-short").textContent = labels.length > 1 ? labels.length + " 个模型" : "";
   names.title = roster.map(member => `${providerName(member.provider)} · ${member.model}`).join("、") || "选择模型";
   $("#team-picker > summary").setAttribute("aria-label", "选择模型" + (labels.length ? "，" + labels.join("、") : ""));
   const signature = JSON.stringify(listed);

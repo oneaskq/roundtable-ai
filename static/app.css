@@ -864,7 +864,20 @@ body > .site-filing {
   background: var(--paper);
 }
 .topbar-left, .conversation-heading-actions { display: flex; align-items: center; gap: 6px; }
-.topbar-left { margin-right: auto; min-width: 0; }
+.topbar-left { flex: 1; min-width: 0; container: model-bar / inline-size; }
+#team-short { display: none; white-space: nowrap; }
+@container model-bar (max-width: 274px) {
+  #team-names[data-count="3"] { display: none; }
+  #team-names[data-count="3"] + #team-short { display: inline; }
+}
+@container model-bar (max-width: 225px) {
+  #team-names[data-count="2"] { display: none; }
+  #team-names[data-count="2"] + #team-short { display: inline; }
+}
+@container model-bar (max-width: 380px) {
+  .topbar-left:has(#project-title:not([hidden])) #team-names:is([data-count="2"], [data-count="3"]) { display: none; }
+  .topbar-left:has(#project-title:not([hidden])) #team-short:not(:empty) { display: inline; }
+}
 .page-crumb { display: flex; align-items: center; gap: 10px; color: var(--muted); white-space: nowrap; }
 #team-names {
   min-width: 0;
@@ -3041,7 +3054,7 @@ dialog textarea { min-height: 100px; resize: vertical; }
   #mobile-new svg, #menu-toggle svg { width: 22px; height: 22px; }
   .nav-kbd, .page-crumb span, #task-status { display: none; }
   #scope-toggle span { display: none; }
-  .topbar-left:has(#project-title:not([hidden])) .team-picker { min-width: 88px; }
+  .topbar-left:has(#project-title:not([hidden])) .team-picker { flex-shrink: 0; max-width: 75%; }
   .mode-trigger { padding-inline: 7px; }
   #project-title { padding-left: 6px; font-size: 12px; }
   .page-crumb { gap: 6px; }
@@ -3061,7 +3074,9 @@ dialog textarea { min-height: 100px; resize: vertical; }
   .message.user { max-width: 88%; }
   .message.user .message-content { padding: 10px 16px; }
   .auth-card input, .search-dialog-heading input { font-size: 16px; }
-  .consent-details { padding: 12px 14px; }
+  .ai-consent { line-height: 1.6; max-height: min(60dvh, 460px); }
+  .consent-details { padding: 10px 14px; }
+  #consent-audience-label { margin-bottom: 6px; }
   .consent-actions { gap: 4px; padding: 8px; }
   .consent-actions .button { padding-inline: 12px; }
   .consent-actions .text-button { padding-inline: 6px; }
