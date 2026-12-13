@@ -65,7 +65,7 @@ from .decision_synthesis import (
     synthesis_request,
 )
 from .draft_wording import guard_decision_wording
-from .json_parsing import DuplicateField, loads_decision, normalize_review_envelope
+from .json_parsing import DuplicateField, loads_decision, normalize_analysis_proposals, normalize_review_envelope
 from .provider import ProviderError, generate_reply
 from .public_research import (
     declines_public_search,
@@ -247,6 +247,8 @@ def _call(stage, label, connection, packet, instruction, before_step, after_step
     # that an unavailable external operation or human review was performed.
     if stage.startswith('review_'):
         output = normalize_review_envelope(_strip_fence(output))
+    elif stage.startswith('analysis_'):
+        output = normalize_analysis_proposals(_strip_fence(output))
     value = _member_output(output, label, skip)
     changed = guard_public_wording(value, packet, deadline_sources=deadline_sources)
     if decision_check is not None:
@@ -590,6 +592,7 @@ class _Discussion:
 
         def accept_parallel(stage, label, output):
             try:
+                output = normalize_analysis_proposals(_strip_fence(output))
                 value = _member_output(output, label)
                 if guard_public_wording(value, packet, deadline_sources=self._deadlines()):
                     output = _json(value)

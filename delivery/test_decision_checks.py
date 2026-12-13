@@ -81,6 +81,28 @@ class CheckTests(SimpleTestCase):
             with self.subTest(raw=raw), self.assertRaises(ProviderError):
                 _member_output(raw, '复评')
 
+    def test_only_adjacent_identical_proposal_labels_on_analysis_claims_are_recovered(self):
+        from .json_parsing import normalize_analysis_proposals
+        echo = '"proposal":"比较两组","proposal":"比较两组"'
+        claim = '{"text":"门店不同",' + echo + ',"evidence":[]}'
+        raw = '{"claims":[' + claim + ',' + claim + ']}'
+        with self.assertRaisesRegex(ProviderError, '重复字段'):
+            _member_output(raw, '常规解析')
+        corrected = normalize_analysis_proposals(raw)
+        result = loads_strict(corrected)
+        self.assertEqual(result['claims'], [{'text': '门店不同', 'proposal': '比较两组', 'evidence': []}] * 2)
+        self.assertEqual(normalize_analysis_proposals(corrected), corrected)
+        for bad in ('{' + echo + '}', '{"claims":[{"text":"原文","evidence":[{' + echo + '}]}]}',
+                    raw.replace('比较两组', '不比较', 1), raw.replace(echo, echo + ',"proposal":"比较两组"'),
+                    raw.replace(echo, '"proposal":true,"proposal":1'),
+                    raw.replace(echo, '"proposal":"甲","text":"话","proposal":"甲"'),
+                    raw.replace(echo, '"metric":"甲","metric":"甲"'),
+                    raw.replace('"evidence":[]', '"evidence":[],"evidence":[]'), raw[:-1]):
+            with self.subTest(bad=bad):
+                self.assertEqual(normalize_analysis_proposals(bad), bad)
+                with self.assertRaises(ProviderError):
+                    _member_output(bad, '独立分析')
+
     def test_format_errors_explain_why_a_step_stopped_without_echoing_the_model(self):
         with self.assertRaisesRegex(ProviderError, '重复字段') as failure:
             _member_output('{"不要显示":1,"不要显示":2}', '交叉核验')

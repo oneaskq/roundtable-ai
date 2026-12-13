@@ -8,6 +8,23 @@ from .draft_wording import guard_decision_wording, guard_draft, public_draft_wor
 
 
 class DraftWordingTests(SimpleTestCase):
+    def test_forwardable_notice_retains_unknowns_without_inventing_actions(self):
+        request = '这够用吗？给一句现在能发的文字。只使用这些信息。'
+        notice = '目前只有未经运营方确认的转述消息，请大家先按原时刻表安排'
+        for ending in ('确认后我再通知', '有消息再通知大家', '我会及时告知各位'):
+            value = {'sendable_text': notice + '，' + ending + '。'}
+            self.assertTrue(guard_decision_wording(value, self.packet(request)))
+            self.assertEqual(value, {'sendable_text': notice + '。'})
+        for claim in ('社区正在向公交公司核实，有确定消息再通知。', '我们已经联系主办方。', '如果有变动，我会再通知。'):
+            self.assertFalse(sendable_draft({'sendable_text': claim}, [request], []))
+        explicit = '我们正在向运营方核实。确认后我再通知。'
+        self.assertEqual(sendable_draft({'sendable_text': explicit}, [request, explicit], []), explicit)
+        inquiry = '请问运营方正在核实吗？'
+        self.assertEqual(sendable_draft({'sendable_text': inquiry}, [request], []), inquiry)
+        for text in ('不用给一句现在能发的文字。', '对方原话是“给一句现在能发的文字。”',
+                     '请解释“原文”是什么意思。', '帮我用一句话回答。'):
+            self.assertFalse(sendable_draft({'sendable_text': notice}, [text], []))
+
     def test_only_a_checked_question_in_direct_reply_to_the_latest_note_can_lead(self):
         from .run_presentation import _reply_question
         request = '帮我用一句话问场地方具体最晚几点能免费取消。'

@@ -49,6 +49,44 @@ def loads_decision(raw):
     return result
 
 
+def normalize_analysis_proposals(raw):
+    """Collapse a provider's adjacent echo of one string in an analysis claim.
+
+    Apply only at the analysis boundary. Neither a claim nor its evidence,
+    identifiers or other fields may be duplicated. The saved step, later
+    recovery and every downstream reader still use strict, unique keys.
+    """
+    if not isinstance(raw, str) or raw.count('"proposal"') < 2:
+        return raw
+    echoed = []
+
+    def read(pairs):
+        positions = [i for i, (name, _) in enumerate(pairs) if name == 'proposal']
+        if len(positions) != 2 or positions[1] != positions[0] + 1:
+            return _unique_object(pairs)
+        first, second = positions
+        proposed = pairs[first][1]
+        if not isinstance(proposed, str) or not proposed.strip() or proposed != pairs[second][1]:
+            raise DuplicateField('ambiguous proposal')
+        result = _unique_object(pairs[:second] + pairs[second + 1:])
+        echoed.append(result)
+        return result
+
+    try:
+        value = json.loads(raw, object_pairs_hook=read, parse_constant=_reject_constant)
+        claims = value.get('claims') if isinstance(value, dict) else None
+        if not echoed or not isinstance(claims, list):
+            return raw
+        direct_claims = {id(item) for item in claims if isinstance(item, dict)
+                         and isinstance(item.get('text'), str) and item['text'].strip()}
+        if any(id(item) not in direct_claims for item in echoed):
+            return raw
+        return json.dumps(value, allow_nan=False, ensure_ascii=False)
+    except (ValueError, TypeError, RecursionError):
+        # The usual parser supplies the error without exposing raw output.
+        return raw
+
+
 def normalize_review_envelope(raw):
     """Accept one misplaced array delimiter before a separate premise check.
 

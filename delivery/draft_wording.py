@@ -5,7 +5,8 @@ import re
 WORDING_GUIDANCE = (
     '替用户拟可直接发给第三方的话时，只写用户明确给出的事实、意愿与承诺。'
     '把对方的未知条件写成问题。用户未确认的远程、调班、预算、时间或付款让步不能写成用户能做到的事，'
-    '包括括号和条件句里的补充。核验他人的话术时也要核对这一点。'
+    '包括括号和条件句里的补充。没有说明已在核实时，不写“正在核实”。用户没答应跟进时，不添加“确认后我再通知”。'
+    '核验他人的话术时也要核对这一点。'
 )
 SENDABLE_INSTRUCTION = (
     '用户要可直接发给第三方的话时，可在 JSON 的独立字符串字段 sendable_text 给出一段纯正文，'
@@ -14,6 +15,18 @@ SENDABLE_INSTRUCTION = (
 )
 
 _DRAFT_REQUEST = re.compile(r'原样发|直接发给|可直接发|代写|帮我写.{0,12}(?:消息|回信|邮件)|怎么(?:开口|问对方)|给.{0,12}一句.{0,18}(?:问题|问话|发给)|单独.{0,8}复制')
+_SEND_REQUEST = re.compile(
+    r'(?:^|[，,。！？!?；;\n])\s*(?:请|麻烦)?(?:帮我|替我)?(?:给我?|写|拟)(?:一|1)(?:句|段)'
+    r'(?:现在|马上|当下)?(?:可(?:以)?|能)(?:直接|原样|马上)?(?:转发|发(?:送)?|发出)的(?:文字|话|通知|消息|文案|内容)')
+# A separate, unsolicited promise at the end of an otherwise usable notice can
+# be removed without changing the supplied facts or creating a new commitment.
+_NOTIFICATION = re.compile(
+    r'(?:(?:有(?:了)?(?:确定|确切|正式|新)?消息|(?:一旦)?(?:核实|确认|确定)(?:之?后)?)[，,]?)?'
+    r'(?:我(?:们|方)?(?:会|将|来)?(?:再|另行|及时|尽快)?|再|另行)(?:通知|告知|回复|联系)(?:大家|各位|你们?|您|同事们?)?')
+_TRAILING_NOTICE = re.compile(r'[，,](?P<notice>' + _NOTIFICATION.pattern + r')(?=[。！!]|$)')
+_IN_PROGRESS = re.compile(
+    r'^(?:我(?:们|方)?|本[\u4e00-\u9fff]{1,6}|[\u4e00-\u9fff]{0,8}(?:社区|园区|公司|团队|主办方|负责人))?'
+    r'(?:正在|已经|已)(?:(?:向|跟|和|与)[\u4e00-\u9fff]{1,18}?)?(?P<action>核实|确认|查证|联系|沟通)')
 _ASK_RECIPIENT = re.compile(
     r'(?:^|[，,。！？!?；;\n])\s*(?:请|麻烦)?(?:帮我|替我)?(?:用|写|拟|给我)[一两二12]句话?[，, ]*'
     r'(?:问(?:一下|问)?|询问|向|跟)(?!我|你|自己|题)(?:对方|[^\s，。！？；,!?;]{1,10}(?:方|店|老师|同事|同学|负责人|客服|经理))')
@@ -85,7 +98,9 @@ def _requests_draft(turn):
         return True
     # A request to ask the user a question, or a quoted example, isn't a draft.
     own = '\n'.join(line for line in turn.splitlines() if not line.lstrip().startswith('>'))
-    return bool(_ASK_RECIPIENT.search(_QUOTE.sub('', own)))
+    from .decision_questions import unquoted_request
+    request = unquoted_request(own)
+    return bool(_ASK_RECIPIENT.search(request) or _SEND_REQUEST.search(request))
 
 
 def requested_reply_question(request, draft):
@@ -168,6 +183,11 @@ def _authorized(statement, whole_sentence, actions, words):
 def _unsupported(sentence, words):
     for clause in _CLAUSES.findall(sentence):
         statement = clause.strip(_PUNCTUATION)
+        progress = _IN_PROGRESS.match(statement)
+        if (progress or _NOTIFICATION.fullmatch(statement)) and not (
+                clause.endswith(('?', '？')) or _ASK.search(statement)
+                or _authorized(statement, sentence, [progress['action']] if progress else ['通知', '告知', '回复', '联系'], words)):
+            return True
         actions = list(_ACTION.finditer(statement))
         if not actions or not _OFFER.search(statement):
             continue
@@ -179,7 +199,19 @@ def _unsupported(sentence, words):
     return False
 
 
+def _trim_notice(match, words):
+    sentence = match[0]
+    notice = _TRAILING_NOTICE.search(sentence)
+    if not notice or _authorized(notice['notice'], sentence, ['通知', '告知', '回复', '联系'], words):
+        return sentence
+    before = sentence[:notice.start()]
+    if not before or re.search(r'(?:如果|假如|只要|一旦|若|除非|等到|待)[^，,。]*$', before):
+        return sentence
+    return before + sentence[notice.end():]
+
+
 def _clean(body, words):
+    body = _SENTENCES.sub(lambda m: _trim_notice(m, words), body)
     body = _ASIDE.sub(lambda m: '' if _unsupported(m[1], words) else m[0], body)
     # Removing half of an if/then sentence could turn the condition into a new
     # promise. Remove the entire affected sentence, keeping independent questions.
