@@ -196,16 +196,28 @@ function resetRoundOptions() {
 function roundOptionsKey() {
   return state.user && state.conversation?.id ? `roundtable:next-round:${state.user.id}:${state.conversation.id}` : "";
 }
+function roundOptions() {
+  if (!state.pauseMemory && !state.roundSourcesOnly && state.discussionMode === "auto") return null;
+  return {pauseMemory:state.pauseMemory, sourcesOnly:state.roundSourcesOnly, mode:state.discussionMode};
+}
+function applyRoundOptions(saved) {
+  resetRoundOptions();
+  if (!saved) return;
+  state.pauseMemory = saved.pauseMemory === true;
+  state.roundSourcesOnly = saved.sourcesOnly === true;
+  if (["quick", "roundtable", "deep"].includes(saved.mode)) state.discussionMode = saved.mode;
+}
 function rememberRoundOptions(clear = false) {
+  const settings = clear ? null : roundOptions();
+  if (!state.conversation) return composerDrafts.rememberOptions(settings);
   const key = roundOptionsKey();
   if (!key) return;
   try {
-    if (clear || (!state.pauseMemory && !state.roundSourcesOnly && state.discussionMode === "auto")) {
+    if (!settings) {
       sessionStorage.removeItem(key);
     } else {
       const task = currentTask();
-      sessionStorage.setItem(key, JSON.stringify({task:task?.id, run:task?.runs?.[0]?.id,
-        pauseMemory:state.pauseMemory, sourcesOnly:state.roundSourcesOnly, mode:state.discussionMode}));
+      sessionStorage.setItem(key, JSON.stringify({task:task?.id, run:task?.runs?.[0]?.id, ...settings}));
     }
   } catch { /* A missing session store must not prevent changing the current round. */ }
 }
@@ -217,9 +229,7 @@ function restoreRoundOptions() {
     const saved = JSON.parse(sessionStorage.getItem(key));
     const task = currentTask();
     if (!saved || saved.task !== task?.id || saved.run !== task?.runs?.[0]?.id) return;
-    state.pauseMemory = saved.pauseMemory === true;
-    state.roundSourcesOnly = saved.sourcesOnly === true;
-    if (["quick", "roundtable", "deep"].includes(saved.mode)) state.discussionMode = saved.mode;
+    applyRoundOptions(saved);
   } catch { /* Use the defaults for a new round. */ }
 }
 async function messageSaveReceipt(userId, draftKey, project, content) {
@@ -240,7 +250,7 @@ async function messageSaveReceipt(userId, draftKey, project, content) {
   }};
 }
 const composerDrafts = window.RoundtableDrafts.create({
-  state, $, api, csrfToken, resizeComposer, renderModelControls,
+  state, $, api, csrfToken, resizeComposer, renderModelControls, roundOptions, applyRoundOptions,
 });
 function resizeComposer() {
   const input = $("#message-input");

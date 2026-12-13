@@ -1,7 +1,7 @@
 (() => {
   "use strict";
 
-  function create({state, $, api, csrfToken, resizeComposer, renderModelControls}) {
+  function create({state, $, api, csrfToken, resizeComposer, renderModelControls, roundOptions, applyRoundOptions}) {
     // Duplicated tabs inherit sessionStorage but must use distinct writer identities.
     const writer = crypto.randomUUID();
     let sequence = 0;
@@ -14,6 +14,33 @@
     const timers = new Map();
     const activeKey = () => state.conversation?.id || "new";
     const storageKey = (userId, key) => `roundtable:pending-draft:${userId}:${key}`;
+
+    // An unsent first message has no conversation ID yet. Keep its settings in
+    // this tab, bound to the pending write or its acknowledged revision.
+    const optionsKey = userId => `roundtable:draft-options:${userId}`;
+    function newDraftVersion() {
+      const edit = pending.get("new")?.payload;
+      return edit ? `${edit.writer_id}:${edit.sequence}` : revisions.get("new");
+    }
+
+    function storedOptions() {
+      try {
+        const saved = JSON.parse(sessionStorage.getItem(optionsKey(state.user.id)));
+        if (saved?.version && saved.version === newDraftVersion()) return saved.options;
+      } catch { /* Missing or corrupt storage leaves the defaults in place. */ }
+      return null;
+    }
+
+    function rememberOptions(options) {
+      if (!state.user) return;
+      try {
+        const key = optionsKey(state.user.id);
+        const version = newDraftVersion();
+        if (options && version && drafts.get("new")?.text) {
+          sessionStorage.setItem(key, JSON.stringify({version, options}));
+        } else sessionStorage.removeItem(key);
+      } catch { /* Draft sync still works without browser storage. */ }
+    }
 
     function persist(key, edit) {
       try { sessionStorage.setItem(storageKey(edit.userId, key), JSON.stringify(edit.payload)); }
@@ -33,6 +60,7 @@
 
     function clearStorage(userId) {
       try {
+        sessionStorage.removeItem(optionsKey(userId));
         const prefix = storageKey(userId, "");
         for (let index = sessionStorage.length - 1; index >= 0; index--) {
           const key = sessionStorage.key(index);
@@ -63,7 +91,10 @@
     function restore() {
       const draft = drafts.get(activeKey());
       $("#message-input").value = draft?.text || "";
-      if (!state.conversation) $("#composer-project").value = draft?.project || "";
+      if (!state.conversation) {
+        $("#composer-project").value = draft?.project || "";
+        applyRoundOptions?.(draft?.text ? storedOptions() : null);
+      }
       resizeComposer();
       renderConflict();
     }
@@ -109,6 +140,7 @@
       const edit = {userId: state.user.id, payload};
       pending.set(key, edit);
       persist(key, edit);
+      if (key === "new") rememberOptions(draft.text ? roundOptions?.() : null);
       schedule(key, 400);
     }
 
@@ -144,6 +176,7 @@
       } else {
         discardStored(key, edit);
         drafts.set(key, {text: other?.content || "", project: other?.project_id || ""});
+        if (key === "new") rememberOptions(null);
         restore();
         renderModelControls();
       }
@@ -165,8 +198,12 @@
         if (!result.saved || !result.revision) throw new Error("无法确认草稿版本。");
         revisions.set(key, result.revision);
         if (pending.get(key) === edit) {
+          const settings = key === "new" && storedOptions();
           discardStored(key, edit);
           pending.delete(key);
+          // The user may already be editing another conversation. Migrate only
+          // the acknowledged write's settings, never read live controls here.
+          if (settings) rememberOptions(settings);
         } else rebase(key, result.revision);
         if (!pending.size) status();
       } catch (error) {
@@ -274,7 +311,7 @@
       }
     }
 
-    return {load, text: key => drafts.get(key)?.text, remember, forget, restore, flushAll,
+    return {load, text: key => drafts.get(key)?.text, remember, rememberOptions, forget, restore, flushAll,
       resolveConflict, remove, reset, clearStorage, saveOnPageHide};
   }
 

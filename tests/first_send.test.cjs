@@ -34,7 +34,7 @@ function setup({loseAck = false, beforeResponse, formatCheck = () => ({requested
     modelIdentity:()=>[state.deliveryMode, state.conversation?.sources_revision || 'team'].join(':'),
     sourcesUI:{getState:()=>({busy:false})}, modelName:()=>'Test A、Test B', providerName:name=>name, el:(_tag, attrs)=>attrs, deliveryLimit:()=>14,
     renderChat:noop,renderModelControls:noop,resizeComposer:noop,rememberConversation:noop,
-    composerDrafts:{remember:noop,forget:noop,text:noop},reloadConversation:async()=>{},refreshWorkspace:async()=>{},showToast:noop,
+    composerDrafts:{remember:noop,rememberOptions:noop,forget:noop,text:noop},reloadConversation:async()=>{},refreshWorkspace:async()=>{},showToast:noop,
     api:async(url, opt)=>{
       if (url === '/api/delivery-format') return formatCheck(opt.body.content);
       posts.push({url,body:opt.body});

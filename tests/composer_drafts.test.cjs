@@ -43,6 +43,7 @@ async function fixture({ sharedStorage = storage(), rows = new Map(), deferred =
   const context = vm.createContext({state, sessionStorage: sharedStorage, api, window: {}, crypto: {randomUUID},
     renderModelControls() {}, resizeComposer() {}, csrfToken: () => 'token',
     $: (selector) => nodes[selector], setTimeout: () => 1, clearTimeout: () => {}});
+  vm.runInContext(source.slice(source.indexOf('function resetRoundOptions('), source.indexOf('async function messageSaveReceipt(')), context);
   vm.runInContext(controller, context);
   const drafts = context.composerDrafts = context.window.RoundtableDrafts.create(context);
   await drafts.load();
@@ -70,7 +71,6 @@ test('starting from a project sets the project before materials and the new draf
   context.api = (url, options) => url === '/api/projects'
     ? {projects: [{id: 'selected-project', title: '预算'}]} : draftApi(url, options);
   Object.assign(context.state, {roundSourcesOnly:true, pauseMemory:true, discussionMode:'quick'});
-  vm.runInContext(source.slice(source.indexOf('function resetRoundOptions('), source.indexOf('function roundOptionsKey(')), context);
   vm.runInContext(source.slice(source.indexOf('function newConversation('), source.indexOf('function hideArtifacts(')), context);
   vm.runInContext(source.slice(source.indexOf('function createProject('), source.indexOf('async function memoriesPage(')), context);
   await context.projectsPage();
@@ -81,6 +81,108 @@ test('starting from a project sets the project before materials and the new draf
   assert.equal(firstMaterialsProject, 'selected-project');
   await context.composerDrafts.flushAll();
   assert.equal(rows.get('new').project_id, 'selected-project');
+});
+
+const preferenceKey = "roundtable:draft-options:synthetic-user";
+const restricted = {discussionMode: "quick", pauseMemory: false, roundSourcesOnly: true};
+function preferences(f) {
+  const {discussionMode, pauseMemory, roundSourcesOnly} = f.state;
+  return {discussionMode, pauseMemory, roundSourcesOnly};
+}
+const defaults = {discussionMode:"auto", pauseMemory:false, roundSourcesOnly:false};
+
+test("an unsent first message keeps its mode and privacy across pending and acknowledged refreshes", async () => {
+  const f = await fixture();
+  Object.assign(f.state, restricted);
+  f.context.rememberRoundOptions();
+  assert.equal(f.sharedStorage.length, 0);
+  f.nodes["#message-input"].value = "这份资料仅供本轮使用";
+  f.drafts.remember();
+  const next = await fixture(f);
+  assert.deepEqual(preferences(next), restricted);
+  assert.equal(next.sharedStorage.length, 1);
+  assert.ok(!next.sharedStorage.getItem(preferenceKey).includes("这份资料"));
+  assert.equal(next.rows.get("new").mode, undefined);
+  assert.deepEqual(preferences(await fixture(next)), restricted);
+  Object.assign(next.state, {discussionMode:"deep", pauseMemory:true, roundSourcesOnly:false});
+  next.context.rememberRoundOptions();
+  assert.deepEqual(preferences(await fixture(next)), preferences(next));
+  Object.assign(next.state, defaults);
+  next.context.rememberRoundOptions();
+  assert.equal(next.sharedStorage.getItem(preferenceKey), null);
+  assert.deepEqual(preferences(await fixture(next)), defaults);
+});
+
+test("first-message preferences expire on send, clearing, account cleanup or a newer remote revision", async () => {
+  for (const action of ["send", "empty", "clear", "remote", "other-user", "corrupt"]) {
+    const f = await fixture();
+    f.nodes["#message-input"].value = "未发送";
+    f.drafts.remember();
+    Object.assign(f.state, restricted);
+    f.context.rememberRoundOptions();
+    await f.drafts.flushAll();
+    assert.deepEqual(preferences(await fixture(f)), restricted);
+    if (action === "send") {
+      f.state.conversation = {id:"saved"};
+      f.drafts.forget("new", "未发送");
+    } else if (action === "empty") {
+      f.nodes["#message-input"].value = "";
+      f.drafts.remember();
+    } else if (action === "clear") {
+      f.drafts.clearStorage(f.state.user.id);
+    } else if (action === "remote") {
+      const other = await fixture({rows:f.rows});
+      assert.deepEqual(preferences(other), defaults);
+      other.nodes["#message-input"].value = "另一份草稿";
+      other.drafts.remember();
+      await other.drafts.flushAll();
+    } else if (action === "other-user") {
+      f.state.user = {id:"another"};
+      f.drafts.restore();
+      assert.deepEqual(preferences(f), defaults);
+      continue;
+    } else f.sharedStorage.setItem(preferenceKey, "{");
+    await f.drafts.flushAll();
+    assert.deepEqual(preferences(await fixture(f)), defaults, action);
+  }
+});
+
+test("draft save completion uses the correct options after editing another draft or switching conversations", async () => {
+  const f = await fixture({deferred:true});
+  f.nodes["#message-input"].value = "一";
+  f.drafts.remember();
+  const saving = f.drafts.flushAll();
+  f.nodes["#message-input"].value = "二";
+  f.drafts.remember();
+  Object.assign(f.state, restricted);
+  f.context.rememberRoundOptions();
+  f.state.conversation = {id:"other"};
+  Object.assign(f.state, {discussionMode:"deep", roundSourcesOnly:false});
+  f.pending.shift()();
+  await new Promise(resolve => setImmediate(resolve));
+  f.pending.shift()();
+  await saving;
+  assert.deepEqual(preferences(await fixture(f)), restricted);
+  assert.equal(f.rows.get("new").content, "二");
+});
+
+test("a pending conflict keeps local first-message settings only when the local version is selected", async () => {
+  for (const keep of [true, false]) {
+    const f = await fixture();
+    const other = await fixture({rows:f.rows});
+    Object.assign(f.state, restricted);
+    f.nodes["#message-input"].value = "本地";
+    f.drafts.remember();
+    other.nodes["#message-input"].value = "其他页面";
+    other.drafts.remember();
+    await other.drafts.flushAll();
+    const conflict = await fixture(f);
+    assert.deepEqual(preferences(conflict), restricted);
+    conflict.drafts.resolveConflict(keep);
+    await conflict.drafts.flushAll();
+    assert.deepEqual(preferences(conflict), keep ? restricted : defaults);
+    assert.deepEqual(preferences(await fixture(conflict)), keep ? restricted : defaults);
+  }
 });
 
 test('typing while a save is in flight records the latest draft against the acknowledged revision', async () => {
