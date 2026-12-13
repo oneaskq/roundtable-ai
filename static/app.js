@@ -2397,15 +2397,26 @@ function promptAIConsent(action, format = null, chooseFormat = false) {
     const select = $("#consent-audience");
     const goal = state.consentDraft.text ?? currentTask()?.goal ?? "";
     const members = selectedMembers();
-    const recommendation = members.length === 1
-      ? {mode: "quick", reason: "只选择了一个模型，本轮由它单独回答。"}
-      : window.RoundtableDelivery.discussionChoice(goal, state.discussionMode, {
+    const recommendation = window.RoundtableDelivery.discussionChoice(goal, state.discussionMode, {
       materials: Boolean(state.conversation?.included_sources_count),
       followup: Boolean(currentTask()?.runs?.length || state.conversation?.sources_count),
     });
-    state.consentDraft.options = window.RoundtablePicker.audience(members, deliveryLimit(), recommendation.address, providerName);
-    select.value = ({address:"auto", quick:members[0]?.id, deep:"deep"})[recommendation.mode] || "team";
-    state.consentDraft.suggestion = {value:select.value, reason:recommendation.reason};
+    const named = members.filter(person => person.provider === recommendation.provider);
+    const direct = ["address", "quick"].includes(recommendation.mode) && recommendation.address;
+    if (direct && !named.length) {
+      closeAiConsent();
+      openTeamPicker();
+      showToast("点名的 " + providerName(recommendation.provider) + " 未选中，请先选择该模型或修改点名。", true);
+      return;
+    }
+    const one = members.length === 1;
+    const quick = one || recommendation.mode === "quick" || (direct && named.length === 1);
+    state.consentDraft.options = window.RoundtablePicker.audience(members, deliveryLimit(), direct && named.length > 1, providerName);
+    select.value = quick ? (named[0] || members[0]).id :
+      ({address:"auto", deep:"deep"})[recommendation.mode] || "team";
+    const reason = one ? "只选择了一个模型，本轮由它单独回答。" :
+      direct && quick ? "已选中你点名的模型。" : recommendation.reason;
+    state.consentDraft.suggestion = {value:select.value, reason};
   }
   renderConsentCost();
   $("#ai-consent-save").hidden = action !== "send";

@@ -69,7 +69,9 @@ test('automatic mode makes a local suggestion without posting, with explicit ove
     ['这句话里有什么逻辑漏洞？', 'deep', 'deep'],
     ['请帮我检查这个判断里默认了哪些前提，有什么证据能推翻它？', 'deep', 'deep'],
     ['什么是投资风险？请联网核实。', 'team', 'roundtable'],
-    ['@Kimi 说说你的意见', 'auto', undefined],
+    ['@Kimi 说说你的意见', 'a', 'quick'],
+    ['@千问 说说你的意见', 'b', 'quick'],
+    ['比较 Kimi 和千问的特点。', 'team', 'roundtable'],
   ]) {
     const f = setup();
     f.$('#message-input').value = question;
@@ -109,6 +111,19 @@ test('deep review never uses an ordinary team run as a time estimate', async () 
   picker.value = 'deep';
   picker.listeners.change();
   assert.doesNotMatch(f.$('#consent-usage').textContent, /37 秒/);
+});
+
+test('a named provider outside the roster cannot silently redirect to the selected provider', async () => {
+  const f = setup();
+  f.state.participantSelection = ['a'];
+  f.$('#message-input').value = '@千问 谈谈你的想法';
+  let opened = 0;
+  f.context.openTeamPicker = () => opened++;
+  await f.submit();
+  assert.equal(opened, 1);
+  assert.equal(f.state.pendingConsent, null);
+  assert.deepEqual(f.posts, []);
+  assert.deepEqual(f.runs, []);
 });
 
 test('saved materials and follow-ups keep a team suggestion, short text does not preauthorize a call', async () => {
