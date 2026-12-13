@@ -25,6 +25,15 @@ def _parse_env_file(path):
 
 
 class DeploymentBundleTests(SimpleTestCase):
+    def test_public_login_label_and_local_preview_are_distinct(self):
+        with self.settings(ENVIRONMENT='production'):
+            page = self.client.get('/')
+            self.assertContains(page, '圆桌 · 内测版')
+            self.assertNotContains(page, '本地内测')
+            self.assertNotContains(page, 'site-filing')  # Supplied by the site's proxy.
+        with self.settings(ENVIRONMENT='development'):
+            self.assertContains(self.client.get('/'), '圆桌 · 本地内测')
+
     def test_required_deployment_files_exist(self):
         expected = [
             BASE_DIR / '.dockerignore',

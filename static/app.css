@@ -484,7 +484,7 @@ input[type="checkbox"][role="switch"]:disabled {
 .auth-screen {
   display: flex;
   flex-direction: column;
-  min-height: 100dvh;
+  min-height: calc(100dvh - var(--filing-height, 0px));
   padding: 20px 24px 32px;
 }
 .auth-brand { align-self: flex-start; font-size: 18px; }
@@ -554,13 +554,28 @@ input[type="checkbox"][role="switch"]:disabled {
   color: var(--subtle);
 }
 
+/* The public reverse proxy appends the site's own filing link after the app. */
+body:has(> .site-filing) {
+  --filing-height: calc(26px + env(safe-area-inset-bottom, 0px));
+}
+body > .site-filing {
+  height: var(--filing-height);
+  background: var(--paper);
+  color: var(--subtle);
+  text-align: center;
+  font-size: 12px;
+  line-height: 24px;
+}
+.site-filing a { color: inherit; text-decoration: none; }
+.site-filing a:is(:hover, :focus-visible) { color: var(--ink); text-decoration: underline; }
+
 /* --------------------------------------------------------------------------
    App Shell, Sidebar & Topbar
    -------------------------------------------------------------------------- */
 
 .app-shell {
   display: flex;
-  height: 100dvh;
+  height: calc(100dvh - var(--filing-height, 0px));
   overflow: hidden;
   background: var(--paper);
 }
@@ -576,7 +591,7 @@ input[type="checkbox"][role="switch"]:disabled {
 
 .sidebar {
   position: fixed;
-  inset: 0 auto 0 0;
+  inset: 0 auto var(--filing-height, 0px) 0;
   z-index: 40;
   width: var(--sidebar-width);
   display: flex;
@@ -823,7 +838,7 @@ input[type="checkbox"][role="switch"]:disabled {
   flex: 1;
   flex-direction: column;
   margin-left: var(--sidebar-width);
-  height: 100dvh;
+  height: 100%;
   min-height: 0;
   min-width: 0;
   transition: margin-left .18s ease;

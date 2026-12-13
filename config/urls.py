@@ -1,3 +1,4 @@
+from django.conf import settings
 from django.urls import include, path
 from django.http import JsonResponse
 from django.views.decorators.csrf import ensure_csrf_cookie
@@ -7,7 +8,10 @@ from workspace.reply_style import COMMAND_PATTERN
 
 urlpatterns = [
     path('health/', lambda request: JsonResponse({'application': 'roundtable-internal', 'version': APP_VERSION})),
-    path('', ensure_csrf_cookie(TemplateView.as_view(template_name='app.html', extra_context={'reply_style_pattern': COMMAND_PATTERN})), name='home'),
+    path('', ensure_csrf_cookie(TemplateView.as_view(template_name='app.html', extra_context={
+        'reply_style_pattern': COMMAND_PATTERN,
+        'local_preview': lambda: settings.ENVIRONMENT == 'development',
+    })), name='home'),
     path('api/auth/', include('accounts.urls')),
     path('api/', include('workspace.urls')),
     path('api/', include('delivery.urls')),
