@@ -82,7 +82,7 @@
     function backToModes() {
       const button = anchor;
       close();
-      open(button);
+      open(button, true);
     }
     function showModels() {
       const back = el("button", {class: "mode-row picker-back", type: "button", "aria-label": "返回回答方式"}, [
@@ -134,8 +134,9 @@
         return row;
       });
       panel.replaceChildren(el("div", {class: "picker-caption", role: "presentation", text: current.title}), ...rows);
+      let footer;
       if (compact) {
-        const footer = el("button", {class: "mode-row mode-models", type: "button", role: "menuitem", tabindex: "-1"}, [
+        footer = el("button", {class: "mode-row mode-models", type: "button", role: "menuitem", tabindex: "-1"}, [
           "选择模型…",
           el("span", {class: "picker-forward", "aria-hidden": "true"}),
         ]);
@@ -148,7 +149,7 @@
       panel.scrollTop = 0;
       place();
       const enabled = rows.filter(row => !row.disabled);
-      const focus = last ? enabled.at(-1) : enabled.find(row => row.getAttribute("aria-checked") === "true");
+      const focus = last ? (footer || enabled.at(-1)) : enabled.find(row => row.getAttribute("aria-checked") === "true");
       (focus || enabled[0])?.focus({preventScroll: true});
       panel.querySelector(":focus")?.scrollIntoView({block: "nearest"});
     }
@@ -172,6 +173,13 @@
       if (anchor === button && choosingModels()) place();
     }
 
+    // The native checkbox is one pixel tall. Reveal its whole label, including
+    // the model name, in either scroll container when navigating by keyboard.
+    models.addEventListener("focusin", event => {
+      if (event.target.matches("input:focus-visible")) {
+        event.target.closest(".participant-option")?.scrollIntoView({block: "nearest", inline: "nearest"});
+      }
+    });
     panel.addEventListener("keydown", event => {
       if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
       const rows = [...panel.querySelectorAll("button:enabled, input:enabled")];

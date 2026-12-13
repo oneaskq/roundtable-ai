@@ -90,11 +90,21 @@ test("model choices stay at the composer while consent is invalidated and go bac
   button.value = "auto";
   home.append(models);
   const ui = api.create({el, panel, models});
+  let scrolled = 0;
+  const input = {matches:key=>key === "input:focus-visible", closest:key=>{
+    assert.equal(key, ".participant-option");
+    return {scrollIntoView(options) { assert.equal(options.block, "nearest"); scrolled++; }};
+  }};
+  models.events.focusin({target: input});
+  models.events.focusin({target: {matches:()=>false}});
+  assert.equal(scrolled, 1);
   ui.set(button, "回答方式", api.modes(3), "A + B + C");
   button.events.click();
   panel.children.at(-1).events.click();
   assert.equal(models.parentElement, panel);
   assert.equal(panel.attrs.role, "dialog");
+  models.events.focusin({target: input});
+  assert.equal(scrolled, 2);
   ui.closeFor(el("button"));
   ui.set(button, "回答方式", api.modes(1), "B");
   assert.equal(panel.hidden, false);
@@ -103,6 +113,10 @@ test("model choices stay at the composer while consent is invalidated and go bac
   assert.equal(models.parentElement, home);
   assert.equal(panel.attrs.role, "menu");
   assert.equal(panel.children.filter(row => row.disabled).length, 2);
+  assert.equal(ctx.document.activeElement, panel.children.at(-1));
+  ui.close(true);
+  button.events.keydown({key:"ArrowUp", preventDefault:noop});
+  assert.equal(ctx.document.activeElement, panel.children.at(-1));
   panel.children.at(-1).events.click();
   ui.close(true);
   assert.equal(models.parentElement, home);
