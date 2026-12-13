@@ -55,9 +55,52 @@ test('draft begun during discussion stays an interjection if the report just arr
   assert.equal(ctx.interjectionRun(), null);
   state.conversation = {id: 'chat'};
   run.status = 'awaiting_input';
-  assert.equal(ctx.interjectionRun(), null);
+  assert.equal(ctx.interjectionRun(), run);
   run.status = 'completed'; input.value = '';
   assert.equal(ctx.interjectionRun(), null);
+});
+
+test('a question arriving while drafting a reply preserves its recipient across reload and retry', async () => {
+  const store = new Map();
+  const first = setup(store);
+  first.ctx.selectMemberReply(first.run.id, 'kimi', 'published-step');
+  const fresh = setup(store);
+  fresh.run.status = 'awaiting_input';
+  assert.equal(fresh.ctx.interjectionRun(), fresh.run);
+  fresh.target.value = fresh.ctx.interjectionDraft().target;
+  const send = fresh.ctx.sendInterjection(fresh.run, fresh.input.value);
+  fresh.ctx.useDraftAsAnswer();
+  await fresh.ctx.submitClarification('');
+  assert.equal(fresh.calls.length, 1);
+  const {url, body} = fresh.calls[0];
+  assert.equal(url, '/api/conversations/chat/team-messages');
+  assert.equal(body.target_provider, 'kimi');
+  assert.equal(body.reply_to_step, 'published-step');
+  assert.equal(body.intent, 'clarification_mention');
+  const retry = setup(store);
+  const replay = retry.ctx.sendInterjection(retry.run, retry.input.value);
+  assert.deepEqual({...retry.calls[0].body}, {...body});
+  fresh.ack(); await send;
+  retry.ack(); await replay;
+});
+
+test('a rejected mention can be explicitly converted into an answer without sending on conversion', async () => {
+  const env = setup();
+  env.ctx.selectMemberReply(env.run.id, 'kimi', 'published-step');
+  env.run.status = 'awaiting_input';
+  const api = env.ctx.api;
+  env.ctx.api = async () => { throw Object.assign(new Error('quota'), {status: 429}); };
+  await env.ctx.sendInterjection(env.run, env.input.value);
+  assert.equal(env.ctx.interjectionDraft().target, 'kimi');
+  env.ctx.api = api;
+  env.ctx.useDraftAsAnswer();
+  assert.equal(env.ctx.interjectionRun(), null);
+  assert.equal(env.input.value, '补充条件');
+  assert.equal(env.calls.length, 0);
+  const answer = env.ctx.submitClarification(env.input.value);
+  assert.equal(env.calls[0].url, '/api/conversations/chat/confirm-decision');
+  assert.equal(env.calls[0].body.answer, '补充条件');
+  env.ack(); await answer;
 });
 
 test('refresh after lost acknowledgement preserves the request, recipient and original run', async () => {

@@ -21,7 +21,7 @@
   <script src="{% static 'conversation-outline.js' %}?v=1" defer></script>
   <script src="{% static 'model-settings.js' %}?v=0.28.1" defer></script>
   <script src="{% static 'composer-drafts.js' %}?v=1" defer></script>
-  <script src="{% static 'app.js' %}?v=0.30.0" defer></script>
+  <script src="{% static 'app.js' %}?v=0.31.0" defer></script>
 </head>
 <body>
   <div class="csrf-holder" hidden>{% csrf_token %}</div>
@@ -181,6 +181,7 @@
             <div id="source-chips" class="source-chips" aria-label="本轮参考材料" hidden></div>
             <div id="member-reply-context" class="member-reply-context" hidden>
               <span id="member-reply-label" aria-live="polite"></span>
+              <button id="draft-as-answer" type="button" hidden>改为回答</button>
               <button id="member-reply-clear" type="button" aria-label="取消点名，发给全体成员">×</button>
             </div>
             <label class="sr-only" for="message-input">给圆桌发消息</label><textarea data-reply-style="{{ reply_style_pattern }}" id="message-input" rows="1" maxlength="12000" placeholder="给圆桌发消息" aria-describedby="composer-hint composer-count" required></textarea>
