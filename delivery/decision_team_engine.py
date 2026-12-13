@@ -246,7 +246,8 @@ def _call(stage, label, connection, packet, instruction, before_step, after_step
     fast_reasoning = stage in ('clarifier', 'clarifier_peer') or stage.startswith(
         ('analysis_', 'review_', 'response_', 'quick_', 'mention_'))
     call_kwargs = {'connection': connection, 'max_output_tokens': MAX_OUTPUT_TOKENS,
-                   'system_instruction': prompts.COMMON + '\n' + instruction, 'fast_reasoning': fast_reasoning}
+                   'system_instruction': prompts.COMMON + '\n' + instruction, 'fast_reasoning': fast_reasoning,
+                   'decision_json': True}
     if not include_memories:
         call_kwargs['include_memories'] = False
     output = _public_output(generate_reply([{'role': 'user', 'content': encoded}], **call_kwargs))
@@ -311,7 +312,7 @@ def _parallel_analyses(parts, connections, packet, instruction, before_step, che
                 before_step(stage, label, connection)
             future = executor.submit(copy_context().run, generate_reply, [{'role': 'user', 'content': encoded}],
                 connection=connection, max_output_tokens=MAX_OUTPUT_TOKENS,
-                system_instruction=prompts.COMMON + '\n' + member_instruction, fast_reasoning=True)
+                system_instruction=prompts.COMMON + '\n' + member_instruction, fast_reasoning=True, decision_json=True)
             pending.append((stage, label, future))
         unfinished = {entry[2] for entry in pending}
         outputs = {}

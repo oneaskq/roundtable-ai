@@ -89,6 +89,25 @@ class RecordedCitationTests(SimpleTestCase):
                         'impact': '到岗安排', 'evidence': [{'evidence_id': ref}]}
                 self.assertEqual(_finding(item, 'p2', claim, self.state, self.sources, 1)['verdict'], verdict)
 
+    def test_refutation_must_address_the_claim_it_identifies_and_have_independent_evidence(self):
+        statement = '小林每周二、周四可以到岗。'
+        claim = {'id': 'P1C1', 'author': 'p1', 'text': statement, 'evidence_ids': ['E9']}
+        finding = {'verdict': 'refuted', 'categories': ['fact'], 'reason': '周二、周四必须返校。',
+                   'impact': '需要另约时间', 'evidence': ['E9']}
+
+        def check(**changes):
+            return _finding({**finding, **changes}, 'p2', claim, self.state, self.sources, 1)
+
+        self.assertEqual(check()['verdict'], 'refuted')  # Prior contract.
+        self.assertEqual(check(refuted_quote=statement)['refuted_quote'], statement)
+        for bad in ('', None, [], '周四', self.quote, '小林已答应每周五到岗。'):
+            with self.subTest(bad=bad):
+                result = check(refuted_quote=bad)
+                self.assertEqual(result['verdict'], 'unverified')
+                self.assertNotIn('refuted_quote', result)
+        self.assertEqual(check(refuted_quote=statement, evidence=[])['verdict'], 'unverified')
+        self.assertEqual(check(refuted_quote='', verdict='supported')['verdict'], 'supported')
+
     def test_reply_level_correction_requires_the_same_revision_finding_and_exact_source(self):
         revision = {'claim_id': 'P1C1', 'source': 'U3', 'through': 'U3', 'decision': 'revise', 'kind': 'fact'}
         self.state.update(last_update='U3', reassessments={'p1': revision})

@@ -217,6 +217,17 @@ def _finding(item, reviewer, claim, state, source_map, sequence):
     refs = _review_evidence(item, 'evidence', claim['evidence_ids'], state, source_map)
     # A model's agreement, invented quote or unexecuted calculation is not evidence.
     requested_support = verdict == 'supported'
+    target = ''
+    if verdict == 'refuted' and 'refuted_quote' in item:
+        # The reviewer has identified a particular statement to refute.
+        # Never transfer the verdict to a different claim or a paraphrase.
+        quote = item['refuted_quote']
+        quote = quote.strip() if isinstance(quote, str) else ''
+        original = claim.get('text', '')
+        if quote and quote in original and (quote == original or sum(c.isalnum() for c in quote) >= 4):
+            target = quote
+        else:
+            verdict = 'unverified'
     if verdict in ('supported', 'refuted') and not refs:
         verdict = 'unverified'
     link = claim.get('metric_link') or metric_link(item.get('metric_link'))
@@ -239,6 +250,8 @@ def _finding(item, reviewer, claim, state, source_map, sequence):
             'author': claim['author'], 'categories': list(dict.fromkeys(categories)),
             'verdict': verdict, 'reason': reason, 'impact': impact,
             'important': item.get('important') is True, 'evidence_ids': refs}
+    if target and verdict == 'refuted':
+        result['refuted_quote'] = target
     if reason != item['reason'].strip():
         result['submitted_reason'] = item['reason'].strip()
     if missing_bridge:

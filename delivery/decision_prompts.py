@@ -90,6 +90,7 @@ recommendation 用一两句直接回应用户关心的具体事：说出你倾�
 不复述题目，不介绍职责，不使用报告标题、编号或长清单，不假装听过其他人的意见。
 在 stance_reason 说明你用什么标准评价选项、为什么适合用户的目标。把影响结论的默认前提写进
 一两个可核查的 claims，未经确认的条件写进 unknowns，让其他成员能检查这个标准和前提。
+最后核对每个条件下的比较方向，确保各条主张、算式和建议互相一致。
 用用户最新明确的目标、条件和偏好检查这个标准，包括 brief.answers 已经纠正的旧假设。
 若已有信息足以完成比较，直接作答，unknowns 留空。不要把任何未提及的极端可能都写成未知项。
 单独核对这个问题的问法是否遗漏了实际可行的选择，或误把一个指标当作目标。若存在能改变决定的可逆尝试，
@@ -108,6 +109,11 @@ REVIEW = DISCUSSION + '''从 review_targets 选对方最影响决定的一条主
 findings 只记这项核验。reason 直接答对方，认可说清理由和条件，质疑指出哪一步会改变建议。无实质补充可留空数组。
 按主张的 evidence_ids 核对实际收到的引文和范围。evidence 可直接列对应 E 编号。新引文要逐字摘录并写明范围。
 需计算时填含 expression（纯算式）和 scope（范围）的 calculation 对象。
+先对照同一成员的几条主张与建议。若相同条件下结论相反，核对原文或重算，把判断有误的那条列为核验对象。
+反驳必须指出被证据否定的事实，或举出满足对方原条件、结果却相反的反例。写 refuted 时，把被否定的那一部分
+逐字复制到 refuted_quote，保留必要条件，在 reason 交代相反依据。其他状态的 refuted_quote 留空。
+条件句的前提没有发生、用户后来选了另一个分支、对方省略推导，都不能据此反驳原条件句。
+两边算出相同结果时说清为什么成立。能核实就用 supported，推导不足且无法确认用 unverified。
 important 表示需要对方再回应。已经有依据且无实质遗漏的认可，即使问题很重要也填 false。
 违反硬约束、足以改变选择的遗漏或推理错误填 true。无依据用 unverified。只有尚未决定的取舍才用 user_decision。
 目标改变时复核推论。原来算对的数字不算未决。open_question 只留一个会改变选择且尚未回答的问题，否则留空字符串。
@@ -162,7 +168,8 @@ def peer_shape(stage, packet, *, reply):
     if 'review_targets' in packet:
         example['findings'] = [{
             'claim_id': 'review_targets 中对方的主张编号', 'categories': ['fact|reasoning|preference|information'],
-            'verdict': 'supported|refuted|unverified|user_decision', 'reason': '一两句核验理由',
+            'verdict': 'supported|refuted|unverified|user_decision', 'refuted_quote': '',
+            'reason': '一两句核验理由',
             'impact': '影响哪项判断', 'important': False, 'open_question': '',
             'evidence': [{'source': '来源编号', 'quote': '逐字原文', 'scope': '适用范围'}], 'calculation': None,
         }]

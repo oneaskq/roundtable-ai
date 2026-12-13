@@ -310,6 +310,30 @@ class ProviderTransportTests(SimpleTestCase):
                 generate_reply(self.messages, selected)
         self.opener.assert_not_called()
 
+    def test_bailian_decision_json_is_explicit_and_does_not_unwrap_a_hanzi_answer(self):
+        qwen = ProviderConnection('qwen', 'qwen3.7-plus', 'synthetic-qwen-key', 'cn-beijing', 'low', 'bailian')
+        content = '{"answer":"保留整个对象","claims":[]}'
+        self.set_response({'choices': [{'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': content}}]})
+        options = {'system_instruction': '只返回 JSON 对象。', 'decision_json': True, 'fast_reasoning': True}
+        result = generate_reply(self.messages, qwen, **options)
+        self.assertEqual(result, content)
+        self.assertEqual(result.response_format, {'type': 'json_object'})
+        self.assertEqual(self.payload()['response_format'], result.response_format)
+        self.assertTrue(self.payload()['enable_thinking'])
+        self.assertEqual(self.payload()['thinking_budget'], 512)
+        self.assertEqual(self.opener.return_value.open.call_count, 1)
+        for selected in (self.connection, replace(qwen, model='qwen3.6-plus', reasoning_effort=''),
+                         replace(qwen, service_platform='qwencloud', reasoning_effort='')):
+            generate_reply(self.messages, selected, **options)
+            self.assertNotIn('response_format', self.payload())
+        generate_reply(self.messages, qwen)
+        self.assertNotIn('response_format', self.payload())
+        self.opener.reset_mock()
+        for invalid in ({'system_instruction': '普通文字'}, {'system_instruction': None}, {'on_text': lambda x: None}):
+            with self.assertRaises(ProviderError):
+                generate_reply(self.messages, qwen, **{**options, **invalid})
+        self.opener.assert_not_called()
+
     def test_discussion_defaults_respect_explicit_effort_and_other_model_modes(self):
         kimi = replace(self.connection, provider='kimi', model='kimi-k3.1-pro')
         for effort, fast, expected in [('', False, 'high'), ('', True, 'low'), ('high', True, 'high'), ('max', True, 'max')]:
