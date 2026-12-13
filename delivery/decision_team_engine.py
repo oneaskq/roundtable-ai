@@ -379,6 +379,13 @@ def prepare_brief(context, connections, state, before_step, after_step):
     # this empty representation is interchangeable with the brief's empty text.
     if value.get('unknowns') == []:
         value['unknowns'] = ''
+    # Some providers enumerate criteria and constraints as ordered bullets.
+    # Keep every line within the existing text limit, never coerce arbitrary
+    # JSON, and never infer that a missing constraint has been confirmed.
+    for key in ('metrics', 'constraints'):
+        items = value.get(key)
+        if isinstance(items, list) and items:
+            value[key] = '\n'.join(_text(line, key, 2000, required=True) for line in _items(items, key))
     if mode == 'quick' and not value.get('goal'):
         value['goal'] = latest[:2000]
         if not state.get('discussion_mode') and value.get('unknowns', '') == '':

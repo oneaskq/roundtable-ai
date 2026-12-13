@@ -44,6 +44,19 @@ class ClarifierUnknownsTests(SimpleTestCase):
         draft = self.replay(json.dumps({**json.loads(QUOTE_REPLY), 'questions': [question]}))
         self.assertEqual((draft['questions'], draft['unknowns']), ([question], question))
 
+    def test_listed_criteria_keep_every_line_without_another_model_request(self):
+        value = {**json.loads(QUOTE_REPLY), 'metrics': ['新听众听懂程度', '内容完整度'],
+                 'constraints': ['没有实验数据', '只有两位听众提到时长']}
+        draft = self.replay(json.dumps(value, ensure_ascii=False))
+        self.assertEqual(draft['metrics'], '新听众听懂程度\n内容完整度')
+        self.assertEqual(draft['constraints'], '没有实验数据\n只有两位听众提到时长')
+
+    def test_malformed_and_oversized_bullet_lists_remain_invalid(self):
+        for key in ('metrics', 'constraints'):
+            for lines in ([], [''], ['有效', None], [{}], [['嵌套']], [True], [1], ['字'] * 13, ['字' * 1000] * 2):
+                with self.subTest(key=key, size=len(lines)), self.assertRaisesRegex(ProviderError, key):
+                    self.replay(json.dumps({**json.loads(QUOTE_REPLY), key: lines}, ensure_ascii=False))
+
     def test_other_invalid_unknowns_and_array_fields_are_still_rejected(self):
         for key, value in [('unknowns', x) for x in (None, False, 0, {}, ['尚不确定'], '字' * 2001)] + [
                 ('constraints', []), ('goal', []), ('questions', '')]:

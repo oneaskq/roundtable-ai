@@ -34,7 +34,7 @@ quick_reply 请在输出前核对首句与算式、最终推荐是否一致；�
 若只问两种报价中选哪一个、便宜多少，可用“选…，比…便宜…元”直接写出实际选择和差价。
 只输出 {"mode":"quick或discussion", "quick_reply":"", "goal":"", "metrics":"", "constraints":"",
 "preferences":"", "assumptions":"", "unknowns":"", "questions":["..."], "assignments":[]}。
-没有未知项时 unknowns 填空字符串 ""。questions 是数组，只写最多1个会实质影响判断的问题；没有补问时填 []。discussion 的说明只是模型草稿，不代表用户已确认。'''
+goal、metrics、constraints、preferences、assumptions、unknowns 都是字符串，多个条件用换行分开。没有未知项时 unknowns 填空字符串 ""。questions 是数组，只写最多1个会实质影响判断的问题；没有补问时填 []。discussion 的说明只是模型草稿，不代表用户已确认。'''
 
 PUBLIC_SEARCH = '''若需公开事实才能判断（例如最新政策或招聘要求），使用 discussion，并增加可选字符串
 public_search_query，给出最多160字、适合向搜索服务公开的精简关键词。只包含公开主题，不得照抄用户整段问题、
