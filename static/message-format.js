@@ -444,7 +444,7 @@
 
   function checkPreview(checks, add) {
     if (!checks) return;
-    const {changes = [], missing = [], premises = [], coverage = []} = checks;
+    const {changes = [], missing = [], premises = [], coverage = [], shared = []} = checks;
     // Use only the server's matched note and author's original claim. Model
     // text is never interpreted as a source link, markup, or another vote.
     if (changes.length || missing.length) {
@@ -478,6 +478,18 @@
       else if (missing.length) label.push(missing.join("、") + " 未记录复评");
       add("补充后的复评", disclosure(label.join(" · "), group));
     }
+    if (shared.length) {
+      const group = document.createDocumentFragment();
+      for (const check of shared) {
+        const item = node("div", "report-check-item");
+        item.append(node("div", "", "另一种可能 · " + check.alternative),
+          node("div", "", "如何验证 · " + check.test), node("div", "", "会改变什么 · " + check.effect),
+          node("div", "report-check-original", check.by + " 的判断 · " + check.own_claim),
+          node("div", "report-check-original", check.about + " 的判断 · " + check.peer_claim));
+        group.append(disclosure(check.by + " 提出 · " + check.premise, item));
+      }
+      add("可能的盲区", group);
+    }
     if (premises.length) {
       const items = premises.map(check => {
         const item = node("div", "report-check-item");
@@ -485,7 +497,7 @@
           node("div", "report-check-original", check.by + " 核对 " + check.about + " 的判断 · " + check.claim));
         return item;
       });
-      add("关键前提", disclosure("哪些条件会改变建议？", ...items));
+      add("关键前提", disclosure(premises.length === 1 ? premises[0].premise : "哪些条件会改变建议？", ...items));
     }
   }
 
@@ -514,12 +526,14 @@
       value.append(content);
       preview.append(node("dt", "", title), value);
     };
-    checkPreview(decision.discussion_checks, add);
+    const checks = decision.discussion_checks;
+    const explicit = ["roundtable", "deep"].includes(decision.discussion_mode);
+    if (!explicit) checkPreview(checks, add);
     const firstText = items => Array.isArray(items) && items.find(item => typeof item === "string" && item.trim());
     const condition = firstText(decision.summary.conditions);
     const next = withoutTrailingDraft(firstText(decision.summary.next_steps), draft);
-    if (condition && !compact) add("成立条件", blocks(condition.split("\n")));
-    if (next && !compact) add("下一步", blocks(next.split("\n")));
+    if (!explicit && condition && !compact) add("成立条件", blocks(condition.split("\n")));
+    if (!explicit && next && !compact) add("下一步", blocks(next.split("\n")));
     // Use an actual matched report citation. A member's stance alone provides no source link.
     if (cited.length) {
       const first = cited.find(row => row.basisKind === "conflict")
@@ -527,12 +541,32 @@
       const evidence = node("div");
       appendInline(evidence, first.line);
       evidence.append(...first.entries.map(sourceDetail));
-      add("报告依据", evidence);
+      add(first.basisKind === "conflict" ? "依据有冲突" : "报告依据", evidence);
+    } else if (explicit && !compact) {
+      const basis = decision.summary.basis?.find(item => item.text && item.text !== decision.summary.recommendation);
+      if (basis) {
+        const label = ({inference:"模型推断", user_stated:"你提供的信息"})[basis.status] || "待核实的依据";
+        add(label, node("div", "", basis.text));
+      }
+    }
+    if (explicit) {
+      checkPreview(checks, add);
+      const gap = firstText(decision.summary.unknowns);
+      if (gap && !compact && gap !== condition && gap !== next) add("尚待核实", node("div", "", gap));
+      if (condition && !compact) add("成立条件", blocks(condition.split("\n")));
     }
     if (decision.participants?.length && Array.isArray(decision.final_opinions)) {
+      const current = decision.final_opinions.filter(opinion => opinion.subject && opinion.reason &&
+        decision.participants.some(person => person.id === opinion.participant));
+      const opposed = current.some(a => a.stance === "oppose" && current.some(b =>
+        b.stance === "support" && a.participant !== b.participant && a.subject === b.subject));
       const opinions = opinionPreview(decision);
-      add("成员意见", compact || decision.discussion_checks ? disclosure("查看立场和理由", opinions) : opinions);
+      if (explicit && opposed) add("意见分歧", opinions);
+      else if (!explicit || decision.final_opinions.length) {
+        add("成员意见", compact || checks || explicit ? disclosure("查看立场和理由", opinions) : opinions);
+      }
     }
+    if (explicit && next && !compact) add("下一步", blocks(next.split("\n")));
     return preview;
   }
 
@@ -574,6 +608,9 @@
           if (!decision.short_delivery) {
             const preview = reportPreview(decision, cited, draft, compact);
             if (preview.children.length) result.append(preview);
+          } else if (decision.discussion_checks?.missing?.length ||
+                     decision.discussion_checks?.coverage?.some(row => row.missing.length)) {
+            result.append(node("p", "report-opinion-note", "部分补充缺少成员复评，详情见完整报告。"));
           }
           const detail = node("details", "report-details");
           detail.open = expanded;

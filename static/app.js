@@ -182,7 +182,41 @@ function closeAiConsent() {
   if ($("#ai-consent")) $("#ai-consent").hidden = true;
 }
 function pauseRoundMemory() {
-  return Boolean(state.pauseMemory || (state.deliveryMode === "text" && state.roundSourcesOnly));
+  return Boolean(state.pauseMemory || state.roundSourcesOnly);
+}
+function resetRoundOptions() {
+  state.roundSourcesOnly = false;
+  state.pauseMemory = false;
+  state.discussionMode = "auto";
+}
+function roundOptionsKey() {
+  return state.user && state.conversation?.id ? `roundtable:next-round:${state.user.id}:${state.conversation.id}` : "";
+}
+function rememberRoundOptions(clear = false) {
+  const key = roundOptionsKey();
+  if (!key) return;
+  try {
+    if (clear || (!state.pauseMemory && !state.roundSourcesOnly && state.discussionMode === "auto")) {
+      sessionStorage.removeItem(key);
+    } else {
+      const task = currentTask();
+      sessionStorage.setItem(key, JSON.stringify({task:task?.id, run:task?.runs?.[0]?.id,
+        pauseMemory:state.pauseMemory, sourcesOnly:state.roundSourcesOnly, mode:state.discussionMode}));
+    }
+  } catch { /* A missing session store must not prevent changing the current round. */ }
+}
+function restoreRoundOptions() {
+  resetRoundOptions();
+  const key = roundOptionsKey();
+  if (!key) return;
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(key));
+    const task = currentTask();
+    if (!saved || saved.task !== task?.id || saved.run !== task?.runs?.[0]?.id) return;
+    state.pauseMemory = saved.pauseMemory === true;
+    state.roundSourcesOnly = saved.sourcesOnly === true;
+    if (["quick", "roundtable", "deep"].includes(saved.mode)) state.discussionMode = saved.mode;
+  } catch { /* Use the defaults for a new round. */ }
 }
 async function messageSaveReceipt(userId, draftKey, project, content) {
   const key = `roundtable:message-save:${userId}:${draftKey}`;
@@ -297,10 +331,7 @@ async function useAuth(data) {
   if (data.registration_mode) state.registrationMode = data.registration_mode;
   if (!data.authenticated) { showAuth(); setAuthMode("login"); return; }
   state.participantSelection = null;
-  state.roundSourcesOnly = false;
-  state.pauseMemory = false;
-  try { state.pauseMemory = sessionStorage.getItem(`roundtable:pause-memory:${data.user.id}`) === "1"; } catch {}
-  try { state.roundSourcesOnly = sessionStorage.getItem(`roundtable:round-sources-only:${data.user.id}`) === "1"; } catch {}
+  resetRoundOptions();
   try {
     const saved = JSON.parse(localStorage.getItem(`roundtable:participants:${data.user.id}`));
     if (Array.isArray(saved) && saved.length >= 1 && saved.length <= 3 && saved.every(id => typeof id === "string")) {
@@ -448,7 +479,13 @@ function renderParticipantOptions(locked) {
   const run = currentTask()?.runs?.[0];
   const frozen = locked && ["queued", "running", "awaiting_input"].includes(run?.status) && run.decision?.selected_members;
   const listed = frozen?.length ? frozen : members;
-  const selected = (frozen?.length ? frozen : selectedMembers()).map(member => member.id);
+  const roster = frozen?.length ? frozen : selectedMembers();
+  const selected = roster.map(member => member.id);
+  const names = $("#team-names");
+  names.hidden = !roster.length;
+  names.textContent = roster.map(person => roster.some(other => other.id !== person.id && other.provider === person.provider)
+    ? person.model : providerName(person.provider)).join(" · ");
+  names.title = roster.map(member => `${providerName(member.provider)} · ${member.model}`).join("、");
   const signature = JSON.stringify(listed);
   if (group.dataset.signature !== signature) {
     group.replaceChildren(...listed.map(member => el("label", {class: "participant-option"}, [
@@ -485,6 +522,7 @@ $("#participant-options").addEventListener("change", event => {
 function modelIdentity() {
   const revision = state.capabilities?.team?.revision; const cases = state.conversation?.acceptance_cases || [];
   return revision ? JSON.stringify([revision, state.deliveryMode === "text" ? "decision_v1" : "adaptive", state.deliveryMode, selectedMembers().map(member => member.id), cases,
+    ...(state.deliveryMode === "text" ? [state.discussionMode || "auto"] : []),
     ...(state.deliveryMode === "text" && state.roundSourcesOnly ? ["round_sources_only"] : []),
     ...(pauseRoundMemory() ? ["pause_memory"] : []),
     ...(state.conversation?.sources_count ? [state.conversation.id, state.conversation.sources_revision] : []),
@@ -559,21 +597,31 @@ function renderModelControls() {
   if ($("#composer-options-label")) $("#composer-options-label").textContent = names.length ? names.join(" · ") : "讨论成员";
   $("#starter-prompts").hidden = Boolean(state.conversation || $("#message-input").value || $("#message-input").disabled || state.activeSave);
   const scope = $("#round-sources-only");
-  scope.parentElement.hidden = state.deliveryMode !== "text";
+  const draft = $("#message-input").value.trim();
+  const textRound = draft ? !state.conversation?.acceptance_cases?.length &&
+    window.RoundtableDelivery.requestedMode(draft, run?.delivery_mode === "files") === "text" : state.deliveryMode === "text";
+  scope.parentElement.hidden = !textRound;
   scope.disabled = running || Boolean(state.activeSave) || unresolved || clarifying;
+  const mode = $("#discussion-mode");
+  mode.parentElement.hidden = !textRound || !selectedTeamReady() || running || clarifying;
+  mode.disabled = scope.disabled;
+  mode.value = state.discussionMode || "auto";
+  mode.title = ({auto:"自动推荐，发送前可以调整", quick:"一位成员回答，只调用一次",
+    roundtable:"成员独立分析，再互相核对", deep:"进一步核对成员可能共同忽略的前提"})[mode.value];
   scope.checked = run && ["queued", "running", "awaiting_input"].includes(run.status)
     ? Boolean(run.decision?.round_sources_only) : Boolean(state.roundSourcesOnly);
   const shortcut = $("#scope-toggle");
   shortcut.hidden = scope.parentElement.hidden || scope.disabled;
   shortcut.setAttribute("aria-pressed", String(scope.checked));
-  shortcut.title = scope.checked ? "恢复按需检索，按个人设置使用记忆" : "仅用本次对话和所选资料，暂停联网与记忆";
+  shortcut.title = scope.checked ? "恢复按需检索，保留单独的记忆设置" : "仅用本次对话和所选资料，暂停联网与记忆";
+  shortcut.setAttribute("aria-label", shortcut.title);
   const project = $("#composer-project");
   const title = project.value ? project.selectedOptions[0]?.textContent : "";
   $("#project-title").hidden = !title;
   $("#project-title").textContent = title || "";
   $("#project-title").title = title || "";
   const memory = $("#pause-memory");
-  memory.disabled = scope.disabled || (scope.checked && state.deliveryMode === "text");
+  memory.disabled = scope.disabled || scope.checked;
   memory.checked = run && ["queued", "running", "awaiting_input"].includes(run.status)
     ? Boolean(run.decision?.pause_memory || run.decision?.round_sources_only) : pauseRoundMemory();
   renderClarificationPrompt(clarifying, run);
@@ -992,6 +1040,7 @@ async function requestReply(reusePending = false, acceptedGoal = null, choice = 
     delivery_mode: state.deliveryMode === "files" ? "files" : "text", workflow: state.deliveryMode === "text" ? "decision_v1" : "adaptive",
     expected_max_calls: choice?.audience === "member" ? 1 : deliveryLimit(),
     ...(choice ? {round_audience: choice.audience} : {}),
+    ...(choice?.mode ? {discussion_mode: choice.mode} : {}),
     ...(choice?.audience === "member" ? {direct_member_id: choice.memberId} : {}),
     participant_ids: selectedMembers().map(member => member.id),
     ...(state.deliveryMode === "text" && state.roundSourcesOnly ? {round_sources_only: true} : {}),
@@ -1008,6 +1057,8 @@ async function requestReply(reusePending = false, acceptedGoal = null, choice = 
     if (state.activeReply !== request || !replyContextCurrent(request)) return;
     if (!result.run?.id || !result.task?.id) throw new Error("提交回执不完整，请核对状态。");
     request.runId = result.run.id;
+    rememberRoundOptions(true);
+    resetRoundOptions();
     forgetSubmission(request.conversationId, request.clientRequestId);
     clearTimeout(request.timeout);
     if (result.message && !state.messages.some((message) => message.id === result.message.id)) state.messages.push(result.message);
@@ -1060,6 +1111,8 @@ async function checkPendingSubmission(id) {
   const result = await api(`/api/conversations/${encodeURIComponent(id)}/submissions/${encodeURIComponent(saved.id)}`);
   if (authVersion !== state.authVersion || version !== state.viewVersion || state.conversation?.id !== id) return;
   if (result.found) {
+    rememberRoundOptions(true);
+    resetRoundOptions();
     forgetSubmission(id, saved.id);
     state.replyFeedback[id] = {text: "已找到这次提交，下面显示当前状态；没有重复提交。"};
   }
@@ -1407,6 +1460,17 @@ function teamChatMessage(item, run, stage = null, members = [item]) {
       ...members.map(member => el("p", {}, [el("strong", {text: providerName(member.provider) + "："}), document.createTextNode(member.content)])),
     ]));
   }
+  let reassessment = null;
+  if (isUser && item.reassessment) {
+    const {changes, missing} = item.reassessment;
+    const underway = ["queued", "running", "awaiting_input"].includes(run.status);
+    const gap = missing.length && missing.join("、") + (underway ? " 暂无复评" : " 未记录复评");
+    const title = [changes.length && `${changes.length} 位成员已复评`, gap].filter(Boolean).join(" · ");
+    reassessment = changes.length ? el("details", {class:"note-recheck", dataset:{analysisKey:item.id + "/reassessment"}}, [
+      el("summary", {text:title}),
+      ...changes.map(change => el("p", {}, [el("strong", {text:change.by + " · " + change.label}), "　" + change.reason])),
+    ]) : el("small", {class:"team-chat-status", text:title});
+  }
   const copyLabel = isUser ? "复制消息" : item.sendable_text ? "复制完整回复" : "复制回复";
   const body = turn?.text && !turn.detail ? [turn.decision, turn.text].filter(Boolean).join("。") : item.content || "";
   const copyText = item.later_user_notes?.length ? "【依据补充前的信息】\n" + body : body;
@@ -1418,7 +1482,7 @@ function teamChatMessage(item, run, stage = null, members = [item]) {
   return el("article", { class: `team-chat-message${isUser ? " is-user" : ""}`, dataset: isUser ? {userTurn: item.id} : {} }, [
     teamChatAvatar(item.provider, isUser),
     el("div", { class: "team-chat-message-body" }, [el("div", { class: "team-chat-meta" }, [el("strong", { text: name, title: metadata }), !isUser && subtitle ? el("span", {text:subtitle}) : null]), text, copy,
-      ...speakers.flatMap(({member}) => memberReplyActions(member, run)), status ? el("small", { class: "team-chat-status", text: status }) : null]),
+      ...speakers.flatMap(({member}) => memberReplyActions(member, run)), status && !reassessment ? el("small", { class: "team-chat-status", text: status }) : null, reassessment]),
   ]);
 }
 function copyButton(label, text, className = "message-action") {
@@ -1791,7 +1855,9 @@ async function openConversation(id) {
   const version = ++state.viewVersion;
   const data = await api(`/api/conversations/${encodeURIComponent(id)}`);
   if (version !== state.viewVersion) return;
+  const switched = state.conversation?.id !== id;
   state.conversation = data.conversation; state.messages = data.messages || []; state.tasks = data.tasks || [];
+  if (switched) restoreRoundOptions();
   rememberConversation();
   composerDrafts.restore();
   restoreConversationMode();
@@ -1805,6 +1871,7 @@ function newConversation(options = {}) {
   if (isMfaBlocked()) { showToast("请先完成账号的多因素验证。", true); return; }
   if (!options.skipRemember) composerDrafts.remember();
   stopReplyWaiting("navigation"); state.conversation = null; state.messages = []; state.tasks = []; state.messageEdit = null;
+  resetRoundOptions();
   rememberConversation(); state.followLatest = true;
   setDeliveryMode("text");
   $("#conversation-menu").open = false; $("#team-record").open = false; $("#work-log").open = false;
@@ -2142,7 +2209,8 @@ $("#scope-toggle").addEventListener("click", () => {
   const scope = $("#round-sources-only");
   if (scope.disabled) return;
   scope.click();
-  showToast(scope.checked ? "已关闭联网检索" : "已恢复按需联网检索");
+  showToast(scope.checked ? "本轮仅用对话和所选资料，已暂停联网与记忆" :
+    state.pauseMemory ? "已恢复按需检索，本轮记忆仍暂停" : "已恢复按需检索，记忆遵循个人设置");
 });
 $("#stop-round").addEventListener("click", () => {
   const stop = $("#pause-task");
@@ -2240,14 +2308,19 @@ document.addEventListener("keydown", event => {
   if (event.shiftKey && key === "s") { event.preventDefault(); $("#menu-toggle").click(); }
 });
 $("#composer-project").addEventListener("change", () => { composerDrafts.remember(); renderModelControls(); });
+$("#discussion-mode").addEventListener("change", event => {
+  state.discussionMode = event.target.value;
+  rememberRoundOptions();
+  state.aiConsentFor = null; closeAiConsent(); renderModelControls();
+});
 $("#round-sources-only").addEventListener("change", event => {
   state.roundSourcesOnly = event.target.checked;
-  try { sessionStorage.setItem(`roundtable:round-sources-only:${state.user.id}`, state.roundSourcesOnly ? "1" : "0"); } catch {}
+  rememberRoundOptions();
   state.aiConsentFor = null; closeAiConsent(); renderModelControls();
 });
 $("#pause-memory").addEventListener("change", event => {
   state.pauseMemory = event.target.checked;
-  try { sessionStorage.setItem(`roundtable:pause-memory:${state.user.id}`, state.pauseMemory ? "1" : "0"); } catch {}
+  rememberRoundOptions();
   state.aiConsentFor = null; closeAiConsent(); renderModelControls();
 });
 $("#draft-use-local").addEventListener("click", () => composerDrafts.resolveConflict(true));
@@ -2277,14 +2350,21 @@ function promptAIConsent(action, format = null, chooseFormat = false) {
   if (chooseAudience) {
     const select = $("#consent-audience");
     const goal = state.consentDraft.text ?? currentTask()?.goal ?? "";
-    const options = [el("option", {value:"team", text:`全队讨论 · 最多 ${deliveryLimit()} 次`}),
-      ...selectedMembers().map(member => el("option", {
-        value:member.id, text:`只问 ${providerName(member.provider)} · ${member.model}（1 次）`}))];
+    const members = selectedMembers();
+    const recommendation = window.RoundtableDelivery.discussionChoice(goal, state.discussionMode, {
+      materials: Boolean(state.conversation?.included_sources_count),
+      followup: Boolean(currentTask()?.runs?.length || state.conversation?.sources_count),
+    });
+    const options = [
+      el("option", {value:"team", text:`圆桌讨论 · 最多 ${deliveryLimit()} 次`}),
+      el("option", {value:"deep", text:`深度审查 · 最多 ${deliveryLimit()} 次`}),
+      ...members.map(member => el("option", {
+        value:member.id, text:`快速回答 · ${providerName(member.provider)} · ${member.model}（1 次）`}))];
     // Preserve natural-language mentions, including names inside quoted-report follow-ups.
-    const possibleAddress = /千问|深度求索|qwen|deepseek|kimi|ai gateway/i.test(goal);
-    if (possibleAddress) options.unshift(el("option", {value:"auto", text:"按原文点名，未单独点名时全队讨论"}));
+    if (recommendation.address) options.unshift(el("option", {value:"auto", text:"按原文点名，未单独点名时全队讨论"}));
     select.replaceChildren(...options);
-    select.value = possibleAddress ? "auto" : "team";
+    select.value = ({address:"auto", quick:members[0]?.id, deep:"deep"})[recommendation.mode] || "team";
+    state.consentDraft.suggestion = {value:select.value, reason:recommendation.reason};
   }
   renderConsentCost();
   $("#ai-consent-save").hidden = action !== "send";
@@ -2300,8 +2380,10 @@ function renderConsentCost() {
   const select = $("#consent-audience");
   const choosing = state.deliveryMode === "text" && !chooseFormat;
   const member = choosing && selectedMembers().find(person => person.id === select.value);
-  draft.choice = !choosing ? null : {identity:state.pendingConsent, audience:member ? "member" : select.value,
-    ...(member ? {memberId:member.id} : {})};
+  const mode = member ? "quick" : ({team:"roundtable", deep:"deep"})[select.value];
+  draft.choice = !choosing ? null : {identity:state.pendingConsent,
+    audience:member ? "member" : select.value === "auto" ? "auto" : "team",
+    ...(mode ? {mode} : {}), ...(member ? {memberId:member.id} : {})};
   const count = state.conversation?.included_sources_count || 0;
   const materials = count ? `，以及所选 ${count} 份材料的文字与出处` : "";
   const cost = member ? "本轮只调用该成员 1 次，不联网检索。" : state.deliveryMode === "text"
@@ -2310,7 +2392,11 @@ function renderConsentCost() {
   const names = member ? `${providerName(member.provider)} · ${member.model}` : modelName();
   const keyNote = state.capabilities?.key_source === "personal" ? "当前使用你的个人 API 密钥（不消耗服务器共享额度）。" : "当前连接未提供本轮报价，费用以服务商账单为准。";
   const memoryNote = pauseRoundMemory() ? "本轮暂停读取和学习个人记忆。" : "开启跨对话记忆时，还会收到相关的个人记忆。";
-  $("#ai-consent-text").textContent = `${cost}参与成员：${names}。模型会收到本次对话、相关成果和成员回复${materials}。${memoryNote}${keyNote}`;
+  const suggested = choosing && draft.suggestion?.value === select.value && draft.suggestion.reason;
+  const purpose = choosing && mode === "deep" ? "成员先独立判断、互相核对，再检查可能共同忽略的前提和验证方法。" :
+    choosing && mode === "roundtable" ? "成员先独立判断，再交叉核对依据，保留有理由的分歧。" : "";
+  const reason = suggested || purpose;
+  $("#ai-consent-text").textContent = `${reason ? reason + "\n" : ""}${cost}参与成员：${names}。模型会收到本次对话、相关成果和成员回复${materials}。${memoryNote}${keyNote}`;
   const selected = member ? [member] : selectedMembers();
   const modelsKey = models => JSON.stringify(models.map(model => JSON.stringify(model)).sort());
   const selectedKey = modelsKey(selected.map(person => [person.provider, person.model]));
@@ -2371,7 +2457,9 @@ async function startSavedDelivery() {
     if (!availability.enabled) return;
     const id = state.conversation.id;
     const updating = recovery.kind === "late_update";
-    const explanation = updating ? "保留之前的分析和核验，由总结成员按最新补充重新给出建议。点名可能增加一次回复，模型调用可能计费。" :
+    const explanation = updating ? (run.decision?.discussion_mode
+      ? "沿用先前分析，在剩余次数内请成员复评，再按最新补充更新建议。次数不足时优先保留一次总结，未完成的复评会标明。调用可能计费。"
+      : "保留之前的分析和核验，由总结成员按最新补充重新给出建议。点名可能增加一次回复，模型调用可能计费。") :
       "从「" + recovery.label + "」核对并继续。沿用原成员和资料，后续模型调用可能计费。";
     openForm(updating ? "按补充更新建议" : "从保存的阶段继续", [], "确认继续", async () => {
       await api(`/api/conversations/${encodeURIComponent(id)}/runs/${encodeURIComponent(run.id)}/continue`,
@@ -2546,6 +2634,7 @@ $("#composer").addEventListener("submit", async (event) => {
       rememberConversation(); state.followLatest = true;
       if (saved.message && !state.messages.some(item => item.id === saved.message.id)) state.messages.push(saved.message);
       if (saved.task) state.tasks = [saved.task, ...state.tasks.filter((task) => task.id !== saved.task.id)];
+      rememberRoundOptions();
       delete state.replyFeedback[conversationId];
       if ($("#message-input").value.trim() === content) $("#message-input").value = "";
       if (operation.draftKey === "new" && composerDrafts.text("new") === $("#message-input").value) {
@@ -2627,6 +2716,7 @@ $("#dialog-form").addEventListener("submit", async (event) => {
 sourcesUI = window.RoundtableSources?.create({api,
   onDraftReady(conversation) {
     state.conversation = conversation;
+    rememberRoundOptions();
     composerDrafts.forget("new", $("#message-input").value);
     rememberConversation(); composerDrafts.remember(); renderChat(true);
     void refreshWorkspace().catch(() => {});

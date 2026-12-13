@@ -11,18 +11,18 @@
   <title>圆桌 · 看清依据，自己判断</title>
   <link rel="stylesheet" href="{% static 'app.css' %}?v=0.34.0">
   <link rel="icon" type="image/svg+xml" href="{% static 'favicon.svg' %}?v=3">
-  <link rel="stylesheet" href="{% static 'report-followup.css' %}?v=0.31.0">
+  <link rel="stylesheet" href="{% static 'report-followup.css' %}?v=0.34.0">
   <script src="{% static 'report-followup.js' %}?v=0.26.0" defer></script>
-  <script src="{% static 'message-format.js' %}?v=0.32.0" defer></script>
+  <script src="{% static 'message-format.js' %}?v=0.34.0" defer></script>
   <script src="{% static 'sources.js' %}?v=0.28.1" defer></script>
   <link rel="stylesheet" href="{% static 'discussion-status.css' %}?v=0.33.0">
   <script src="{% static 'discussion-timing.js' %}?v=2" defer></script>
   <script src="{% static 'discussion-presentation.js' %}?v=0.30.0" defer></script>
-  <script src="{% static 'delivery-intent.js' %}?v=0.25.1" defer></script>
+  <script src="{% static 'delivery-intent.js' %}?v=0.34.0" defer></script>
   <script src="{% static 'conversation-outline.js' %}?v=1" defer></script>
   <script src="{% static 'model-settings.js' %}?v=0.28.1" defer></script>
   <script src="{% static 'composer-drafts.js' %}?v=1" defer></script>
-  <script src="{% static 'app.js' %}?v=0.33.0" defer></script>
+  <script src="{% static 'app.js' %}?v=0.34.0" defer></script>
 </head>
 <body>
   <div class="csrf-holder" hidden>{% csrf_token %}</div>
@@ -123,12 +123,13 @@
               <button id="team-manage" class="text-button" type="button">管理模型与密钥</button>
             </div>
           </details>
+          <span id="team-names" dir="auto" hidden></span>
           <span id="project-title" dir="auto" hidden></span>
           <div class="page-crumb"><button id="return-chat" class="text-button" type="button">返回对话</button><span aria-hidden="true"> / </span><span id="view-title">工作空间</span><span aria-hidden="true"> / </span><strong id="view-subtitle">圆桌</strong></div>
         </div>
-        <button id="scope-toggle" type="button" aria-pressed="false" aria-label="关闭联网检索" title="仅使用本轮资料，不联网检索" hidden>
+        <button id="scope-toggle" type="button" aria-pressed="false" aria-label="本轮暂停联网与记忆" title="仅用本次对话和所选资料，暂停联网与记忆" hidden>
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a15 15 0 0 0 0 18 15 15 0 0 0 0-18Z"/><path class="scope-off" d="m4 4 16 16"/></svg>
-          <span>联网已关</span>
+          <span>仅本轮资料</span>
         </button>
         <button id="mobile-new" class="icon-button" type="button" aria-label="新对话"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4H7a4 4 0 0 0-4 4v9a4 4 0 0 0 4 4h9a4 4 0 0 0 4-4v-5"/><path d="m17.7 3.3-8.2 8.2-.9 3.9 3.9-.9 8.2-8.2a2.12 2.12 0 0 0-3-3Z"/></svg></button>
         <div id="conversation-heading" class="conversation-heading" hidden>
@@ -143,7 +144,7 @@
       <section id="roundtable-view" class="view chat-view">
         <div id="chat-scroll" class="chat-scroll" tabindex="0" aria-label="对话内容"><div id="chat-content" class="chat-content">
         <div id="chat-empty" class="chat-empty">
-          <h1>今天想聊什么？</h1>
+          <h1>今天想弄清什么问题？</h1>
         </div>
         <div id="messages" class="messages" aria-live="polite"></div>
         <div id="reply-feedback" class="reply-feedback" role="status" aria-live="polite" hidden><p id="reply-feedback-text"></p><div class="reply-actions"><button type="button" id="request-reply" class="button primary">开始协作</button><button type="button" id="setup-saved-question" class="button primary" aria-controls="composer-options" hidden>去配置模型</button><button type="button" id="retry-pending-submission" class="button" hidden>继续同一次提交</button><button type="button" id="stop-waiting" class="text-button" hidden>停止等待</button><button type="button" id="refresh-conversation" class="text-button">刷新状态</button></div></div>
@@ -162,7 +163,7 @@
           <button id="scroll-to-bottom" class="scroll-to-bottom icon-button" type="button" aria-label="查看最新消息" title="查看最新消息" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16m-6-6 6 6 6-6"/></svg></button>
           <section id="ai-consent" class="ai-consent" aria-label="确认本轮模型调用" hidden>
             <div class="consent-details" tabindex="0" role="region" aria-label="本轮调用范围和费用">
-              <label id="consent-audience-label" for="consent-audience" hidden>这轮问谁
+              <label id="consent-audience-label" for="consent-audience" hidden>本轮模式
                 <select id="consent-audience"></select>
               </label>
               <p id="ai-consent-text"></p>
@@ -215,6 +216,16 @@
                   </details>
                 </div>
               </details>
+              <label class="discussion-mode" hidden>
+                <span class="sr-only">本轮讨论模式</span>
+                <select id="discussion-mode" title="自动推荐，发送前可以调整">
+                  <option value="auto">自动</option>
+                  <option value="quick">快速</option>
+                  <option value="roundtable">圆桌</option>
+                  <option value="deep">深度</option>
+                </select>
+                <svg class="chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+              </label>
               <span id="composer-count" class="composer-count" aria-live="off">0 / 12000</span>
               <button type="button" id="skip-clarification" class="text-button" hidden>跳过，继续讨论</button>
               <div class="send-wrap">

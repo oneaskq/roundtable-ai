@@ -58,6 +58,17 @@
   overflow-wrap: anywhere;
 }
 .report-preview dd > p { margin: 0; }
+.note-recheck {
+  max-width: min(100%, 36rem);
+  margin-block: 5px;
+  font-size: 13px;
+  line-height: 1.65;
+  color: var(--ink-secondary);
+  overflow-wrap: anywhere;
+}
+.note-recheck summary { color: var(--muted); cursor: pointer; text-align: end; font-size: 12px; }
+.note-recheck p { margin: 6px 0 0; padding-inline-start: 12px; border-inline-start: 2px solid var(--line); text-align: start; }
+.report-check + .report-check { margin-top: 6px; }
 .report-check > summary {
   width: fit-content;
   cursor: pointer;

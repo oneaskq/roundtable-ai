@@ -843,6 +843,14 @@ input[type="checkbox"][role="switch"]:disabled {
 .topbar-left, .conversation-heading-actions { display: flex; align-items: center; gap: 6px; }
 .topbar-left { margin-right: auto; min-width: 0; }
 .page-crumb { display: flex; align-items: center; gap: 10px; color: var(--muted); white-space: nowrap; }
+#team-names {
+  color: var(--muted);
+  font-size: 13px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 #project-title {
   border-left: 1px solid var(--line-strong);
   padding-left: 14px;
@@ -870,7 +878,7 @@ input[type="checkbox"][role="switch"]:disabled {
 #scope-toggle[aria-pressed="false"] :is(.scope-off, span) { display: none; }
 .page-crumb strong { color: var(--ink); font-weight: 550; }
 .main-pane:has(#roundtable-view:not([hidden])) .page-crumb,
-.main-pane:has(#roundtable-view[hidden]) :is(.conversation-heading, .team-picker, #scope-toggle, #project-title) { display: none; }
+.main-pane:has(#roundtable-view[hidden]) :is(.conversation-heading, .team-picker, #scope-toggle, #team-names, #project-title) { display: none; }
 .team-picker { position: relative; flex: none; }
 .team-picker > summary {
   display: flex;
@@ -1079,7 +1087,7 @@ input[type="checkbox"][role="switch"]:disabled {
 .composer {
   position: relative;
   display: grid;
-  grid-template-columns: 36px minmax(0, 1fr) auto auto;
+  grid-template-columns: 36px minmax(0, 1fr) auto auto auto;
   column-gap: 6px;
   align-items: center;
   width: 100%;
@@ -1138,7 +1146,30 @@ input[type="checkbox"][role="switch"]:disabled {
 }
 .composer .sources-open { grid-area: 5 / 1; }
 .composer .sources-open svg { width: 24px; height: 24px; }
-.composer-options { grid-area: 5 / 3; }
+.composer-options { grid-area: 5 / 4; }
+.discussion-mode {
+  grid-area: 5 / 3;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  color: var(--muted);
+}
+.discussion-mode .chevron { position: absolute; right: 7px; width: 13px; height: 13px; pointer-events: none; }
+#discussion-mode {
+  appearance: none;
+  border: 0;
+  padding: 0 23px 0 10px;
+  height: 34px;
+  border-radius: var(--r-pill);
+  background: transparent;
+  font-size: 13px;
+  color: inherit;
+}
+#discussion-mode option { background: var(--paper); color: var(--ink); }
+#discussion-mode:hover, #discussion-mode:has(option:checked:not([value="auto"])) {
+  background: var(--surface-muted);
+  color: var(--ink);
+}
 .composer-options > summary svg { width: 20px; height: 20px; }
 .composer .sources-open:hover:not(:disabled), .composer-options > summary:hover,
 .composer-options[open] > summary { background: var(--surface-hover); }
@@ -1307,7 +1338,7 @@ input[type="checkbox"][role="switch"]:disabled {
 }
 #skip-clarification { grid-area: 5 / 2; justify-self: start; padding-inline: 2px; }
 .send-button, #stop-round {
-  grid-area: 5 / 4;
+  grid-area: 5 / 5;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -2882,6 +2913,8 @@ dialog textarea { min-height: 100px; resize: vertical; }
   #mobile-new svg, #menu-toggle svg { width: 22px; height: 22px; }
   .nav-kbd, .page-crumb span, #task-status { display: none; }
   #scope-toggle span { display: none; }
+  #team-names { font-size: 12px; }
+  .topbar-left:has(#project-title:not([hidden])) #team-names { display: none; }
   #project-title { padding-left: 6px; font-size: 12px; }
   .page-crumb { gap: 6px; }
   .team-picker > summary { font-size: 17px; }

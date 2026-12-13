@@ -42,5 +42,23 @@
   function mentionsOfficeFormat(content) {
     return /pdf|docx?|xlsx?|pptx?|excel|word|powerpoint|工作簿|电子表格|演示文稿|幻灯片/i.test(String(content || "").normalize("NFKC"));
   }
-  window.RoundtableDelivery = {requestedMode, mentionsOfficeFormat};
+  // This is a local suggestion for the confirmation screen, never authorization.
+  function discussionChoice(text, preference = "auto", {materials = false, followup = false} = {}) {
+    const goal = String(text || "").trim();
+    const address = /千问|深度求索|qwen|deepseek|kimi|ai gateway/i.test(goal);
+    if (["quick", "roundtable", "deep"].includes(preference)) return {mode: preference, address};
+    if (address) return {mode: "address", address};
+    const deep = /盲[区点]|共同(?:假设|前提)|默认了?哪些前提|隐含(?:假设|前提)|深度(?:审查|核验|分析)|逻辑漏洞|证据.{0,8}推翻|反事实|blind spots?|shared assumptions?/iu;
+    if (deep.test(goal)) return {mode:"deep", reason:"你想检查前提或找出遗漏。"};
+    const discuss = /比较|对比|选[择哪]|取舍|评估|决策|审查|审阅|讨论|一起|各自|分别|你们|全体|分析|风险|核实|检查|查证|搜[索一下]|联网|最新|实时|预算|投资|合同|药|诊断|治疗|材料|附件|报告|引用|@|compare|search|verify|review|debate|latest/iu;
+    const greeting = /^(?:你[好早]|您好|在吗|嗨|哈[喽啰]|早[上安]|晚安|hi\b|hello\b|hey\b|谢谢|多谢)[呀啊哦吗呢好!！?？。~～\s]*$/iu;
+    const wording = /^(?:请你?|麻烦|能否|可以)?(?:帮我)?(?:简单|再)?(?:翻译|润色|改写|缩写|精简|扩写|取个名字|起个名字|写一句|一句话解释|什么是)|^(?:translate|rewrite|rephrase)\b/iu;
+    const meal = /^(?:今天|明天|今晚|今[早晚]上?|早[上饭餐]|午[饭餐]|中午|晚[上饭餐])(?:想|可以|要|该)?吃(?:点|个)?什么/iu;
+    if (!materials && !followup && goal.length <= 160 && !discuss.test(goal) &&
+        (greeting.test(goal) || wording.test(goal) || meal.test(goal))) {
+      return {mode:"quick", reason:"日常小问题，建议先问一位成员。"};
+    }
+    return {mode:"roundtable", reason: materials ? "结合所选资料，让成员分别判断并交叉核对。" : ""};
+  }
+  window.RoundtableDelivery = {requestedMode, mentionsOfficeFormat, discussionChoice};
 })();
