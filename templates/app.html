@@ -123,7 +123,7 @@
               <button id="team-manage" class="text-button" type="button">管理模型与密钥</button>
             </div>
           </details>
-          <span id="team-names" dir="auto" hidden></span>
+          <button id="team-names" type="button" aria-controls="team-picker" hidden><span class="team-roster" dir="auto"></span><span class="team-count"></span></button>
           <span id="project-title" dir="auto" hidden></span>
           <div class="page-crumb"><button id="return-chat" class="text-button" type="button">返回对话</button><span aria-hidden="true"> / </span><span id="view-title">工作空间</span><span aria-hidden="true"> / </span><strong id="view-subtitle">圆桌</strong></div>
         </div>
@@ -185,6 +185,16 @@
             <label class="sr-only" for="message-input">给圆桌发消息</label><textarea data-reply-style="{{ reply_style_pattern }}" id="message-input" rows="1" maxlength="12000" placeholder="有问题，尽管问" aria-describedby="composer-hint composer-count" required></textarea>
             <div class="composer-bottom">
               <button id="sources-open" class="icon-button sources-open" type="button" aria-label="添加材料" aria-haspopup="dialog" aria-controls="sources-dialog" title="添加或查看参考材料" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
+              <label class="discussion-mode" hidden>
+                <span class="sr-only">本轮讨论模式</span>
+                <select id="discussion-mode" title="自动推荐，发送前可以调整">
+                  <option value="auto">自动</option>
+                  <option value="quick">快速</option>
+                  <option value="roundtable">圆桌</option>
+                  <option value="deep">深度</option>
+                </select>
+                <svg class="chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+              </label>
               <details id="composer-options" class="composer-options"><summary aria-label="对话设置" title="对话设置"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h3m6 0h9M3 17h9m6 0h3"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/></svg></summary>
                 <div class="composer-settings">
                   <button type="button" id="choose-team" class="settings-team">讨论成员 <span id="composer-options-label"></span><svg class="chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
@@ -216,16 +226,6 @@
                   </details>
                 </div>
               </details>
-              <label class="discussion-mode" hidden>
-                <span class="sr-only">本轮讨论模式</span>
-                <select id="discussion-mode" title="自动推荐，发送前可以调整">
-                  <option value="auto">自动</option>
-                  <option value="quick">快速</option>
-                  <option value="roundtable">圆桌</option>
-                  <option value="deep">深度</option>
-                </select>
-                <svg class="chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
-              </label>
               <span id="composer-count" class="composer-count" aria-live="off">0 / 12000</span>
               <button type="button" id="skip-clarification" class="text-button" hidden>跳过，继续讨论</button>
               <div class="send-wrap">

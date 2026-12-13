@@ -64,7 +64,7 @@ def recent_round_usage(owner):
         'delivery_mode', 'workflow', 'created_at', 'finished_at', 'calls_used',
         'decision_state__direct_provider', 'decision_state__direct_participant',
         'decision_state__selected_members', 'decision_state__participants',
-        'decision_state__token_usage')[:40]
+        'decision_state__token_usage', 'decision_state__discussion_mode')[:40]
     examples = {}
     for row in rows:
         roster = row['decision_state__selected_members'] or row['decision_state__participants'] or []
@@ -82,11 +82,16 @@ def recent_round_usage(owner):
                 continue
         if not models:
             continue
-        key = row['workflow'], row['delivery_mode'], single, tuple(models)
+        mode = row['decision_state__discussion_mode']
+        if mode not in ('quick', 'roundtable', 'deep'):
+            mode = None
+        key = row['workflow'], row['delivery_mode'], single, tuple(models), mode
         seconds = round((row['finished_at'] - row['created_at']).total_seconds())
         if key not in examples and seconds >= 0:
             entry = {'workflow': row['workflow'], 'mode': row['delivery_mode'], 'single': single, 'models': models,
                      'calls': row['calls_used'], 'seconds': seconds}
+            if mode:
+                entry['discussion_mode'] = mode
             token_usage = row['decision_state__token_usage']
             if isinstance(token_usage, dict) and type(token_usage.get('total_tokens')) is int and token_usage['total_tokens'] > 0:
                 entry['total_tokens'] = token_usage['total_tokens']

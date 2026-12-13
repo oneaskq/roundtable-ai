@@ -483,9 +483,13 @@ function renderParticipantOptions(locked) {
   const selected = roster.map(member => member.id);
   const names = $("#team-names");
   names.hidden = !roster.length;
-  names.textContent = roster.map(person => roster.some(other => other.id !== person.id && other.provider === person.provider)
+  const rosterText = roster.map(person => roster.some(other => other.id !== person.id && other.provider === person.provider)
     ? person.model : providerName(person.provider)).join(" · ");
+  names.querySelector(".team-roster").textContent = rosterText;
+  names.querySelector(".team-count").textContent = roster.length + " 位";
+  names.toggleAttribute("data-many", rosterText.length > 16);
   names.title = roster.map(member => `${providerName(member.provider)} · ${member.model}`).join("、");
+  names.setAttribute("aria-label", "查看讨论成员，" + names.title);
   const signature = JSON.stringify(listed);
   if (group.dataset.signature !== signature) {
     group.replaceChildren(...listed.map(member => el("label", {class: "participant-option"}, [
@@ -600,7 +604,7 @@ function renderModelControls() {
   const draft = $("#message-input").value.trim();
   const textRound = draft ? !state.conversation?.acceptance_cases?.length &&
     window.RoundtableDelivery.requestedMode(draft, run?.delivery_mode === "files") === "text" : state.deliveryMode === "text";
-  scope.parentElement.hidden = !textRound;
+  scope.parentElement.hidden = !textRound && !state.roundSourcesOnly;
   scope.disabled = running || Boolean(state.activeSave) || unresolved || clarifying;
   const mode = $("#discussion-mode");
   mode.parentElement.hidden = !textRound || !selectedTeamReady() || running || clarifying;
@@ -611,7 +615,7 @@ function renderModelControls() {
   scope.checked = run && ["queued", "running", "awaiting_input"].includes(run.status)
     ? Boolean(run.decision?.round_sources_only) : Boolean(state.roundSourcesOnly);
   const shortcut = $("#scope-toggle");
-  shortcut.hidden = scope.parentElement.hidden || scope.disabled;
+  shortcut.hidden = !textRound || scope.disabled;
   shortcut.setAttribute("aria-pressed", String(scope.checked));
   shortcut.title = scope.checked ? "恢复按需检索，保留单独的记忆设置" : "仅用本次对话和所选资料，暂停联网与记忆";
   shortcut.setAttribute("aria-label", shortcut.title);
@@ -625,7 +629,8 @@ function renderModelControls() {
   memory.checked = run && ["queued", "running", "awaiting_input"].includes(run.status)
     ? Boolean(run.decision?.pause_memory || run.decision?.round_sources_only) : pauseRoundMemory();
   renderClarificationPrompt(clarifying, run);
-  $("#message-input").placeholder = budgetWait ? "需要时，可更新你的回答…" : clarifying ? "写下你的回答…" : "有问题，尽管问";
+  $("#message-input").placeholder = budgetWait ? "需要时，可更新你的回答…" : clarifying ? "写下你的回答…" :
+    window.matchMedia("(max-width:360px)").matches ? "问问圆桌" : "有问题，尽管问";
   $("#message-input").maxLength = clarifying ? 2000 : 12000;
   $("#connection-summary").textContent = state.capabilityError || team?.notice || (team ? "团队仍需完成模型连接与验收。" : "正在读取团队状态。");
   $("#availability-text").textContent = budgetWait ? "回答已保存，额度恢复后可以继续。" : clarifying ? "回答或跳过后，会按本轮已确认的额度继续。" : running ? "后台处理本轮任务 · 停止后可继续发送" : state.capabilityError || (available ? (hasTeamConsent() ? `本轮最多 ${deliveryLimit()} 次模型调用` : "发送前确认参与成员和调用额度") : team?.configured ? "模型待验收 · 可先保存需求" : team ? "AI 未配置 · 可先保存需求" : "读取团队状态中…");
@@ -633,7 +638,7 @@ function renderModelControls() {
     $("#availability-text").textContent = teamSetupHint() + " 可先保存问题。";
     $("#message-input").placeholder = "写下想讨论的问题，可先保存";
   }
-  const actionLabel = budgetWait ? "更新回答并继续" : clarifying ? "回答后继续" : running ? "协作中" : task?.status === "paused" ? "保存补充" : available ? "发送并开始团队协作" : "保存问题";
+  const actionLabel = budgetWait ? "更新回答并继续" : clarifying ? "回答后继续" : running ? "协作中" : task?.status === "paused" ? "保存补充" : available ? "发送前确认" : "保存问题";
   $("#send-message").setAttribute("aria-label", actionLabel); $("#send-message").title = actionLabel;
   $("#composer-hint").textContent = `Enter ${actionLabel} · Shift + Enter 换行`;
   if ($("#send-label")) $("#send-label").textContent = state.activeSave ? "保存中…" : actionLabel;
@@ -2217,12 +2222,14 @@ $("#stop-round").addEventListener("click", () => {
   if (!stop.hidden && currentTask()?.status === "running") stop.click();
 });
 $("#mobile-new").addEventListener("click", newConversation);
+$("#team-names").addEventListener("click", openTeamPicker);
 $("#team-manage").addEventListener("click", () => switchView("models"));
-$("#choose-team").addEventListener("click", () => {
+$("#choose-team").addEventListener("click", openTeamPicker);
+function openTeamPicker() {
   $("#composer-options").open = false;
   $("#team-picker").open = true;
   $("#team-picker > summary").focus();
-});
+}
 $("#menu-toggle").addEventListener("click", () => {
   if (!window.matchMedia("(max-width:760px)").matches) {
     const collapsed = document.body.classList.toggle("sidebar-collapsed");
@@ -2235,6 +2242,9 @@ $("#menu-toggle").addEventListener("click", () => {
 });
 $("#sidebar-shade").addEventListener("click", () => { closeSidebar(); $("#menu-toggle").focus(); });
 window.matchMedia("(max-width:760px)").addEventListener("change", () => { closeSidebar(); resizeComposer(); });
+window.matchMedia("(max-width:360px)").addEventListener("change", () => {
+  if (state.user) { renderModelControls(); resizeComposer(); }
+});
 function placeComposerSettings() {
   if (!$("#composer-options").open || $("#roundtable-view").hidden) return;
   const anchor = $("#composer-options > summary").getBoundingClientRect();
@@ -2358,8 +2368,11 @@ function promptAIConsent(action, format = null, chooseFormat = false) {
     const options = [
       el("option", {value:"team", text:`圆桌讨论 · 最多 ${deliveryLimit()} 次`}),
       el("option", {value:"deep", text:`深度审查 · 最多 ${deliveryLimit()} 次`}),
-      ...members.map(member => el("option", {
-        value:member.id, text:`快速回答 · ${providerName(member.provider)} · ${member.model}（1 次）`}))];
+      ...members.map(member => {
+        const distinguish = members.some(other => other.id !== member.id && other.provider === member.provider);
+        const name = distinguish ? member.model : providerName(member.provider);
+        return el("option", {value:member.id, text:`快速回答 · ${name}（1 次）`});
+      })];
     // Preserve natural-language mentions, including names inside quoted-report follow-ups.
     if (recommendation.address) options.unshift(el("option", {value:"auto", text:"按原文点名，未单独点名时全队讨论"}));
     select.replaceChildren(...options);
@@ -2390,19 +2403,20 @@ function renderConsentCost() {
     ? `${select.value === "auto" ? "单独点名只调用 1 次。" : ""}全队讨论最多调用 ${deliveryLimit()} 次。${state.roundSourcesOnly ? "本轮仅使用对话和选定资料，不联网检索。" : "需要查证时会自动检索公开关键词。"}`
     : `${state.deliveryMode === "files" ? "本轮将制作可下载的文件，支持 Markdown、纯文本、CSV、JSON、网页和源码。" : ""}每轮最多调用 ${deliveryLimit()} 次。`;
   const names = member ? `${providerName(member.provider)} · ${member.model}` : modelName();
-  const keyNote = state.capabilities?.key_source === "personal" ? "当前使用你的个人 API 密钥（不消耗服务器共享额度）。" : "当前连接未提供本轮报价，费用以服务商账单为准。";
-  const memoryNote = pauseRoundMemory() ? "本轮暂停读取和学习个人记忆。" : "开启跨对话记忆时，还会收到相关的个人记忆。";
+  const keyNote = state.capabilities?.key_source === "personal" ? "使用个人 API 密钥，费用由服务商收取。" : "费用以服务商账单为准。";
+  const memoryNote = pauseRoundMemory() ? "本轮暂停读取和学习个人记忆。" : "如已开启记忆，会附上相关记忆。";
   const suggested = choosing && draft.suggestion?.value === select.value && draft.suggestion.reason;
   const purpose = choosing && mode === "deep" ? "成员先独立判断、互相核对，再检查可能共同忽略的前提和验证方法。" :
     choosing && mode === "roundtable" ? "成员先独立判断，再交叉核对依据，保留有理由的分歧。" : "";
-  const reason = suggested || purpose;
-  $("#ai-consent-text").textContent = `${reason ? reason + "\n" : ""}${cost}参与成员：${names}。模型会收到本次对话、相关成果和成员回复${materials}。${memoryNote}${keyNote}`;
+  const reason = mode === "deep" ? purpose : suggested || purpose;
+  $("#ai-consent-text").textContent = `${reason ? reason + "\n" : ""}${cost}${memoryNote}\n${names} 会收到本次对话、相关成果和成员回复${materials}。${keyNote}`;
   const selected = member ? [member] : selectedMembers();
   const modelsKey = models => JSON.stringify(models.map(model => JSON.stringify(model)).sort());
   const selectedKey = modelsKey(selected.map(person => [person.provider, person.model]));
   const history = state.capabilities?.recent_round_usage?.find(item =>
     item.workflow === (state.deliveryMode === "text" ? "decision_v1" : "adaptive") &&
     item.mode === (state.deliveryMode === "files" ? "files" : "text") && item.single === Boolean(member) &&
+    (member || (item.discussion_mode || "") === (choosing ? mode || "" : "")) &&
     modelsKey(item.models) === selectedKey);
   const usage = $("#consent-usage");
   usage.hidden = chooseFormat;
@@ -2413,7 +2427,7 @@ function renderConsentCost() {
       ? `，消耗约 ${history.total_tokens.toLocaleString("zh-CN")} tokens` : "";
     usage.textContent = `你上次${member ? "只问此成员" : "由这些成员一起处理同类任务"}实际调用 ${history.calls} 次，用时 ${elapsed}（含等待）${tokenNote}。`;
   } else {
-    usage.textContent = "近期还没有相同成员和模式的完成记录，暂时无法估算耗时。";
+    usage.textContent = "还没有相同成员和模式的用时记录。";
   }
   if (chooseFormat) {
     const mapping = format.format_description || `可按 ${format.replacement_formats.join("、")} 交付`;

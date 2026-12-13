@@ -180,11 +180,15 @@ class NamedMembersTests(TestCase):
             TeamRun.objects.filter(pk=run.pk).update(created_at=now-timedelta(seconds=83))
         sample(self.task, 1, {'direct_provider':'kimi','participants':members})  # Prior-version run.
         sample(self.task, 11, {'participants':members})
+        sample(self.task, 7, {'participants':members, 'discussion_mode':'roundtable'})
+        sample(self.task, 10, {'participants':members, 'discussion_mode':'deep'})
         sample(other_task, 9, {'participants':members})
         sample(self.task, 8, {})  # Old records without attribution cannot be matched.
         response = self.client.get('/api/capabilities')
         self.assertEqual(response.status_code, 200)
         examples = response.json()['recent_round_usage']
-        self.assertEqual({item['calls'] for item in examples}, {1, 11})
+        self.assertEqual({item['calls'] for item in examples}, {1, 7, 10, 11})
+        self.assertEqual({item['discussion_mode']:item['calls'] for item in examples if 'discussion_mode' in item},
+                         {'roundtable':7, 'deep':10})
         self.assertTrue(all(item['seconds'] == 83 for item in examples))
         self.assertEqual(next(item['models'] for item in examples if item['calls'] == 1), [['kimi','test-a']])

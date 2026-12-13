@@ -97,6 +97,18 @@ test('automatic mode makes a local suggestion without posting, with explicit ove
   assert.equal(f.choices[0].memberId, 'b');
 });
 
+test('deep review never uses an ordinary team run as a time estimate', async () => {
+  const f = setup();
+  f.state.capabilities.recent_round_usage = [{workflow:'decision_v1',mode:'text',single:false,
+    models:[['kimi','K1'],['qwen','Q1']],discussion_mode:'roundtable',calls:7,seconds:37}];
+  await f.submit();
+  assert.match(f.$('#consent-usage').textContent, /37 秒/);
+  const picker = f.$('#consent-audience');
+  picker.value = 'deep';
+  picker.listeners.change();
+  assert.doesNotMatch(f.$('#consent-usage').textContent, /37 秒/);
+});
+
 test('saved materials and follow-ups keep a team suggestion, short text does not preauthorize a call', async () => {
   const {discussionChoice} = setup().context.window.RoundtableDelivery;
   for (const options of [{materials:true}, {followup:true}]) {
