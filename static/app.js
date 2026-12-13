@@ -762,7 +762,7 @@ function renderReplyFeedback() {
   $("#request-reply").disabled = !chatAvailable() || Boolean(state.activeSave) || Boolean(state.activeReply) || Boolean(sourcesUI?.getState().busy) || Boolean(unresolved);
   if (recovery) {
     $("#request-reply").hidden = pending || Boolean(unresolved);
-    $("#request-reply").textContent = "从保存的阶段继续";
+    $("#request-reply").textContent = recovery.kind === "late_update" ? "按补充更新建议" : "从保存的阶段继续";
     $("#request-reply").disabled = !availability.enabled || Boolean(state.activeReply || state.activeSave);
   }
   $("#retry-pending-submission").hidden = !unresolved || pending || !task || !["waiting", "failed"].includes(task.status) || task.id !== unresolved.body.expected_task;
@@ -1365,7 +1365,9 @@ function teamChatMessage(item, run, stage = null, members = [item]) {
   const copyText = item.later_user_notes?.length ? "【依据补充前的信息】\n" + body : body;
   const copy = copyButton(copyLabel, copyText);
   const receipts = {included: "已送达讨论", answered: "成员已回应", mention_failed: "点名回复未完成，你的消息已保留。"};
-  const status = !isUser ? "" : item.status === "pending" ? (["queued", "running", "awaiting_input"].includes(run.status) ? "等待后续讨论采用" : "本轮未处理，已留给下一轮") : receipts[item.status] || "";
+  const pendingReceipt = run.decision?.recovery?.kind === "late_update" ? "待确认更新建议" :
+    ["queued", "running", "awaiting_input"].includes(run.status) ? "等待后续讨论采用" : "本轮未处理，已留给下一轮";
+  const status = !isUser ? "" : item.status === "pending" ? pendingReceipt : receipts[item.status] || "";
   return el("article", { class: `team-chat-message${isUser ? " is-user" : ""}`, dataset: isUser ? {userTurn: item.id} : {} }, [
     teamChatAvatar(item.provider, isUser),
     el("div", { class: "team-chat-message-body" }, [el("div", { class: "team-chat-meta" }, [el("strong", { text: name, title: metadata }), !isUser && subtitle ? el("span", {text:subtitle}) : null]), text, copy,
@@ -1499,6 +1501,10 @@ function renderInterjectionControls() {
   $("#send-label").textContent = sending ? "发送中…" : label;
   $("#send-message").disabled = sending || Boolean(state.activeSave) || !input.value.trim();
   $("#availability-text").textContent = open ? "讨论进行中，随时可以补充。" : closed ? "原轮次已停止，可以核对是否已送达。" : "本轮已结束，这条补充将留给下一轮。";
+  if (run.status === "running" && run.decision?.phase === "synthesis") {
+    input.placeholder = "补充最新条件…";
+    $("#availability-text").textContent = "正在生成建议。此时补充可能需要确认再次调用模型，剩余次数不足时将留给下一轮。";
+  }
   if (waiting) {
     input.placeholder = select.value ? "写下给成员的消息…" : "补充本轮信息…";
     $("#availability-text").textContent = select.value ? "点名后仍会等你回答或跳过。" : "发送补充后仍会等你回答或跳过。";
@@ -2226,13 +2232,16 @@ async function startSavedDelivery() {
     const availability = window.RoundtableDiscussion.recoveryAvailability(recovery);
     if (!availability.enabled) return;
     const id = state.conversation.id;
-    openForm("从保存的阶段继续", [], "确认继续", async () => {
+    const updating = recovery.kind === "late_update";
+    const explanation = updating ? "保留之前的分析和核验，由总结成员按最新补充重新给出建议。点名可能增加一次回复，模型调用可能计费。" :
+      "从「" + recovery.label + "」核对并继续。沿用原成员和资料，后续模型调用可能计费。";
+    openForm(updating ? "按补充更新建议" : "从保存的阶段继续", [], "确认继续", async () => {
       await api(`/api/conversations/${encodeURIComponent(id)}/runs/${encodeURIComponent(run.id)}/continue`,
         {method:"POST", body:{confirm_cost:true, revision:recovery.revision}});
       delete state.replyFeedback[id];
       await reloadConversation(id);
       await refreshCapabilities();
-    }, `从「${recovery.label}」核对并继续。沿用原成员和资料，后续模型调用可能计费。${availability.allowance}`);
+    }, explanation + availability.allowance);
     return;
   }
   if (!chatAvailable()) return;

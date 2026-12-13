@@ -490,7 +490,11 @@ class _Discussion:
     def _ask(self, stage, label, source, packet, instruction, new_messages=()):
         self._check_deadline()
         if stage == self.restart.get('stage'):
-            instruction = prompts.RESUMING + instruction
+            if self.restart.get('late_update'):
+                instruction += ('\n这是收到新补充后重新形成的建议。沿用仍成立的核验信息，'
+                                '说明新补充如何改变或不改变判断。此前成员没有审查这条补充，不得替他们作出新表态。')
+            else:
+                instruction = prompts.RESUMING + instruction
             if packet.get('response_targets'):
                 instruction += ('\n若用 new_evidence 解释改变判断，务必在对应那条回应的 new_evidence 数组中'
                                 '放入可核对的引文或有效依据编号。')
