@@ -747,7 +747,7 @@ function renderReplyFeedback() {
   $("#setup-saved-question").textContent = needsModelSetup() ? "去配置模型" : "选择讨论成员";
   $("#skip-clarification").hidden = !needsBrief;
   $("#skip-clarification").textContent = run?.decision?.waiting_for_budget ? "使用已保存的回答继续" : "跳过，继续讨论";
-  $("#skip-clarification").disabled = Boolean(state.activeSave) || Boolean(state.activeReply) || Boolean(needsBrief && interjectionDraft()?.receipt);
+  $("#skip-clarification").disabled = Boolean(state.activeSave) || Boolean(state.activeReply) || Boolean(needsBrief && (state.teamChatSending.has(run.id) || interjectionDraft()?.receipt));
   $("#request-reply").textContent = feedback?.briefStale ? "重新整理问题" : task?.status === "failed" || feedback?.error ? "重新协作" : "开始团队协作";
   $("#request-reply").disabled = !chatAvailable() || Boolean(state.activeSave) || Boolean(state.activeReply) || Boolean(sourcesUI?.getState().busy) || Boolean(unresolved);
   if (recovery) {
@@ -877,7 +877,8 @@ async function reloadConversation(id, version = state.viewVersion) {
 }
 async function submitClarification(answer, previous = null, {resumeLookupOnly = false} = {}) {
   const run = previous || currentTask()?.runs?.[0]; const conversationId = state.conversation?.id;
-  if (!conversationId || !run || (!previous && (run.status !== "awaiting_input" || state.activeReply)) || state.activeSave) return;
+  if (!conversationId || !run || state.activeSave || state.teamChatSending.has(run.id)) return;
+  if (!previous && (run.status !== "awaiting_input" || state.activeReply)) return;
   if (answer.length > 2000) { showToast("补充回答最多 2000 字。", true); return; }
   const operation = {version: state.viewVersion, authVersion: state.authVersion, conversationId};
   const saved = interjectionDraft(conversationId);
@@ -1382,10 +1383,10 @@ function interjectionRun() {
   const draft = interjectionDraft();
   if (draft?.kind === "clarification" && draft.text === $("#message-input").value.trim()) return null;
   const latest = currentTask()?.runs?.[0];
-  if (draft?.text && draft.text === $("#message-input").value.trim()) {
+  if ((draft?.text || draft?.target) && draft.text === $("#message-input").value.trim()) {
     const origin = latest?.id === draft.runId ? latest : allTeamRuns().find(item => item.id === draft.runId);
-    if (origin && (origin.status !== "awaiting_input" || draft.receipt)) return origin;
-    if (!origin) return {id: draft.runId, status: "unavailable"};
+    // A question arriving mid-draft must not turn a supplement into consent to resume.
+    return origin || {id: draft.runId, status: "unavailable"};
   }
   if (!latest || !["decision_v1", "adaptive"].includes(latest.workflow)) return null;
   if (["running", "queued"].includes(latest.status)) return latest;
@@ -1432,6 +1433,14 @@ function selectMemberReply(runId, target, stepId) {
   renderInterjectionControls();
   input.focus();
 }
+function useDraftAsAnswer() {
+  const run = interjectionRun();
+  if (run?.status !== "awaiting_input" || run.id !== currentTask()?.runs?.[0]?.id ||
+      $("#clarification-prompt").hidden || state.activeSave || state.teamChatSending.has(run.id) || interjectionDraft()?.receipt) return;
+  saveInterjectionDraft(state.conversation.id, null);
+  renderModelControls();
+  $("#message-input").focus();
+}
 function renderInterjectionControls() {
   const run = interjectionRun();
   const select = $("#team-chat-target");
@@ -1456,27 +1465,35 @@ function renderInterjectionControls() {
     if (run && draft?.runId === run.id) select.value = draft.target || "";
   }
   const replyContext = $("#member-reply-context");
-  replyContext.hidden = !run || !select.value;
-  if (!replyContext.hidden) {
-    $("#member-reply-label").textContent = "回复 " + providerName(select.value);
-    $("#member-reply-clear").disabled = state.teamChatSending.has(run.id) || Boolean(pendingAnswer?.receipt);
-  }
+  const waiting = run?.status === "awaiting_input" && run.id === currentTask()?.runs?.[0]?.id && !$("#clarification-prompt").hidden;
+  replyContext.hidden = !run || (!select.value && !waiting);
   if (!run) return;
+  const locked = state.teamChatSending.has(run.id) || Boolean(state.activeSave) || Boolean(pendingAnswer?.receipt);
+  $("#member-reply-label").textContent = select.value ? "回复 " + providerName(select.value) : "补充给全体成员";
+  $("#member-reply-clear").hidden = !select.value;
+  $("#member-reply-clear").disabled = locked;
+  $("#draft-as-answer").hidden = !waiting;
+  $("#draft-as-answer").disabled = locked;
   const open = ["queued", "running", "awaiting_input"].includes(run.status);
   const closed = !open && !["completed", "failed", "needs_review"].includes(run.status);
   const sending = state.teamChatSending.has(run.id);
   const input = $("#message-input");
   input.placeholder = open ? "随时补充信息，或向团队提问…" : closed ? "这条补充属于已停止的讨论…" : "把这条补充留给下一轮…";
   input.maxLength = 2000;
-  const label = open ? "发送给本轮团队" : closed ? "核对这条补充" : "保存给下一轮";
+  const recipient = select.value ? "发送给 " + providerName(select.value) : "发送补充给全体";
+  const label = open ? recipient : closed ? "核对这条补充" : "保存给下一轮";
+  $("#composer-hint").textContent = `Enter ${label} · Shift + Enter 换行`;
   $("#send-message").setAttribute("aria-label", label);
   $("#send-message").title = label;
   $("#send-label").textContent = sending ? "发送中…" : label;
   $("#send-message").disabled = sending || Boolean(state.activeSave) || !input.value.trim();
   $("#availability-text").textContent = open ? "讨论进行中，随时可以补充。" : closed ? "原轮次已停止，可以核对是否已送达。" : "本轮已结束，这条补充将留给下一轮。";
-  $("#composer-hint").textContent = "Enter " + label + " · Shift + Enter 换行";
-  $("#composer").setAttribute("aria-busy", String(sending));
-  select.disabled = sending;
+  if (waiting) {
+    input.placeholder = select.value ? "写下给成员的消息…" : "补充本轮信息…";
+    $("#availability-text").textContent = select.value ? "点名后仍会等你回答或跳过。" : "发送补充后仍会等你回答或跳过。";
+  }
+  $("#composer").setAttribute("aria-busy", String(sending || Boolean(state.activeSave)));
+  select.disabled = locked;
 }
 $("#message-input").addEventListener("input", () => {
   const id = state.conversation?.id;
@@ -1485,10 +1502,12 @@ $("#message-input").addEventListener("input", () => {
   const select = $("#team-chat-target");
   const runId = select.dataset.run || interjectionRun()?.id;
   const draft = interjectionDraft(id);
-  if (!runId || (!text && !draft?.replyTo)) saveInterjectionDraft(id, null);
+  if (!runId || (!text && !select.value)) saveInterjectionDraft(id, null);
   else {
     const replyTo = draft?.runId === runId && draft.target === select.value ? draft.replyTo : null;
-    saveInterjectionDraft(id, {runId, text, target: select.value, replyTo, receipt: draft?.text === text ? draft.receipt : null});
+    const reuse = draft?.runId === runId && draft.text === text && draft.target === select.value;
+    saveInterjectionDraft(id, {runId, text, target: select.value, replyTo, receipt: reuse ? draft.receipt : null,
+      waitingMention: reuse && draft.waitingMention});
   }
 });
 $("#message-input").addEventListener("keydown", (event) => {
@@ -1500,11 +1519,15 @@ $("#message-input").addEventListener("keydown", (event) => {
   const select = $("#team-chat-target"); select.focus();
   try { select.showPicker?.(); } catch { /* Use keyboard selection when needed. */ }
 });
+$("#draft-as-answer").addEventListener("click", useDraftAsAnswer);
 $("#team-chat-target").addEventListener("change", () => {
-  const draft = interjectionDraft();
-  if (draft) saveInterjectionDraft(state.conversation.id, {...draft, target: $("#team-chat-target").value, replyTo: null, receipt: null});
+  const select = $("#team-chat-target");
+  const runId = select.dataset.run;
+  if (!runId || select.disabled || interjectionDraft()?.receipt) return;
+  const text = $("#message-input").value.trim();
+  saveInterjectionDraft(state.conversation.id, text || select.value ? {runId, text, target: select.value} : null);
   $("#composer-options").open = false;
-  renderInterjectionControls();
+  renderModelControls();
   $("#message-input").focus();
 });
 $("#member-reply-clear").addEventListener("click", () => {
@@ -1516,20 +1539,23 @@ async function sendInterjection(run, content) {
   const conversationId = state.conversation?.id;
   const input = $("#message-input");
   const original = input.value;
-  if (state.teamChatSending.has(run.id)) return;
+  if (state.teamChatSending.has(run.id) || state.activeSave) return;
   if (content.length > 2000) { showToast("每条补充最多 2000 字，可分两次发送。", true); return; }
   const draft = interjectionDraft(conversationId);
   const target = draft?.receipt && draft.runId === run.id && draft.text === content ? draft.target : $("#team-chat-target").value;
   const replyTo = draft?.runId === run.id && draft.target === target ? draft.replyTo : null;
-  const receipt = draft?.text === content && draft.target === target && draft.runId === run.id && draft.receipt || crypto.randomUUID();
-  saveInterjectionDraft(conversationId, {runId: run.id, text: content, target, replyTo, receipt});
+  const replay = draft?.text === content && draft.target === target && draft.runId === run.id && draft.receipt;
+  const receipt = replay || crypto.randomUUID();
+  const waitingMention = replay ? draft.waitingMention : Boolean(target && run.status === "awaiting_input");
+  saveInterjectionDraft(conversationId, {runId: run.id, text: content, target, replyTo, receipt, waitingMention});
   const request = {runId: run.id, auth: state.authVersion, version: state.viewVersion, receipt};
   const current = () => state.conversation?.id === conversationId && state.authVersion === request.auth && state.viewVersion === request.version;
   state.teamChatSending.set(run.id, request);
-  renderInterjectionControls();
+  renderModelControls();
   try {
     const result = await api(`/api/conversations/${encodeURIComponent(conversationId)}/team-messages`, {method: "POST", signal: AbortSignal.timeout?.(30000),
-      body: {run_id: run.id, content, target_provider: target, client_request_id: receipt, ...(replyTo ? {reply_to_step: replyTo} : {})}});
+      body: {run_id: run.id, content, target_provider: target, client_request_id: receipt,
+        ...(waitingMention ? {intent: "clarification_mention"} : {}), ...(replyTo ? {reply_to_step: replyTo} : {})}});
     if (state.authVersion !== request.auth) return;
     if (result?.accepted !== true) throw new Error("补充的保存状态尚未确认，请用原文重试。");
     if (interjectionDraft(conversationId)?.receipt === receipt) saveInterjectionDraft(conversationId, null);
@@ -1539,10 +1565,15 @@ async function sendInterjection(run, content) {
       input.value = ""; $("#team-chat-target").value = "";
       composerDrafts.remember(); resizeComposer();
     }
-    showToast(result.reply_style_applied ? result.message.content : result.continuation_required ? "本轮已结束，补充已保存给下一轮。" : "补充已送达团队。");
+    if (result.status === "mention_queued") showToast("已点名，等待成员回复。");
+    else showToast(result.reply_style_applied ? result.message.content : result.continuation_required ? "本轮已结束，补充已保存给下一轮。" : "补充已送达团队。");
     state.conversationRevision++;
     await reloadConversation(conversationId, state.viewVersion).catch(() => {});
   } catch (error) {
+    if ([400, 404, 409, 429].includes(error.status) && state.authVersion === request.auth &&
+        interjectionDraft(conversationId)?.receipt === receipt) {
+      saveInterjectionDraft(conversationId, {runId: run.id, text: content, target, replyTo});
+    }
     if (current()) {
       if (error.code === "interjection_round_closed" || error.status === 404) {
         openForm("这条补充所属的讨论已结束", [], "转为当前草稿", async () => {
