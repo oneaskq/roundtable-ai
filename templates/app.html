@@ -22,10 +22,10 @@
   <script src="{% static 'conversation-outline.js' %}?v=1" defer></script>
   <script src="{% static 'model-settings.js' %}?v=0.35.0" defer></script>
   <script src="{% static 'composer-drafts.js' %}?v=0.35.1" defer></script>
-  <script src="{% static 'mode-picker.js' %}?v=0.35.6" defer></script>
+  <script src="{% static 'mode-picker.js' %}?v=0.35.9" defer></script>
   <script src="{% static 'answer-review.js' %}?v=0.35.0" defer></script>
   <script src="{% static 'decision-journal.js' %}?v=0.35.0" defer></script>
-  <script src="{% static 'app.js' %}?v=0.35.7" defer></script>
+  <script src="{% static 'app.js' %}?v=0.35.9" defer></script>
 </head>
 <body>
   <div class="csrf-holder" hidden>{% csrf_token %}</div>
@@ -119,8 +119,9 @@
           <details id="team-picker" class="team-picker">
             <summary aria-label="选择模型"><span id="team-names" dir="auto">选择模型</span><span id="team-short" aria-hidden="true"></span><svg class="chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></summary>
             <div class="team-popover">
-              <fieldset id="participant-count-control" class="participant-picker" aria-describedby="participant-count-note">
+              <fieldset id="participant-count-control" class="participant-picker" aria-describedby="participant-alert participant-count-note">
                 <legend class="picker-caption">模型</legend>
+                <p id="participant-alert" class="setting-description" role="status" hidden></p>
                 <div id="participant-options" class="participant-options"></div>
                 <p id="participant-count-note" class="setting-description" aria-live="polite"></p>
               </fieldset>

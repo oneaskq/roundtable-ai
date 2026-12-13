@@ -32,6 +32,23 @@ class CheckTests(SimpleTestCase):
         self.assertEqual(scope_reminder(False, words), '')
         self.assertEqual(scope_reminder(pair, [*words, '签约限制取消。']), '')
 
+    def test_a_quote_or_question_after_a_correction_does_not_reinstate_the_old_limit(self):
+        from .decision_checks import scope_reminder
+        rule = '我们只能和一家签约'
+        pair = {'rule_quote': rule}
+        cancelled = '上面的签约限制取消。'
+        for later in ([cancelled, f'请解释以前说的“{rule}”。'],
+                      [cancelled, f'如果{rule}，又会怎样？'],
+                      [cancelled, f'{rule}？'],
+                      ['现在改为可以分别签约。'],
+                      ['签约方式改成各签一份。'],
+                      ['我刚才说错了，可以和两家都签。']):
+            with self.subTest(later=later):
+                self.assertEqual(scope_reminder(pair, [rule + '。', *later]), '')
+                self.assertEqual(scope_reminder(pair, ['。'.join([rule, *later])]), '')
+        self.assertEqual(scope_reminder(pair, [rule, cancelled, f'我重新确认，{rule}。']), rule)
+        self.assertEqual(scope_reminder(pair, [rule, '他问“是否取消限制”。']), rule)
+
     def test_bounded_comparison_is_a_short_reply_to_the_user(self):
         from .decision_questions import requests_short_answer, requests_tradeoff_summary
         for text in ('暂时没想好，请只给各自适用条件和一个能帮我取舍的问题。',

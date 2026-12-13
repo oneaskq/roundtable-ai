@@ -169,3 +169,37 @@ class ReviewScopeTests(SimpleTestCase):
             _summarize_claim_reviews({'P1C1': claim}, [finding], questions)
             self.assertEqual(questions, [])
             self.assertEqual(claim['verification_status'], 'unverified')
+
+    def test_only_an_open_review_can_supply_a_missing_question(self):
+        claim = {'id': 'P1C1', 'text': '需要核实转交钥匙是否也受租约的转租条款限制。',
+                 'proposal': '书屋', 'metric': '使用条件'}
+        blank = {'id': 'R1', 'claim_id': claim['id'], 'verdict': 'unverified', 'open_question': '', 'evidence_ids': []}
+        for verdict in ('supported', 'refuted'):
+            closed = {'id': 'R2', 'claim_id': claim['id'], 'verdict': verdict, 'evidence_ids': ['E2']}
+            for reviews in ([blank, closed], [closed, blank]):
+                with self.subTest(verdict=verdict, first=reviews[0]['id']):
+                    questions = []
+                    conflicts = _summarize_claim_reviews({claim['id']: claim}, reviews, questions)
+                    self.assertEqual(questions, [])
+                    self.assertEqual(conflicts, [])
+                    self.assertEqual(claim['verification_status'], 'unverified')
+                    self.assertEqual(claim['verification_ids'], [row['id'] for row in reviews])
+
+    def test_explicit_questions_legacy_gaps_priorities_and_conflicting_evidence_survive(self):
+        claim = {'id': 'P1C1', 'text': '是否必须本人到场？', 'proposal': '交接', 'metric': '时间'}
+        closed = {'id': 'R1', 'claim_id': claim['id'], 'verdict': 'refuted', 'evidence_ids': ['E1']}
+        gap = {'id': 'R2', 'claim_id': claim['id'], 'verdict': 'unverified', 'evidence_ids': []}
+        for review, expected in (
+            (gap, claim['text']),
+            (dict(gap, open_question='可以委托谁？'), '可以委托谁？'),
+            (dict(gap, verdict='user_decision', categories=['preference'], open_question=''), claim['text']),
+        ):
+            with self.subTest(review=review):
+                questions = []
+                _summarize_claim_reviews({claim['id']: claim}, [closed, review], questions)
+                self.assertEqual(questions, [([claim['id']], '待核实主张：' + expected)])
+        questions = []
+        both = [closed, dict(gap, verdict='supported', evidence_ids=['E2'])]
+        conflicts = _summarize_claim_reviews({claim['id']: claim}, both, questions)
+        self.assertEqual(conflicts[0]['evidence_by_verdict'], {'supported': ['E2'], 'refuted': ['E1']})
+        self.assertEqual(questions, [(['P1C1'], '待核实主张：是否必须本人到场？需核对两方依据的适用条件。')])

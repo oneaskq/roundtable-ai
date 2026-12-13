@@ -5,7 +5,7 @@ import re
 from .decision_checks import (
     checked_reason, current_premises, current_rechecks, current_shared_checks, rechecked_claims, update_coverage,
 )
-from .decision_questions import unique_open_questions
+from .decision_questions import question_key, unique_open_questions
 from .provider import ProviderError
 from .public_research import research_note
 from .review_groups import finding_groups
@@ -282,7 +282,11 @@ def render_result(state):
         if quote := summary.get('scope_quote'):
             lines.append(f'你曾提到「{quote}」。核对下面的推断时，先看这句话限制的是谁、哪一步。'
                          '把限制延伸到其他人或后续做法，需要另外的依据。')
-        lines += ['- ' + x for x in unique_open_questions(state['unresolved'])]
+        notes = summary.get('scope_notes', {})
+        for question in unique_open_questions(state['unresolved']):
+            lines.append('- ' + question)
+            for note in notes.get(question_key(question), []):
+                lines.append('  模型推演（请核对前提是否适用）　' + note)
     if state.get('initial_brief_notes'):
         lines += ['\n## 插话前的问题说明', '以下是补充前的记录，其中仍可能有未解决的问题，请对照最新条件和本轮未决事项。']
         lines.extend('- ' + note for note in state['initial_brief_notes'])

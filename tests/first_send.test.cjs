@@ -115,16 +115,20 @@ test('deep review never uses an ordinary team run as a time estimate', async () 
 });
 
 test('a named provider outside the roster cannot silently redirect to the selected provider', async () => {
-  const f = setup();
-  f.state.participantSelection = ['a'];
-  f.$('#message-input').value = '@千问 谈谈你的想法';
-  let opened = 0;
-  f.context.openTeamPicker = () => opened++;
-  await f.submit();
-  assert.equal(opened, 1);
-  assert.equal(f.state.pendingConsent, null);
-  assert.deepEqual(f.posts, []);
-  assert.deepEqual(f.runs, []);
+  for (const saved of ['auto', 'quick', 'roundtable', 'deep']) {
+    const f = setup();
+    f.state.participantSelection = ['a'];
+    f.state.discussionMode = saved;
+    f.$('#message-input').value = '@千问 谈谈你的想法';
+    let opened = 0;
+    f.context.openTeamPicker = () => opened++;
+    await f.submit();
+    assert.equal(opened, 1, saved);
+    assert.equal(f.state.pendingConsent, null);
+    assert.equal(f.$('#message-input').value, '@千问 谈谈你的想法');
+    assert.deepEqual(f.posts, []);
+    assert.deepEqual(f.runs, []);
+  }
 });
 
 test('saved materials and follow-ups keep a team suggestion, short text does not preauthorize a call', async () => {

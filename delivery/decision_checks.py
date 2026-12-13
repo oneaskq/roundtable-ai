@@ -28,21 +28,26 @@ _CONDITION = re.compile(
     r'(?:还没|尚未|没有|没人|已经|已)(?:有|人)?(?:答应|同意|批准|允许)')
 
 
-def condition_quotes(statements):
-    """Surface possible limits and subsequent changes in order, never as commands."""
-    quotes = []
-    for turn in statements:
+def _condition_sources(statements):
+    """Keep the position of the qualifying clause, not its last raw substring match."""
+    sources = {}
+    for index, turn in enumerate(statements):
         own = re.sub(r'^【协作过程中的用户发言[^】]*】\s*', '', unquoted_request(turn))
-        for part in re.split(r'[，,。；;！!\n]', own):
-            text = part.strip()
+        for clause in re.finditer(r'[^，,。；;！!\n]+', own):
+            text = clause.group().strip()
             if (not 2 <= len(text) <= 100 or not _CONDITION.search(text) or text not in turn
                     or _REPORTED_OR_NEGATED.search(text) or re.search(r'[?？]|假设|假如|如果|举例|例如', text)):
                 continue
-            if text in quotes:
-                quotes.remove(text)
-            quotes.append(text)
-            quotes = quotes[-6:]
-    return quotes
+            sources.pop(text, None)
+            sources[text] = (index, clause)
+            if len(sources) > 6:
+                del sources[next(iter(sources))]
+    return sources
+
+
+def condition_quotes(statements):
+    """Surface possible limits and subsequent changes in order, never as commands."""
+    return list(_condition_sources(statements))
 
 
 def choice_scope(statements, *, sources_only):
@@ -342,14 +347,16 @@ def scope_reminder(pair, statements):
     rule = pair.get('rule_quote')
     if (not isinstance(rule, str) or not 2 <= len(rule) <= 64
             or not re.search(r'不得|不能|不许|不可|不允许|禁止|必须|只能|仅限', rule)
-            or re.search(r'[^\w，、：:. -]|不再|撤销|撤回|作废|更正|放宽|取消', rule)
-            or rule not in condition_quotes(statements)):
+            or re.search(r'[^\w，、：:. -]|不再|撤销|撤回|作废|更正|放宽|取消', rule)):
+        return ''
+    source = _condition_sources(statements).get(rule)
+    if not source:
         return ''
     # A reminder beside unresolved questions must not revive a withdrawn
     # condition. Skip it when the affected requirement is ambiguous.
-    current = next(i for i in range(len(statements) - 1, -1, -1) if rule in statements[i])
-    later = [statements[current].rsplit(rule, 1)[1], *statements[current + 1:]]
-    if any(re.search(r'作废|撤回|撤销|更正|取消|放宽|不再|现在允许|现在可以', unquoted_request(t)) for t in later):
+    current, clause = source
+    later = [clause.string[clause.end():], *(unquoted_request(t) for t in statements[current + 1:])]
+    if any(re.search(r'作废|撤回|撤销|更正|取消|放宽|不再|现在允许|现在可以|改为|改成|说错|弄错|纠正', t) for t in later):
         return ''
     return rule
 

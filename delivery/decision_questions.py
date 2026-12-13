@@ -101,6 +101,40 @@ _SHORT = re.compile(
     r'(?:的)?(?:具体|确切)?' + _CUTOFF + r'(?:[（(](?:具体)?日期(?:及|和|、)(?:当天)?几点[）)])?'
 )
 _CONFLICT = re.compile(r'冲突|不一致|矛盾|分歧|说法不同|各执一词|需核对两方依据的适用条件')
+_QUESTION = re.compile(r'是否|能否|可否|还是|有没有|[?？]')
+_GAP = re.compile(r'尚未|待核|待查|待问|仍需|还需|需(?:要)?(?:确认|核实|核对|询问)|未明确|未说明|未知')
+
+
+def _scope_parts(note):
+    """Recognize a single question followed by a conditional addressed to the reader."""
+    parts = re.split('[；;]', note)
+    if len(parts) != 2 or re.search(r'[\r\n\x60\[\]<>]', note) or _CONFLICT.search(note):
+        return note, ''
+    question, conditional = (part.strip() for part in parts)
+    left, right = (_QUOTED_REQUEST.sub(' ', part) for part in (question, conditional))
+    # Don't split inside quoted material or move another open issue into a note.
+    if (re.search(r"""[“”‘’「」『』《》"']""", left + right)
+            or not _QUESTION.search(left) or not re.search(r'\w', left)
+            or re.search(r'[。！!?？]', left.rstrip('。?？'))
+            or not re.match(r'^(?:若|如果|假如|假设|倘若)[^，,。]*你[^，,。]*[，,]\s*\S', right)
+            or _QUESTION.search(right) or _GAP.search(right) or re.search(r'[。！!].*\S', right)):
+        return note, ''
+    return question.rstrip('。?？') + '？', conditional
+
+
+def separate_scope_notes(summary):
+    """Keep model hypotheticals in the full report, outside the list of factual gaps."""
+    questions, notes = [], {}
+    for raw in summary['unknowns']:
+        question, conditional = _scope_parts(raw)
+        questions.append(question)
+        if conditional:
+            items = notes.setdefault(question_key(question), [])
+            if conditional not in items:
+                items.append(conditional)
+    if notes:
+        summary['unknowns'] = list(dict.fromkeys(questions))
+        summary['scope_notes'] = notes
 
 
 def _covered_by_review(short, reviews):

@@ -13,6 +13,7 @@ from .decision_questions import (
     question_key,
     requests_short_answer,
     requests_tradeoff_summary,
+    separate_scope_notes,
     unique_open_questions,
 )
 from .provider import ProviderError
@@ -71,18 +72,21 @@ def _summarize_claim_reviews(claims, findings, open_claim_groups):
                 'text': first['text'], 'status': 'unverified', 'evidence_by_verdict': sides,
                 'evidence_ids': list(dict.fromkeys(sides['supported'] + sides['refuted'])),
             })
-            question = first['text'].rstrip('。')
-            open_claim_groups.append((conflicts[-1]['claim_ids'], f'待核实主张：{question}。需核对两方依据的适用条件。'))
+            question = first['text'].rstrip()
+            if not question.endswith(('。', '？', '?', '！', '!')):
+                question += '。'
+            open_claim_groups.append((conflicts[-1]['claim_ids'], f'待核实主张：{question}需核对两方依据的适用条件。'))
         else:
             for claim in group:
                 related = findings_by_claim.get(claim['id'], [])
                 if not related or claim['verification_status'] not in ('unverified', 'user_decision'):
                     continue
                 questions = [f['open_question'] for f in related if f.get('open_question')]
-                # Keep genuine unresolved priorities. For older reviews with
-                # no dedicated question, avoid promoting a whole argument to
-                # an outstanding task just because it mentions an unknown.
-                legacy = [f for f in related if 'open_question' not in f]
+                # Supported and refuted reviews omit this field by design.
+                # Only an older *open* review needs a fallback. A peer's
+                # verdict must not turn an intentional blank into a question.
+                legacy = [f for f in related if f['verdict'] in ('unverified', 'user_decision')
+                          and 'open_question' not in f]
                 preference = any(f.get('categories') == ['preference'] and f['verdict'] == 'user_decision'
                                  for f in related)
                 if not questions and (preference or legacy and _question_like(claim['text'])):
@@ -387,15 +391,16 @@ def record_summary(state, reviewed, request, value, *, source_map, user_statemen
         state['initial_brief_notes'] = brief_notes
     else:
         state['unresolved'].extend(brief_notes)
-    state['unresolved'].extend(state['summary']['unknowns'])
+    if (state['unresolved'] or summary['unknowns']) and request.packet.get('repeated_review_targets'):
+        if quote := scope_reminder(value.get('scope_match'), user_statements):
+            summary['scope_quote'] = quote
+            separate_scope_notes(summary)
+    state['unresolved'].extend(summary['unknowns'])
     if user_updated:
         state['user_updates_during_discussion'] = True
         # A synthesis checkpoint from an older release can contain this process note.
         state['unresolved'] = [note for note in state['unresolved']
                                if note != '独立分析基于插话前的条件；如果补充改变了目标或硬约束，需要重新开展独立分析。']
     state['unresolved'] = unique_open_questions(state['unresolved'])
-    if state['unresolved'] and request.packet.get('repeated_review_targets'):
-        if quote := scope_reminder(value.get('scope_match'), user_statements):
-            summary['scope_quote'] = quote
     # Evidence links use the heading that was actually saved with this report.
     state['review_section_title'] = '成员核验记录'

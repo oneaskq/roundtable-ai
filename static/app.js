@@ -482,6 +482,11 @@ function selectedMembers() {
   const ids = state.participantSelection ?? team?.default_member_ids ?? [];
   return (team?.members || []).filter(member => member.ready && ids.includes(member.id));
 }
+// A draft keeps its mode per tab, while another tab or a connection change
+// can leave just one model available. Use the visible mode for consent, too.
+function effectiveDiscussionMode(count, preference = state.discussionMode || "auto") {
+  return count === 1 && ["roundtable", "deep"].includes(preference) ? "auto" : preference;
+}
 function selectedTeamReady(mode = state.deliveryMode) {
   return Boolean(state.capabilities?.team?.revision) && selectedMembers().length >= (mode && mode !== "text" ? 2 : 1);
 }
@@ -503,6 +508,28 @@ function activeHourlyBudget() {
 }
 function chatAvailable(mode = state.deliveryMode) {
   return selectedTeamReady(mode) && activeHourlyBudget()?.remaining !== 0;
+}
+function showMissingModel(provider) {
+  const note = $("#participant-alert");
+  const missing = provider && !selectedMembers().some(member => member.provider === provider);
+  note.hidden = !missing;
+  if (!missing) {
+    note.textContent = "";
+    delete note.dataset.provider;
+    return;
+  }
+  note.dataset.provider = provider;
+  const available = state.capabilities?.team?.members?.some(member => member.ready && member.provider === provider);
+  const message = available ? `${providerName(provider)} 未选中，请勾选或修改点名。`
+    : `${providerName(provider)} 暂不可用，请修改点名或检查模型设置。`;
+  if (note.textContent !== message) note.textContent = message;
+}
+function clearPickerFeedback() {
+  showMissingModel();
+  const note = $("#participant-count-note");
+  if (note.dataset.description && note.textContent !== note.dataset.description) {
+    note.textContent = note.dataset.description;
+  }
 }
 function renderParticipantOptions(locked) {
   const group = $("#participant-options");
@@ -538,9 +565,13 @@ function renderParticipantOptions(locked) {
     input.checked = selected.includes(input.value);
     input.disabled = locked || !members.find(member => member.id === input.value)?.ready;
   });
-  $("#participant-count-note").textContent = !members.length || (!locked && needsModelSetup("text"))
+  const note = $("#participant-count-note");
+  note.dataset.description = !members.length || (!locked && needsModelSetup("text"))
     ? teamSetupHint("text")
     : locked ? "本轮模型已确定" : selected.length === 1 ? "一个模型用 Instant，选择多个模型可讨论" : `已选 ${selected.length} 个模型 · 最多 3 个`;
+  if (note.textContent !== note.dataset.description) note.textContent = note.dataset.description;
+  const missing = $("#participant-alert").dataset.provider;
+  if (missing) showMissingModel(locked ? "" : missing);
 }
 $("#participant-options").addEventListener("change", event => {
   const input = event.target;
@@ -549,12 +580,16 @@ $("#participant-options").addEventListener("change", event => {
   const ids = Array.from(group.querySelectorAll("input:checked"), item => item.value);
   if (!ids.length || ids.length > 3) {
     input.checked = !input.checked;
-    showToast(!ids.length ? "请至少保留一个模型" : "一轮最多选择三个模型");
+    const note = $("#participant-count-note");
+    note.textContent = !ids.length ? "请至少保留一个模型" : "最多选 3 个模型，请先取消一个";
+    note.scrollIntoView({block: "nearest"});
     return;
   }
+  const shown = effectiveDiscussionMode(selectedMembers().length);
   state.participantSelection = ids;
-  if (ids.length === 1 && ["roundtable", "deep"].includes(state.discussionMode)) {
-    state.discussionMode = "auto";
+  const next = effectiveDiscussionMode(ids.length, shown);
+  if (next !== state.discussionMode) {
+    state.discussionMode = next;
     rememberRoundOptions();
   }
   try { localStorage.setItem(`roundtable:participants:${state.user.id}`, JSON.stringify(ids)); } catch {}
@@ -562,8 +597,9 @@ $("#participant-options").addEventListener("change", event => {
 });
 function modelIdentity() {
   const revision = state.capabilities?.team?.revision; const cases = state.conversation?.acceptance_cases || [];
-  return revision ? JSON.stringify([revision, state.deliveryMode === "text" ? "decision_v1" : "adaptive", state.deliveryMode, selectedMembers().map(member => member.id), cases,
-    ...(state.deliveryMode === "text" ? [state.discussionMode || "auto"] : []),
+  const members = selectedMembers();
+  return revision ? JSON.stringify([revision, state.deliveryMode === "text" ? "decision_v1" : "adaptive", state.deliveryMode, members.map(member => member.id), cases,
+    ...(state.deliveryMode === "text" ? [effectiveDiscussionMode(members.length)] : []),
     ...(state.deliveryMode === "text" && state.roundSourcesOnly ? ["round_sources_only"] : []),
     ...(pauseRoundMemory() ? ["pause_memory"] : []),
     ...(state.conversation?.sources_count ? [state.conversation.id, state.conversation.sources_revision] : []),
@@ -650,8 +686,7 @@ function renderModelControls() {
   const mode = $("#discussion-mode");
   mode.parentElement.hidden = !textRound || !selectedTeamReady("text") || running || clarifying;
   mode.disabled = scope.disabled;
-  mode.value = roster.length === 1 && ["roundtable", "deep"].includes(state.discussionMode)
-    ? "auto" : state.discussionMode || "auto";
+  mode.value = effectiveDiscussionMode(roster.length);
   modePicker.set(mode, "回答方式", window.RoundtablePicker.modes(roster.length), names.join(" + "));
   scope.checked = run && ["queued", "running", "awaiting_input"].includes(run.status)
     ? Boolean(run.decision?.round_sources_only) : Boolean(state.roundSourcesOnly);
@@ -2291,6 +2326,7 @@ const journal = window.RoundtableJournal.create({
 
 const modePicker = window.RoundtablePicker.create({
   el, panel: $("#mode-menu"), avatar: teamChatAvatar, models: $(".team-popover"),
+  onModelsClose: clearPickerFeedback,
 });
 
 const modelSettingsUI = window.RoundtableModelSettings?.create({
@@ -2385,10 +2421,16 @@ $("#team-picker").addEventListener("keydown", event => {
   buttons[(next + buttons.length) % buttons.length].focus();
 });
 $("#team-manage").addEventListener("click", () => switchView("models"));
-$("#choose-team").addEventListener("click", openTeamPicker);
-function openTeamPicker() {
+$("#choose-team").addEventListener("click", () => openTeamPicker());
+$("#team-picker").addEventListener("toggle", event => {
+  if (!event.currentTarget.open) clearPickerFeedback();
+});
+function openTeamPicker(provider) {
+  modePicker.close();
   $("#composer-options").open = false;
   $("#team-picker").open = true;
+  showMissingModel(provider);
+  $("#team-picker .team-popover").scrollTop = 0;
   $("#team-picker > summary").focus();
 }
 $("#menu-toggle").addEventListener("click", () => {
@@ -2523,7 +2565,7 @@ function promptAIConsent(action, format = null, chooseFormat = false) {
     const select = $("#consent-audience");
     const goal = state.consentDraft.text ?? currentTask()?.goal ?? "";
     const members = selectedMembers();
-    const recommendation = window.RoundtableDelivery.discussionChoice(goal, state.discussionMode, {
+    const recommendation = window.RoundtableDelivery.discussionChoice(goal, effectiveDiscussionMode(members.length), {
       materials: Boolean(state.conversation?.included_sources_count),
       followup: Boolean(currentTask()?.runs?.length || state.conversation?.sources_count),
     });
@@ -2531,8 +2573,7 @@ function promptAIConsent(action, format = null, chooseFormat = false) {
     const direct = ["address", "quick"].includes(recommendation.mode) && recommendation.address;
     if (direct && !named.length) {
       closeAiConsent();
-      openTeamPicker();
-      showToast("点名的 " + providerName(recommendation.provider) + " 未选中，请先选择该模型或修改点名。", true);
+      openTeamPicker(recommendation.provider);
       return;
     }
     const one = members.length === 1;

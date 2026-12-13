@@ -7,6 +7,7 @@ from django.test import SimpleTestCase, TestCase
 
 from workspace.models import Conversation, Message, Task
 from .decision_questions import compact_report_questions, unique_open_questions
+from .decision_synthesis import ReviewedClaims, SynthesisRequest, record_summary
 from .decision_team_engine import make_state, render_result, run_decision
 from .models import TeamRun
 from .test_decision_team import connections, fixture
@@ -21,6 +22,60 @@ REFUND = '乙免费取消截止后能否改期或退费、退多少'
 
 
 class OpenQuestionTests(SimpleTestCase):
+    def _scope_case(self, unknowns, *, repeated=True, correction=''):
+        state = make_state(connections(), [])
+        rule = '我们只能和一家签约'
+        value = {'recommendation': '比较两家的到货时间。', 'unknowns': unknowns,
+                 'scope_match': {'rule_quote': rule, 'link_quote': '你要求同一辆车'},
+                 'scope_notes': {'伪造': ['不得采用']}}
+        packet = {'repeated_review_targets': ['P1C1']} if repeated else {}
+        request = SynthesisRequest(packet, '', {}, False)
+        record_summary(state, ReviewedClaims({}, [], [], []), request, value, source_map={},
+                       user_statements=[rule + '。送货由对方安排。', correction], pending_count=0,
+                       user_updated=bool(correction))
+        self.assertEqual(value['unknowns'], unknowns)
+        return state
+
+    def test_scope_projection_keeps_the_question_and_labels_the_conditional_in_the_report(self):
+        question = '乙的“统一配送”是一次到齐还是分批送达'
+        notes = ['若分批送达而你又坚持一次到齐，乙就不合适。', '如果你允许分批送达，可以再比较运费。']
+        state = self._scope_case([question + '；' + notes[0], question + '; ' + notes[1], REFUND])
+        self.assertEqual(state['summary']['unknowns'], [question + '？', REFUND])
+        self.assertEqual(state['unresolved'], [question + '？', REFUND])
+        report = render_result(state)
+        self.assertIn('你曾提到「我们只能和一家签约」', report)
+        self.assertEqual(report.count(question), 1)
+        for note in notes:
+            self.assertEqual(report.count(note), 1)
+            self.assertIn('  模型推演（请核对前提是否适用）　' + note, report)
+        self.assertNotIn('伪造', report)
+        self.assertNotIn('你要求同一辆车', report)
+        self.assertIn('- ' + REFUND, report)
+
+    def test_conditional_split_requires_a_current_rule_and_unambiguous_prose(self):
+        original = '甲是否送货；如果你希望当天到，应先问到货时间。'
+        for args in ({'repeated': False}, {'correction': '签约限制取消。'}):
+            summary = self._scope_case([original], **args)['summary']
+            self.assertEqual(summary['unknowns'], [original])
+            self.assertNotIn('scope_notes', summary)
+        preserved = [
+            '甲“是否送货；如果你希望当天到，应先问到货时间。”',
+            '原文写“甲是否送货”；如果你希望当天到，应先问到货时间。',
+            '甲是否送货；若你要求送达，运费是多少？',
+            '甲是否送货；如果不送货，还需确认能否自取。',
+            '甲是否送货；若你希望当天收到，需核实司机何时出发。',
+            '《甲是否送货；如果你允许延期，可以再商量。》',
+            '？；如果你接受延期，就继续合作。',
+            '甲能否送达；如果你坚持自取，可忽略送达时间；另需核实运费。',
+            '甲是否送货；如果你要求当天到，\n需另行协商。',
+            '甲是否送货；乙明确可以送货。',
+            '甲是否送货；若你允许延期，两个来源关于期限的说法仍有冲突。',
+        ]
+        state = self._scope_case(preserved)
+        self.assertEqual(state['summary']['unknowns'], preserved)
+        self.assertEqual(state['unresolved'], preserved)
+        self.assertNotIn('scope_notes', state['summary'])
+
     def test_one_evidence_explanation_covers_only_the_scoped_deadline(self):
         for owner, when in [('乙', '周三'), ('青石书屋', '3月8日')]:
             review, short = (value.replace('乙', owner).replace('周三', when) for value in (REVIEW, SHORT))

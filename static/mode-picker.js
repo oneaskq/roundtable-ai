@@ -55,7 +55,7 @@
     return {left, top, width, maxHeight};
   }
 
-  function create({el, panel, avatar, models}) {
+  function create({el, panel, avatar, models, onModelsClose}) {
     let anchor = null;
     let contentWidth = 0;
     // Both entry points use the same fieldset, change handlers and constraints.
@@ -69,6 +69,7 @@
       panel.hidden = true;
       if (choosingModels()) {
         modelHome.append(models);
+        onModelsClose?.();
         previous.setAttribute("aria-haspopup", "menu");
         panel.setAttribute("role", "menu");
       }

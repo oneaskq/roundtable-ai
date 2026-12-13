@@ -180,6 +180,90 @@ test("touch and keyboard share one model list with the header, without sending t
   assert.deepEqual(errors, []);
 });
 
+test("a restored group draft respects the visible Auto mode after another tab narrows the roster", async t => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  const errors = [];
+  const page = await isolatedPage(browser, errors, false);
+  const draft = page.locator("#message-input"), trigger = page.locator("#discussion-mode");
+  const text = "@Kimi 帮我看看两份读书会方案都忽略了什么。";
+  const saved = page.waitForResponse(r => r.url() === origin + "/api/drafts" && r.request().method() === "POST");
+  await draft.fill(text);
+  await trigger.click();
+  await page.locator('#mode-menu [data-value="deep"]').click();
+  assert.equal(await trigger.innerText(), "Pro");
+  await saved;
+  // Model selection is shared across tabs. Draft settings stay in this tab.
+  await page.evaluate(() => localStorage.setItem("roundtable:participants:1", JSON.stringify(["a"])));
+  await page.reload();
+  await page.locator("#message-input:enabled").waitFor();
+  assert.equal(await draft.inputValue(), text);
+  assert.equal(await trigger.innerText(), "Auto");
+  assert.equal(await page.locator("#team-names").innerText(), "DeepSeek");
+  await draft.press("Enter");
+  await page.locator("#team-picker[open]").waitFor();
+  assert.match(await page.locator("#participant-alert").innerText(), /Kimi 未选中/);
+  assert.equal(await page.locator("#toast").isVisible(), false);
+  assert.equal(await page.locator("#ai-consent").isVisible(), false);
+  await page.locator("#participant-options label").nth(1).click();
+  assert.equal(await page.locator("#participant-alert").isVisible(), false);
+  await page.locator("#team-picker summary").click();
+  assert.equal(await trigger.innerText(), "Auto");
+  await draft.press("Enter");
+  await page.locator("#ai-consent").waitFor();
+  assert.equal(await page.locator("#consent-audience").innerText(), "Instant · Kimi");
+  assert.equal(await draft.inputValue(), text);
+  assert.deepEqual(errors, []);
+});
+
+test("mobile selection feedback stays inside both menus and clears on close", async t => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  const errors = [];
+  const page = await isolatedPage(browser, errors, true);
+  const draft = page.locator("#message-input"), toast = page.locator("#toast");
+  const header = page.locator("#team-picker summary"), notice = page.locator("#participant-alert");
+  const count = page.locator("#participant-count-note"), options = page.locator("#participant-options label");
+  const first = options.first();
+  await page.setViewportSize({width: 320, height: 568});
+  await header.tap();
+  await first.tap();
+  await options.nth(1).tap();
+  await header.tap();
+  for (const [address, hint] of [["DeepSeek", /DeepSeek 未选中/], ["AI Gateway", /AI Gateway 暂不可用/]]) {
+    const text = "@" + address + " 请帮我看一下。";
+    await draft.fill(text);
+    await draft.press("Enter");
+    await notice.waitFor();
+    assert.match(await notice.innerText(), hint);
+    const tip = await notice.boundingBox(), row = await first.boundingBox();
+    assert.ok(tip.y >= 0 && tip.y + tip.height <= row.y && row.y + row.height < 568);
+    assert.equal(await toast.isVisible(), false);
+    assert.equal(await page.locator("#ai-consent").isVisible(), false);
+    await header.tap();
+    await header.tap();
+    assert.equal(await notice.isVisible(), false);
+    assert.equal(await draft.inputValue(), text);
+    await header.tap();
+  }
+  for (const nested of [false, true]) {
+    if (nested) {
+      await page.locator("#discussion-mode").tap();
+      await page.locator("#mode-menu .mode-models").tap();
+    } else await header.tap();
+    await options.last().tap();
+    assert.equal(await options.last().locator("input").isChecked(), true);
+    assert.match(await count.innerText(), /请至少保留一个模型/);
+    assert.equal(await toast.isVisible(), false);
+    if (nested) await page.locator("#mode-menu .picker-back").tap();
+    await page.keyboard.press("Escape");
+    await header.tap();
+    assert.match(await count.innerText(), /Instant/);
+    await header.tap();
+  }
+  assert.deepEqual(errors, []);
+});
+
 function checkProviders(panel) {
   const issues = [];
   const rects = node => {
