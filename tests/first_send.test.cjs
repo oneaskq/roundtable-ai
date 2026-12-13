@@ -45,6 +45,7 @@ function setup({loseAck = false, beforeResponse, formatCheck = () => ({requested
     }});
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../static/delivery-intent.js'), 'utf8'), c);
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../static/mode-picker.js'), 'utf8'), c);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../static/answer-review.js'), 'utf8'), c);
   c.modePicker = {set: noop, close: noop};
   vm.runInContext(section('function deliveryLimit(', 'function providerName('), c);
   vm.runInContext(section('function hasTeamConsent()', 'function renderParticipantOptions('), c);
@@ -134,6 +135,61 @@ test('saved materials and follow-ups keep a team suggestion, short text does not
   assert.equal(discussionChoice('请帮我'.repeat(46)).mode, 'roundtable');
   assert.equal(discussionChoice('@Kimi 找出盲点', 'roundtable').mode, 'roundtable');
   assert.equal(discussionChoice('找盲点', 'quick').mode, 'quick');
+});
+
+test('an answer review stays separate from the draft, skips silent submission and re-confirms stored requests', async () => {
+  const f = setup(), c = f.context;
+  vm.runInContext(section('function reviewBlocked(', 'const answerReviews ='), c);
+  const target = {kind:'pasted', text:'这段是待核对的文字。'};
+  const content = '请独立审查这个回答。';
+  const models = ['b','a'];
+  f.state.participantSelection = ['a'];
+  assert.deepEqual([...c.window.RoundtableReview.defaults(f.state.capabilities.team.members, ['b'])], models);
+  assert.equal(f.posts.length, 0);
+  assert.equal(c.reviewBlocked(null), '');
+  f.state.capabilities.team.members[1].ready = false;
+  assert.match(c.reviewBlocked(null), /两个可用模型/);
+  f.state.capabilities.team.members[1].ready = true;
+  f.state.conversation = {id:'A', updated_at:'version', sources_revision:'expected'};
+  const payload = {content, target, models, valid:()=>false, close:()=>{}};
+  await assert.rejects(c.submitAnswerReview(payload), /变化/);
+  assert.equal(f.posts.length, 0);
+  const calls = [];
+  c.api = async (_url, {body}) => {
+    calls.push(body);
+    return {message:{role:'user',id:body.client_message_id,content,review_target:target},
+      task:{id:'t',goal:content,status:'waiting'},conversation:{id:'A',sources_revision:'expected'}};
+  };
+  await c.submitAnswerReview({...payload,valid:()=>true});
+  assert.equal(f.$('#message-input').value, '比较两份实习说明');
+  assert.equal(calls[0].review_context, 'version');
+  assert.equal(calls[0].pause_memory, true);
+  assert.equal(calls[0].review_target, target);
+  assert.equal(f.choices[0].reviewMessageId, calls[0].client_message_id);
+  assert.equal(f.choices[0].reviewModels, models);
+  assert.equal(f.choices[0].mode, 'deep');
+  let resumed;
+  c.answerReviews = {open:(quote, message)=>{resumed = {quote, message};}};
+  await c.startSavedDelivery();
+  assert.equal(resumed.quote, target);
+  assert.equal(resumed.message.id, calls[0].client_message_id);
+  assert.equal(f.choices.length, 1);
+  Object.assign(c, {
+    AbortController, setTimeout, clearTimeout, replyContextCurrent: () => true, scheduleReplyPoll() {},
+    rememberSubmission:()=>true, forgetSubmission() {}, clearReplyMonitoring() {},
+    api: async (_url, {body}) => { calls.push(body); return {task:{id:'t'},run:{id:'queued'},queued:true}; },
+  });
+  vm.runInContext(section('async function requestReply(', 'async function checkPendingSubmission('), c);
+  await c.requestReply(false, null, f.choices[0]);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].expected_review, calls[0].client_message_id);
+  assert.equal(calls[1].expected_sources, 'expected');
+  assert.deepEqual(calls[1].participant_ids, models);
+  assert.equal(calls[1].expected_max_calls, 14);
+  assert.equal(calls[1].round_sources_only, true);
+  assert.equal(calls[1].pause_memory, true);
+  assert.equal(calls[1].round_audience, 'team');
+  assert.ok(!JSON.stringify(calls[1]).includes(target.text));
 });
 
 test('one-round settings restore only to the same owner, conversation, task and run, then expire on acceptance', async () => {

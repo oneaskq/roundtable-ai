@@ -337,7 +337,14 @@ def collaborate(request, conversation_id):
         if background and not _task_matches(task, request.payload):
             return JsonResponse({'error': '任务已改变，请刷新后重新确认本轮处理。',
                                  'code': 'acceptance_task_changed'}, status=409)
-        format_offer = delivery_format_offer(task.goal) if task else {'requested_formats': []}
+        from .answer_review import bind_review, review_question
+        review = review_question(task)
+        if review or 'expected_review' in request.payload:
+            if not (review and request.payload.get('expected_review') == str(review.pk)
+                    and background and round_sources_only and pause_memory and discussion_mode == 'deep'
+                    and member_ids and len(member_ids) >= 2):
+                return JsonResponse({'error': '请核对原文并重新确认独立审查范围。', 'code': 'review_changed'}, status=409)
+        format_offer = delivery_format_offer(task.goal) if task and not review else {'requested_formats': []}
         if format_offer['requested_formats']:
             if mode != 'files' or request.payload.get('accepted_delivery_goal') != format_offer['replacement_goal']:
                 return unsupported_format_response(format_offer)
@@ -400,7 +407,9 @@ def collaborate(request, conversation_id):
             decision_state['pause_memory'] = True
         if workflow == 'decision_v1':
             from .report_followups import resolve_report
-            report = resolve_report(conversation, task.goal, selected_sources=source_snapshot)
+            if review:
+                bind_review(decision_state, review)
+            report = None if review else resolve_report(conversation, task.goal, selected_sources=source_snapshot)
             if report:
                 decision_state['followup_report'] = report
             from .report_followups import split_report_quote

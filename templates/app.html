@@ -23,6 +23,7 @@
   <script src="{% static 'model-settings.js' %}?v=0.35.0" defer></script>
   <script src="{% static 'composer-drafts.js' %}?v=1" defer></script>
   <script src="{% static 'mode-picker.js' %}?v=0.35.0" defer></script>
+  <script src="{% static 'answer-review.js' %}?v=0.35.0" defer></script>
   <script src="{% static 'app.js' %}?v=0.35.0" defer></script>
 </head>
 <body>
@@ -191,6 +192,7 @@
               <details id="composer-options" class="composer-options"><summary aria-label="对话设置" title="对话设置"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h3m6 0h9M3 17h9m6 0h3"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/></svg></summary>
                 <div class="composer-settings">
                   <button type="button" id="choose-team" class="settings-team">选择模型 <span id="composer-options-label"></span><svg class="chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
+                  <button type="button" id="review-paste" class="settings-team" aria-haspopup="dialog" aria-controls="review-dialog">粘贴回答并审查</button>
                   <label class="participant-option"><input id="round-sources-only" type="checkbox">仅用本次对话和所选资料（关闭联网与记忆）</label>
                   <label class="participant-option"><input id="pause-memory" type="checkbox">本轮暂停读取和学习个人记忆</label>
                   <div id="team-chat-target-row" class="delivery-options" hidden><label for="team-chat-target">这条补充发给</label><select id="team-chat-target"><option value="">全体成员</option></select></div>
@@ -231,6 +233,7 @@
             <button type="button" data-prompt="我在比较两个录用机会。请从成长空间、风险和我的偏好分别分析，指出哪些信息可能改变选择。"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16m-4 0h8M4 7l8-2 8 2M5 7l-3 7h6Zm14 0-3 7h6Z"/></svg>比较选择</button>
             <button type="button" data-prompt="请从可行性、用户体验和实施风险三个角度审阅我的方案，列出最值得先修改的一点。"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="3" width="14" height="18" rx="3"/><path d="M9 8h6M9 12h4m-4 4h2"/></svg>审阅方案</button>
             <button type="button" data-prompt="帮我检查这个判断里默认了哪些前提，有什么证据可能推翻它，以及我还忽略了哪些可能性。我的判断是："><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 17c0-3-4-4-4-8a7 7 0 0 1 14 0c0 4-4 5-4 8ZM10 21h4"/></svg>找出盲点</button>
+            <button type="button" id="review-starter" aria-haspopup="dialog" aria-controls="review-dialog"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="7.5"/><path d="m16 16 5 5M7.5 10.5l2 2 4-4"/></svg>审查回答</button>
           </div>
           <div id="home-team" class="home-team" hidden>
             <button id="home-team-settings" class="home-team-pill" type="button" aria-controls="composer-options">查看讨论成员</button>
@@ -253,6 +256,25 @@
       <section id="security-view" class="view content-view" hidden></section>
     </main>
   </div>
+  <dialog id="review-dialog" class="review-dialog" aria-labelledby="review-title" aria-describedby="review-purpose">
+    <form id="review-form" autocomplete="off">
+      <div class="dialog-heading"><h2 id="review-title">审查这个回答</h2><button type="button" id="review-close" class="icon-button" aria-label="关闭">×</button></div>
+      <p id="review-purpose">先各自判断，再交叉核对。说清哪些结论站得住、哪些还缺依据。</p>
+      <fieldset id="review-fields">
+        <label><span id="review-source-label">粘贴一段回答</span>
+          <textarea id="review-original" rows="5" placeholder="粘贴要核对的回答，最多 12,000 字。请先移除敏感信息。" required maxlength="12000" dir="auto"></textarea>
+        </label>
+        <label>审查重点（选填）
+          <textarea id="review-focus" rows="2" maxlength="1000" placeholder="例如，推荐这个方案的依据可靠吗？" dir="auto"></textarea>
+        </label>
+        <div class="review-model-title"><span id="review-model-label">参与模型</span><span id="review-model-note" aria-live="polite"></span></div>
+        <div id="review-members" role="group" aria-labelledby="review-model-label" aria-describedby="review-model-note"></div>
+      </fieldset>
+      <p id="review-scope"></p>
+      <p class="form-error" role="alert" id="review-error" hidden></p>
+      <div class="dialog-actions"><button type="button" class="button" id="review-cancel">取消</button><button type="submit" class="button primary" id="review-start" disabled>开始审查</button></div>
+    </form>
+  </dialog>
   <dialog id="chat-search-dialog" class="chat-search-dialog" aria-label="搜索对话">
     <div class="search-dialog-heading">
       <svg class="search-dialog-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></svg>

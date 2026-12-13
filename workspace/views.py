@@ -110,6 +110,7 @@ def serialize_conversation(conversation):
 def serialize_message(message):
     return {"id": str(message.id), "role": message.role, "content": message.content,
             "created_at": timestamp(message.created_at),
+            **({"review_target": message.review_target} if message.review_target else {}),
             "edited_from": str(message.edited_from_id) if message.edited_from_id else None,
             "superseded_by": str(message.superseded_by_id) if message.superseded_by_id else None}
 
@@ -383,7 +384,8 @@ def conversations(request):
             if (conversation.project_id != (project.pk if project else None)
                     or (not created and not conversation.messages.filter(pk=message_id).exists())):
                 raise APIError("提交内容已改变，请重新发送。", 409)
-            return _save_question(request.user, conversation, content, message_id, paused=_memory_paused(data))
+            return _save_question(request.user, conversation, content, message_id, paused=_memory_paused(data),
+                                  review=data.get("review_target"))
     conversation = Conversation.objects.create(owner=request.user, project=project,
                                                title=string_value(data, "title", 120, default="新的任务"))
     return JsonResponse({"conversation": serialize_conversation(conversation)}, status=201)
@@ -431,7 +433,8 @@ def conversation_detail(request, conversation_id):
     data = payload(request)
     content = string_value(data, "content", 30000)
     message_id = parse_uuid(data['client_message_id']) if 'client_message_id' in data else None
-    return _save_question(request.user, conversation, content, message_id, paused=_memory_paused(data))
+    return _save_question(request.user, conversation, content, message_id, paused=_memory_paused(data),
+                          review=data.get("review_target"), review_context=data.get("review_context"))
 
 
 def _memory_paused(data):
@@ -441,10 +444,18 @@ def _memory_paused(data):
     return paused
 
 
-def _save_question(owner, conversation, content, message_id, *, paused=False):
+def _save_question(owner, conversation, content, message_id, *, paused=False, review=None, review_context=None):
     with transaction.atomic():
         conversation = lock_conversation(owner, conversation.id)
-        style = parse_style(content)
+        if review is not None:
+            from delivery.answer_review import ReviewError, validate_target
+            if not message_id or not paused:
+                raise APIError("请单独确认审查范围，并暂停本轮个人记忆。")
+            try:
+                validate_target(conversation, review, content)
+            except ReviewError as exc:
+                raise APIError(str(exc)) from None
+        style = None if review else parse_style(content)
         if style:
             return save_style(conversation, style, message_id)
         if message_id:
@@ -453,17 +464,22 @@ def _save_question(owner, conversation, content, message_id, *, paused=False):
                 latest = conversation.messages.filter(role=Message.Role.USER, superseded_by__isnull=True).order_by('-created_at', '-id').first()
                 task = conversation.tasks.filter(owner=owner, superseded_by_message__isnull=True).first()
                 if (not latest or latest.id != previous.id or previous.role != Message.Role.USER
-                        or previous.content != content or not task):
+                        or previous.content != content or previous.review_target != review or not task):
                     raise APIError("此消息已改变，请刷新对话后继续。", 409)
                 return JsonResponse({"conversation": serialize_conversation(conversation), "message": serialize_message(previous),
                                      "task": serialize_task_detail(task)})
         task = conversation.tasks.filter(owner=owner, status__in=["draft", "waiting", "running", "paused"]).first()
         if task and task.status == Task.Status.RUNNING:
             raise APIError("当前任务正在处理，请等待本次处理结束后补充。", 409)
+        if review and review_context is not None and timestamp(conversation.updated_at) != review_context:
+            raise APIError("对话已更新。请刷新后核对本次审查的范围。", 409)
+        if review and task:
+            raise APIError("请先完成或取消当前任务，再发起独立审查。", 409)
         from delivery.report_followups import acknowledged_task
-        acknowledged = acknowledged_task(conversation, content) if not task else None
+        acknowledged = acknowledged_task(conversation, content) if not task and not review else None
         message = Message.objects.create(**({'id': message_id} if message_id else {}),
-                                         conversation=conversation, role=Message.Role.USER, content=content)
+                                         conversation=conversation, role=Message.Role.USER, content=content,
+                                         review_target=review)
         learn_turn(conversation, message, paused=paused)
         if acknowledged:
             conversation.save(update_fields=['updated_at'])
@@ -479,7 +495,7 @@ def _save_question(owner, conversation, content, message_id, *, paused=False):
                          else "需求已保存，等待执行。保存消息不会自动调用模型。")
         TaskEvent.objects.create(task=task, kind="saved", content=event_content)
         if conversation.title == "新的任务":
-            conversation.title = content[:60]
+            conversation.title = "审查回答" if review else content[:60]
         conversation.save(update_fields=["title", "updated_at"])
     return JsonResponse({"conversation": serialize_conversation(conversation), "message": serialize_message(message),
                          "task": serialize_task_detail(task)}, status=201)
@@ -508,6 +524,8 @@ def edit_message(request, message_id):
                 raise APIError('编辑记录已变化，请刷新对话。', 409)
             return JsonResponse({'replayed': True, 'conversation': serialize_conversation(conversation),
                                  'message': serialize_message(existing), 'task': serialize_task_detail(task)})
+        if original.review_target:
+            raise APIError("请从原回答重新发起审查，以便核对原文。", 409)
         if original.superseded_by_id or original.content != expected:
             raise APIError('这条消息已被修改，请刷新后重新编辑。', 409)
         if content == original.content:

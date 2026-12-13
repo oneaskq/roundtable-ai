@@ -2724,6 +2724,31 @@ dialog {
   box-shadow: var(--dialog-shadow);
   scrollbar-width: thin;
 }
+.review-dialog { width: min(546px, 100vw - 28px); }
+.review-dialog .dialog-heading { margin-bottom: 4px; }
+.review-dialog p:not(.form-error), #review-model-note { font-size: 13px; line-height: 1.6; color: var(--muted); }
+#review-fields { padding: 0; border: 0; margin: 14px 0; min-width: 0; }
+#review-fields > label, .review-model-title { display: block; font-size: 14px; font-weight: 500; }
+.review-model-title { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.review-dialog textarea { display: block; width: 100%; margin: 6px 0 14px; min-height: 60px; line-height: 1.55; font-weight: 400; }
+.review-dialog textarea:read-only { background: var(--surface-subtle); }
+#review-members { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 7px; }
+.review-member { display: inline-flex; align-items: center; min-height: 38px; max-width: 100%; padding: 4px 10px;
+  border: 1px solid var(--panel-border); border-radius: 14px; gap: 6px; cursor: pointer; overflow-wrap: anywhere; font-size: 13px; }
+.review-member input { width: 14px; height: 14px; padding: 0; accent-color: var(--ink); }
+.review-member:has(:checked) { color: var(--ink); background: var(--surface-muted); }
+.review-member .team-chat-avatar { margin: 0; width: 20px; height: 20px; }
+.review-action svg { fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.review-quoted { margin-top: 6px; font-size: 13px; color: var(--muted); white-space: normal; }
+.review-quoted summary { cursor: pointer; }
+.review-quoted blockquote { margin: 6px 0; border-left: 2px solid var(--line-strong); padding-left: 10px; white-space: pre-wrap; max-height: 20rem; overflow: auto; overflow-wrap: anywhere; color: var(--ink-secondary); }
+.starter-prompts button:nth-child(4) svg { color: #348cce; }
+@media (max-width: 600px) {
+  .review-dialog { padding: 16px; }
+  .review-dialog textarea { font-size: 16px; }
+  .review-member { min-height: 42px; }
+}
+
 dialog::backdrop {
   background: rgba(17, 17, 19, 0.34);
   backdrop-filter: blur(4px);

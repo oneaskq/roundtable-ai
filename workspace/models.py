@@ -66,6 +66,8 @@ class Message(models.Model):
     content = models.TextField(max_length=30000)
     # Conversation-local settings recorded by an explicit communication preference.
     reply_style = models.JSONField(null=True, editable=False)
+    # Untrusted quoted answer. It never becomes conversation instructions or personal memory.
+    review_target = models.JSONField(null=True, editable=False)
     # Encrypted provider continuation; never returned in ordinary messages or exports.
     provider_context = models.TextField(blank=True, default='', editable=False)
     # Editing creates a new branch while keeping the original messages and

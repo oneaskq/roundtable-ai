@@ -347,6 +347,9 @@ def respond(request, conversation_id):
                                    superseded_by_message__isnull=True).order_by('-created_at').first()
         if not task or task.status not in ('waiting', 'failed'):
             return JsonResponse({'error': '没有可处理的任务，或任务正在处理/已暂停。'}, status=409)
+        from .answer_review import review_question
+        if review_question(task):
+            return JsonResponse({'error': '回答审查需要单独确认参与模型。', 'code': 'review_required'}, status=409)
         offer = delivery_format_offer(task.goal)
         if offer['requested_formats']:
             return unsupported_format_response(offer)

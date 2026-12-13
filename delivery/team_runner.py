@@ -694,6 +694,7 @@ class TeamExecution:
             message = Message.objects.create(conversation=self.conversation, role='assistant', content=str(content))
             current_state = self.final_decision or self.current_state()
             if self.run.workflow == 'decision_v1':
+                current_state.pop('_answer_for_review', None)
                 reference = current_state.pop('followup_report', None)
                 if reference and reference.get('message_id'):
                     current_state['followup_source_message_id'] = reference['message_id']

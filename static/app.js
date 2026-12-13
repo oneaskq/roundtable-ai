@@ -260,6 +260,7 @@ function resizeComposer() {
   }
 }
 function showAuth() {
+  answerReviews.close();
   if ($("#chat-search-dialog")?.open) $("#chat-search-dialog").close();
   resetSources();
   clearTimeout(hourlyBudgetTimer);
@@ -1058,7 +1059,8 @@ async function requestReply(reusePending = false, acceptedGoal = null, choice = 
     ...(choice ? {round_audience: choice.audience} : {}),
     ...(choice?.mode ? {discussion_mode: choice.mode} : {}),
     ...(choice?.audience === "member" ? {direct_member_id: choice.memberId} : {}),
-    participant_ids: selectedMembers().map(member => member.id),
+    participant_ids: choice?.reviewModels || selectedMembers().map(member => member.id),
+    ...(choice?.reviewMessageId ? {expected_review:choice.reviewMessageId, pause_memory:true, round_sources_only:true} : {}),
     ...(state.deliveryMode === "text" && state.roundSourcesOnly ? {round_sources_only: true} : {}),
     ...(pauseRoundMemory() ? {pause_memory: true} : {}),
     ...(acceptedGoal ? {accepted_delivery_goal: acceptedGoal} : {}) };
@@ -1140,6 +1142,7 @@ async function checkPendingSubmission(id) {
 }
 
 async function switchView(view) {
+  answerReviews.close();
   resetSources();
   closeAiConsent();
   closeAcceptanceEditor();
@@ -1249,7 +1252,11 @@ function chatMessage({message, report, sendable}, openReports) {
   else content.textContent = message.content || "";
   const copyLabel = message.role === "user" ? "复制消息" : report ? "复制完整报告" : "复制回复";
   const copy = copyButton(copyLabel, message.content || "", "message-copy message-action");
-  const edit = message.role === "user" ? el("button", {type: "button", class: "message-action message-edit-action", title: "编辑消息", "aria-label": "编辑消息"}, [messageIcon("edit")]) : null;
+  if (message.review_target) content.append(el("details", {class:"review-quoted"}, [
+    el("summary", {text:"查看审查原文"}), el("blockquote", {dir:"auto", text:message.review_target.text}),
+  ]));
+  const review = message.role === "assistant" ? answerReviews.action({kind:"message", id:message.id, text:message.content}) : null;
+  const edit = message.role === "user" && !message.review_target ? el("button", {type: "button", class: "message-action message-edit-action", title: "编辑消息", "aria-label": "编辑消息"}, [messageIcon("edit")]) : null;
   edit?.addEventListener("click", () => beginMessageEdit(message));
   const reportMenu = report ? el("details", {class: "report-menu"}, [
     el("summary", {title: "报告操作", "aria-label": "报告操作", text: "⋯"}),
@@ -1262,7 +1269,7 @@ function chatMessage({message, report, sendable}, openReports) {
     }, "text-button")])
   ]) : null;
   return el("article", {class: `message ${["user", "assistant", "system"].includes(message.role) ? message.role : "system"}`, dataset: report ? {message: message.id, reportId: report.id} : {message: message.id}}, [content,
-    el("div", {class: "message-footer"}, [copy, edit, reportMenu, message.edited_from ? el("span", {class: "message-meta", text: "已编辑"}) : null,
+    el("div", {class: "message-footer"}, [copy, review, edit, reportMenu, message.edited_from ? el("span", {class: "message-meta", text: "已编辑"}) : null,
       el("time", {class: "message-meta", datetime: message.created_at || "", text: dateText(message.created_at)})])]);
 }
 
@@ -1500,13 +1507,16 @@ function teamChatMessage(item, run, stage = null, members = [item]) {
   const body = turn?.text && !turn.detail ? [turn.decision, turn.text].filter(Boolean).join("。") : item.content || "";
   const copyText = item.later_user_notes?.length ? "【依据补充前的信息】\n" + body : body;
   const copy = copyButton(copyLabel, copyText);
+  const review = !isUser && run.status === "completed" && run.decision && typeof answerReviews !== "undefined"
+    ? answerReviews.action({kind:"turn", id:run.id, text:item.content,
+      role:run.decision.concise_reply === item.content && members.length > 1 ? "concise" : item.role}) : null;
   const receipts = {included: "已送达讨论", answered: "成员已回应", mention_failed: "点名回复未完成，你的消息已保留。"};
   const pendingReceipt = run.decision?.recovery?.kind === "late_update" ? "待确认更新建议" :
     ["queued", "running", "awaiting_input"].includes(run.status) ? "等待后续讨论采用" : "本轮未处理，已留给下一轮";
   const status = !isUser ? "" : item.status === "pending" ? pendingReceipt : receipts[item.status] || "";
   return el("article", { class: `team-chat-message${isUser ? " is-user" : ""}`, dataset: isUser ? {userTurn: item.id} : {} }, [
     teamChatAvatar(item.provider, isUser),
-    el("div", { class: "team-chat-message-body" }, [el("div", { class: "team-chat-meta" }, [el("strong", { text: name, title: metadata }), !isUser && subtitle ? el("span", {text:subtitle}) : null]), text, copy,
+    el("div", { class: "team-chat-message-body" }, [el("div", { class: "team-chat-meta" }, [el("strong", { text: name, title: metadata }), !isUser && subtitle ? el("span", {text:subtitle}) : null]), text, copy, review,
       ...speakers.flatMap(({member}) => memberReplyActions(member, run)), status && !reassessment ? el("small", { class: "team-chat-status", text: status }) : null, reassessment]),
   ]);
 }
@@ -2163,6 +2173,72 @@ async function securityPage() {
   return nodes;
 }
 
+function reviewBlocked(saved) {
+  const task = currentTask();
+  if (state.activeSave || state.activeReply || sourcesUI?.getState().busy ||
+      (state.conversation && pendingSubmission(state.conversation.id))) return "请先等当前提交完成，再发起审查。";
+  if (!saved && ["draft", "waiting", "running", "paused"].includes(task?.status)) return "请先结束当前任务，或在新对话粘贴回答。";
+  if (saved && window.RoundtableReview.pending(state.messages, task)?.id !== saved.id) return "问题已变化，请刷新对话。";
+  if (state.conversation?.acceptance_cases?.length) return "这里已设置程序验收用例。请在新对话粘贴回答。";
+  if (needsModelSetup("files")) return "独立审查需要至少两个可用模型。请先在模型设置里完成配置。";
+  if (!chatAvailable("text")) return activeHourlyBudget()?.remaining === 0 ? "额度恢复后即可审查。" : "请先在左上角选择模型。";
+  return "";
+}
+
+async function submitAnswerReview({content, target, models, saved, valid, close}) {
+  let question = saved;
+  if (!question) {
+    const operation = {authVersion: state.authVersion}, id = state.conversation?.id;
+    const project = id ? null : $("#composer-project").value || null;
+    const context = state.conversation;
+    state.activeSave = operation; state.conversationRevision++; renderModelControls();
+    try {
+      const receipt = await messageSaveReceipt(state.user.id, "review-" + (id || "new"), project, JSON.stringify([content, target]));
+      if (!valid()) throw new Error("对话或模型已变化。请重新打开审查。");
+      const path = id ? "/api/conversations/" + encodeURIComponent(id) : "/api/conversations";
+      const result = await api(path, {method:"POST", body:{content, client_message_id:receipt.id,
+        review_target:target, pause_memory:true, ...(id ? {review_context:context.updated_at} : {project_id:project})}});
+      if (!valid()) throw new Error("审查问题已保存，未开始调用模型。请刷新后核对。");
+      receipt.clear();
+      composerDrafts.remember();
+      state.conversation = result.conversation;
+      rememberConversation();
+      if (!id) composerDrafts.restore();
+      question = result.message;
+      if (!state.messages.some(item => item.id === question.id)) state.messages.push(question);
+      state.tasks = [result.task, ...state.tasks.filter(task => task.id !== result.task.id)];
+      delete state.replyFeedback[state.conversation.id];
+      state.followLatest = true;
+      close();
+      renderChat();
+      void refreshWorkspace().catch(() => {});
+      if (context && (result.conversation.sources_revision !== context.sources_revision ||
+          result.conversation.acceptance_revision !== context.acceptance_revision)) {
+        showToast("审查问题已保存。材料或验收设置已更改，确认后再开始。", true);
+        return;
+      }
+    } finally {
+      if (state.activeSave === operation) state.activeSave = null;
+      if (operation.authVersion === state.authVersion) renderModelControls();
+    }
+  } else close();
+  if (window.RoundtableReview.pending(state.messages, currentTask())?.id !== question.id) return;
+  setDeliveryMode("text");
+  await requestReply(false, null, {identity:modelIdentity(), mode:"deep", audience:"team",
+    reviewMessageId:question.id, reviewModels:models});
+}
+
+const answerReviews = window.RoundtableReview.create({
+  $, state, el, currentTask, avatar:teamChatAvatar, providerName, selectedMembers,
+  deliveryLimit, blocked:reviewBlocked, submit:submitAnswerReview, showToast,
+  closeMenus() {
+    closeAiConsent();
+    $("#composer-options").open = false;
+    $("#team-picker").open = false;
+    modePicker.close();
+  },
+});
+
 const modePicker = window.RoundtablePicker.create({
   el, panel: $("#mode-menu"), avatar: teamChatAvatar, chooseModels: openTeamPicker,
 });
@@ -2510,6 +2586,8 @@ async function checkDeliveryFormat(action, content) {
 async function startSavedDelivery() {
   const run = currentTask()?.runs?.[0];
   const recovery = run?.decision?.recovery;
+  const review = window.RoundtableReview.pending(state.messages, currentTask());
+  if (review && !recovery) return answerReviews.open(review.review_target, review);
   if (recovery) {
     const availability = window.RoundtableDiscussion.recoveryAvailability(recovery);
     if (!availability.enabled) return;

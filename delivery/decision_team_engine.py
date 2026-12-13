@@ -184,7 +184,7 @@ def make_state(connections, sources, count=None, *, single=False):
 
 def planned_steps(state):
     parts = state['participants']
-    steps = [('clarifier', '整理问题与补问', 'synthesizer')]
+    steps = [] if state.get('answer_review') else [('clarifier', '整理问题与补问', 'synthesizer')]
     for prefix, label in (('analysis', '独立分析'), ('review', '交叉核验'), ('response', '回应质疑')):
         steps.extend((f'{prefix}_{p["id"]}', f'{label} · {p["label"]}', p['role']) for p in parts)
     # The actual participants for the optional pair can change. The caller
@@ -221,6 +221,8 @@ def round_deadline_sources(goal, public, state, original_size):
 
 def _call(stage, label, connection, packet, instruction, before_step, after_step, *, skip=(), include_memories=True,
           deadline_sources=None, decision_check=None):
+    if 'answer_for_review' in packet:
+        instruction += prompts.ANSWER_REVIEW
     encoded = _json(packet)
     if stage.startswith('review_') and len(encoded) > MAX_PACKET_CHARS:
         # At the limit keep the original sources, peer claims and user messages.
@@ -266,6 +268,8 @@ def _parallel_analyses(parts, connections, packet, instruction, before_step, che
     requests = []
     for part in parts:
         member_packet, member_instruction = analysis_input(part, packet, instruction)
+        if 'answer_for_review' in member_packet:
+            member_instruction += prompts.ANSWER_REVIEW
         encoded = _json(member_packet)
         if len(encoded) > MAX_PACKET_CHARS:
             raise ProviderError('本轮讨论资料超过上下文上限，请拆分任务后继续。')
@@ -320,6 +324,11 @@ def _parallel_analyses(parts, connections, packet, instruction, before_step, che
 
 def _with_report(packet, state):
     packet = member_brief(packet, state)
+    if state.get('answer_review'):
+        target = state.get('_answer_for_review')
+        if not target:
+            raise ProviderError('未找到已确认的待审查原文，请重新选择。')
+        return {**packet, 'answer_for_review': target}
     report = state.get('followup_report')
     return {**packet, 'followup_report': report} if report else packet
 
