@@ -201,15 +201,21 @@ test("a restored group draft respects the visible Auto mode after another tab na
   assert.equal(await trigger.innerText(), "Auto");
   assert.equal(await page.locator("#team-names").innerText(), "DeepSeek");
   await draft.press("Enter");
-  await page.locator("#team-picker[open]").waitFor();
+  await page.locator('#mode-menu[role="dialog"] #participant-alert').waitFor();
+  assert.equal(await page.locator("#team-picker[open]").count(), 0);
   assert.match(await page.locator("#participant-alert").innerText(), /Kimi 未选中/);
   assert.equal(await page.locator("#toast").isVisible(), false);
   assert.equal(await page.locator("#ai-consent").isVisible(), false);
-  await page.locator("#participant-options label").nth(1).click();
+  const firstRow = page.locator("#participant-options label").first();
+  assert.equal(await firstRow.locator("strong").innerText(), "Kimi");
+  await firstRow.click();
+  assert.equal(await firstRow.locator("strong").textContent(), "DeepSeek");
   assert.equal(await page.locator("#participant-alert").isVisible(), false);
-  await page.locator("#team-picker summary").click();
+  assert.equal(await page.locator("#mode-menu").isVisible(), false);
+  assert.equal(await page.locator("#message-input:focus").count(), 1);
+  assert.equal(await page.locator("#ai-consent").isVisible(), false);
   assert.equal(await trigger.innerText(), "Auto");
-  await draft.press("Enter");
+  await page.keyboard.press("Enter");
   await page.locator("#ai-consent").waitFor();
   assert.equal(await page.locator("#consent-audience").innerText(), "Instant · Kimi");
   assert.equal(await draft.inputValue(), text);
@@ -240,7 +246,8 @@ test("mobile selection feedback stays inside both menus and clears on close", as
     assert.ok(tip.y >= 0 && tip.y + tip.height <= row.y && row.y + row.height < 568);
     assert.equal(await toast.isVisible(), false);
     assert.equal(await page.locator("#ai-consent").isVisible(), false);
-    await header.tap();
+    await page.locator("#mode-menu .picker-back").tap();
+    assert.equal(await page.locator("#message-input:focus").count(), 1);
     await header.tap();
     assert.equal(await notice.isVisible(), false);
     assert.equal(await draft.inputValue(), text);
@@ -260,6 +267,109 @@ test("mobile selection feedback stays inside both menus and clears on close", as
     await header.tap();
     assert.match(await count.innerText(), /Instant/);
     await header.tap();
+  }
+  assert.deepEqual(errors, []);
+});
+
+test("a missing addressee can be fixed beside a wrapped draft without replacing it or consenting", async t => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  const errors = [];
+  const page = await isolatedPage(browser, errors, true);
+  const draft = page.locator("#message-input"), menu = page.locator("#mode-menu");
+  const prompt = menu.locator("#participant-alert"), options = page.locator("#participant-options label");
+  const text = "@Kimi 请核对这份通知。\n活动在周日，\n请在周四前报名。";
+  await page.locator("#team-picker summary").tap();
+  await options.nth(1).tap();
+  await options.last().tap();
+  await page.locator("#team-picker summary").tap();
+  await draft.fill(text);
+  for (const [width, height] of [[1280, 800], [768, 490], [390, 844], [320, 568], [390, 355], [540, 240]]) {
+    await page.setViewportSize({width, height});
+    await draft.press("Enter");
+    await prompt.waitFor();
+    assert.equal(await menu.locator(".picker-back").innerText(), "返回编辑");
+    const field = await draft.boundingBox(), popup = await menu.boundingBox();
+    assert.ok(popup.y + popup.height <= field.y || popup.y >= field.y + field.height, width + "×" + height);
+    const first = options.first();
+    assert.equal(await first.locator("strong").innerText(), "Kimi");
+    assert.equal(await first.locator("input:focus").count(), 1);
+    const row = await first.boundingBox();
+    assert.ok(row.y >= popup.y && row.y + row.height <= popup.y + popup.height);
+    await page.keyboard.press("Enter");
+    assert.equal(await first.locator("input").isChecked(), false);
+    assert.equal(await page.locator("#ai-consent").isVisible(), false);
+    await page.keyboard.press("Escape");
+    assert.equal(await menu.isVisible(), false);
+    assert.equal(await first.locator("strong").textContent(), "DeepSeek");
+    assert.equal(await page.locator("#message-input:focus").count(), 1);
+    assert.equal(await draft.inputValue(), text);
+  }
+  await draft.press("Enter");
+  await options.last().tap();
+  assert.match(await prompt.innerText(), /Kimi 未选中/);
+  await page.keyboard.press("Home");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Space");
+  assert.equal(await menu.isVisible(), false);
+  assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem("roundtable:participants:1"))), ["a", "b", "c"]);
+  assert.equal(await draft.inputValue(), text);
+  assert.equal(await page.locator("#ai-consent").isVisible(), false);
+  await page.keyboard.press("Enter");
+  assert.equal(await page.locator("#consent-audience").innerText(), "Instant · Kimi");
+  await page.locator("#ai-consent-cancel").tap();
+  await draft.fill("请把下面这句话改得简短一些。");
+  await page.locator("#discussion-mode").tap();
+  await menu.locator('[data-value="quick"]').tap();
+  await draft.press("Enter");
+  assert.equal(await page.locator("#consent-audience").innerText(), "Instant · DeepSeek");
+  assert.deepEqual(errors, []);
+});
+
+test("the confirmation card shows who receives a named draft on short screens, including at large type", async t => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  const errors = [];
+  const page = await isolatedPage(browser, errors, true);
+  const draft = page.locator("#message-input"), menu = page.locator("#mode-menu");
+  const audience = page.locator("#consent-audience"), note = page.locator("#consent-recipients");
+  const confirm = page.locator("#ai-consent-confirm");
+  const text = "@Kimi 先帮我看看读书会安排。\n活动在周日。\n每组挑三本书。";
+  await page.locator("#team-picker summary").tap();
+  await page.locator("#participant-options label").nth(1).tap();
+  await page.locator("#team-picker summary").tap();
+  await page.locator("#discussion-mode").tap();
+  await menu.locator('[data-value="deep"]').tap();
+  await draft.fill(text);
+  for (const [width, height, px] of [[390, 355, 0], [540, 240, 0], [320, 355, 18], [390, 355, 24]]) {
+    await page.setViewportSize({width, height});
+    const sheet = px && await page.addStyleTag({content: "#ai-consent,#ai-consent *{font-size:" + px + "px!important}"});
+    await draft.press("Enter");
+    await note.waitFor();
+    assert.match(await note.innerText(), /Kimi 未参与.*DeepSeek、千问/);
+    assert.equal(await confirm.innerText(), "发给 2 个模型");
+    for (const value of ["deep", "a"]) {
+      if (value === "a") {
+        await audience.tap();
+        await menu.locator('[data-value="a"]').tap();
+        assert.equal(await confirm.innerText(), "发给 DeepSeek");
+        assert.equal(await note.innerText(), "Kimi 未参与。本轮发给 DeepSeek。");
+      }
+      const allVisible = await page.locator("#ai-consent").evaluate(card => {
+        const pane = card.querySelector(".consent-details").getBoundingClientRect();
+        const notice = card.querySelector("#consent-recipients").getBoundingClientRect();
+        if (notice.top < pane.top - 1 || notice.bottom > pane.bottom + 1) return false;
+        return [...card.querySelectorAll("button")].every(node => {
+          const r = node.getBoundingClientRect();
+          return node.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
+        });
+      });
+      assert.equal(allVisible, true, [value, width, height, px].join(" "));
+    }
+    await page.locator("#ai-consent-cancel").tap();
+    assert.equal(await draft.inputValue(), text);
+    assert.equal(await page.locator("#message-input:focus").count(), 1);
+    if (sheet) await sheet.evaluate(el => el.remove());
   }
   assert.deepEqual(errors, []);
 });

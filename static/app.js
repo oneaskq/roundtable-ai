@@ -509,9 +509,24 @@ function activeHourlyBudget() {
 function chatAvailable(mode = state.deliveryMode) {
   return selectedTeamReady(mode) && activeHourlyBudget()?.remaining !== 0;
 }
+function prioritizeModel(provider) {
+  const group = $("#participant-options");
+  const rows = Array.from(group.children).sort((a, b) => a.dataset.index - b.dataset.index);
+  const matches = rows.filter(row => row.dataset.provider === provider && !row.querySelector("input").disabled);
+  const order = [...matches, ...rows.filter(row => !matches.includes(row))];
+  // Keep keyboard and visual order in sync. Restore the original order on
+  // dismissal, without replacing focused controls during routine refreshes.
+  if (order.some((row, i) => row !== group.children[i])) group.replaceChildren(...order);
+  return matches[0]?.querySelector("input");
+}
 function showMissingModel(provider) {
   const note = $("#participant-alert");
   const missing = provider && !selectedMembers().some(member => member.provider === provider);
+  let preferred;
+  if (missing || note.dataset.provider) {
+    $(".participant-picker legend").classList.toggle("sr-only", Boolean(missing));
+    preferred = prioritizeModel(missing ? provider : null);
+  }
   note.hidden = !missing;
   if (!missing) {
     note.textContent = "";
@@ -519,10 +534,10 @@ function showMissingModel(provider) {
     return;
   }
   note.dataset.provider = provider;
-  const available = state.capabilities?.team?.members?.some(member => member.ready && member.provider === provider);
-  const message = available ? `${providerName(provider)} 未选中，请勾选或修改点名。`
+  const message = preferred ? `${providerName(provider)} 未选中，请勾选或修改点名。`
     : `${providerName(provider)} 暂不可用，请修改点名或检查模型设置。`;
   if (note.textContent !== message) note.textContent = message;
+  return preferred;
 }
 function clearPickerFeedback() {
   showMissingModel();
@@ -550,7 +565,9 @@ function renderParticipantOptions(locked) {
   $("#team-picker > summary").setAttribute("aria-label", "选择模型" + (labels.length ? "，" + labels.join("、") : ""));
   const signature = JSON.stringify(listed);
   if (group.dataset.signature !== signature) {
-    group.replaceChildren(...listed.map(member => el("label", {class: "participant-option"}, [
+    group.replaceChildren(...listed.map((member, index) => el("label", {
+      class: "participant-option", dataset: {index, provider: member.provider},
+    }, [
       el("input", {type: "checkbox", class: "sr-only", value: member.id}),
       teamChatAvatar(member.provider),
       el("span", {class: "participant-details"}, [
@@ -577,7 +594,9 @@ $("#participant-options").addEventListener("change", event => {
   const input = event.target;
   if (input.type !== "checkbox" || input.disabled) return;
   const group = event.currentTarget;
-  const ids = Array.from(group.querySelectorAll("input:checked"), item => item.value);
+  const ids = Array.from(group.querySelectorAll("input:checked"))
+    .sort((a, b) => a.parentElement.dataset.index - b.parentElement.dataset.index)
+    .map(item => item.value);
   if (!ids.length || ids.length > 3) {
     input.checked = !input.checked;
     const note = $("#participant-count-note");
@@ -586,6 +605,7 @@ $("#participant-options").addEventListener("change", event => {
     return;
   }
   const shown = effectiveDiscussionMode(selectedMembers().length);
+  const missing = $("#participant-alert").dataset.provider;
   state.participantSelection = ids;
   const next = effectiveDiscussionMode(ids.length, shown);
   if (next !== state.discussionMode) {
@@ -594,6 +614,7 @@ $("#participant-options").addEventListener("change", event => {
   }
   try { localStorage.setItem(`roundtable:participants:${state.user.id}`, JSON.stringify(ids)); } catch {}
   state.aiConsentFor = null; closeAiConsent(); renderModelControls();
+  if (missing && !$("#participant-alert").dataset.provider) modePicker.close(true);
 });
 function modelIdentity() {
   const revision = state.capabilities?.team?.revision; const cases = state.conversation?.acceptance_cases || [];
@@ -2326,7 +2347,7 @@ const journal = window.RoundtableJournal.create({
 
 const modePicker = window.RoundtablePicker.create({
   el, panel: $("#mode-menu"), avatar: teamChatAvatar, models: $(".team-popover"),
-  onModelsClose: clearPickerFeedback,
+  editor: $("#message-input"), onModelsClose: clearPickerFeedback,
 });
 
 const modelSettingsUI = window.RoundtableModelSettings?.create({
@@ -2423,13 +2444,15 @@ $("#team-picker").addEventListener("keydown", event => {
 $("#team-manage").addEventListener("click", () => switchView("models"));
 $("#choose-team").addEventListener("click", () => openTeamPicker());
 $("#team-picker").addEventListener("toggle", event => {
-  if (!event.currentTarget.open) clearPickerFeedback();
+  // A delayed toggle must not clear a notice that has moved into the composer.
+  if (!event.currentTarget.open && event.currentTarget.contains($("#participant-alert"))) clearPickerFeedback();
 });
-function openTeamPicker(provider) {
+function openTeamPicker(provider, fromDraft = false) {
   modePicker.close();
   $("#composer-options").open = false;
+  const preferred = showMissingModel(provider);
+  if (fromDraft && modePicker.openForDraft($("#discussion-mode"), preferred)) return;
   $("#team-picker").open = true;
-  showMissingModel(provider);
   $("#team-picker .team-popover").scrollTop = 0;
   $("#team-picker > summary").focus();
 }
@@ -2573,11 +2596,12 @@ function promptAIConsent(action, format = null, chooseFormat = false) {
     const direct = ["address", "quick"].includes(recommendation.mode) && recommendation.address;
     if (direct && !named.length) {
       closeAiConsent();
-      openTeamPicker(recommendation.provider);
+      openTeamPicker(recommendation.provider, action === "send");
       return;
     }
     const one = members.length === 1;
     const quick = one || recommendation.mode === "quick" || (direct && named.length === 1);
+    state.consentDraft.addressed = recommendation.address ? recommendation.provider : null;
     state.consentDraft.options = window.RoundtablePicker.audience(members, deliveryLimit(), direct && named.length > 1, providerName);
     select.value = quick ? (named[0] || members[0]).id :
       ({address:"auto", deep:"deep"})[recommendation.mode] || "team";
@@ -2591,6 +2615,14 @@ function promptAIConsent(action, format = null, chooseFormat = false) {
   $(".consent-details").scrollTop = 0;
   $("#composer-options").open = false;
   (chooseAudience ? $("#consent-audience") : $("#ai-consent-confirm")).focus();
+}
+function recipientNotice(addressed, selected) {
+  if (!addressed || (selected.length === 1 && selected[0].provider === addressed)) return "";
+  const names = new Set(selected.map(person => person.provider));
+  const recipients = Array.from(names, providerName).join("、");
+  if (!names.has(addressed)) return `${providerName(addressed)} 未参与。本轮发给 ${recipients}。`;
+  if (names.size < selected.length) return `本轮发给包含 ${providerName(addressed)} 在内的 ${selected.length} 个模型。`;
+  return `${recipients} 都会收到本轮消息。`;
 }
 function renderConsentCost() {
   const draft = state.consentDraft;
@@ -2616,8 +2648,14 @@ function renderConsentCost() {
   const purpose = choosing && mode === "deep" ? "成员先独立判断、互相核对，再检查可能共同忽略的前提和验证方法。" :
     choosing && mode === "roundtable" ? "成员先独立判断，再交叉核对依据，保留有理由的分歧。" : "";
   const reason = mode === "deep" ? purpose : suggested || purpose;
-  $("#ai-consent-text").textContent = `${reason ? reason + "\n" : ""}${cost}${memoryNote}\n${names} 会收到本次对话、相关成果和成员回复${materials}。${keyNote}`;
+  $("#ai-consent-text").textContent = `${cost}${memoryNote}\n${names} 会收到本次对话、相关成果和成员回复${materials}。${keyNote}${reason ? "\n" + reason : ""}`;
   const selected = member ? [member] : selectedMembers();
+  // An explicit group mode or a change in the confirmation menu can override
+  // a direct address. State the actual recipients before the user authorizes it.
+  const notice = choosing && mode ? recipientNotice(draft.addressed, selected) : "";
+  const recipients = $("#consent-recipients");
+  recipients.textContent = notice;
+  recipients.hidden = !notice;
   const modelsKey = models => JSON.stringify(models.map(model => JSON.stringify(model)).sort());
   const selectedKey = modelsKey(selected.map(person => [person.provider, person.model]));
   const history = state.capabilities?.recent_round_usage?.find(item =>
@@ -2642,7 +2680,9 @@ function renderConsentCost() {
   } else if (format) {
     $("#ai-consent-text").textContent = `已选择交付 ${format.replacement_formats.join("、")}，其余要求沿用原文。\n` + $("#ai-consent-text").textContent;
   }
-  $("#ai-consent-confirm").textContent = chooseFormat ? `改用 ${format.replacement_formats.join("、")}` : member ? "确认发送" : "确认并开始";
+  const sendTo = member ? providerName(member.provider) : selected.length + " 个模型";
+  $("#ai-consent-confirm").textContent = chooseFormat ? `改用 ${format.replacement_formats.join("、")}`
+    : notice ? `发给 ${sendTo}` : member ? "确认发送" : "确认并开始";
 }
 $("#consent-audience").addEventListener("change", renderConsentCost);
 async function checkDeliveryFormat(action, content) {

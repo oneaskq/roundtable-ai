@@ -1624,6 +1624,15 @@ body > .site-filing {
 #consent-audience { background: var(--surface-muted); }
 #consent-audience:hover { background: var(--surface-active); }
 #consent-audience-label[hidden] { display: none; }
+/* The recipient notice can wrap under the button on narrow or zoomed screens. */
+#consent-audience-label:has(#consent-recipients:not([hidden])) { display: flow-root; }
+#consent-audience-label:has(#consent-recipients:not([hidden])) > span { display: none; }
+#consent-audience-label:has(#consent-recipients:not([hidden])) button { float: left; margin-right: 10px; }
+#consent-recipients {
+  padding-top: max(0px, (36px - 1lh) / 2);
+  line-height: 1.35;
+  font-weight: 500;
+}
 #consent-usage {
   margin-top: 8px;
   font-size: 12px;
@@ -3130,7 +3139,25 @@ dialog textarea { min-height: 100px; resize: vertical; }
 @media (max-height: 540px) {
   .chat-view:has(#chat-empty:not([hidden])) { padding-bottom: 0; }
   .chat-view:has(#ai-consent:not([hidden])) .chat-scroll:has(#chat-empty:not([hidden])) { display: none; }
-  .ai-consent { max-height: 46dvh; margin-bottom: 6px; }
+  /* Leave the confirmation controls reachable when the keyboard or enlarged
+     text takes up most of the screen. The draft can scroll below the card. */
+  .composer-wrap:has(#ai-consent:not([hidden])) {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    max-height: 100%;
+    overflow-y: auto;
+  }
+  .ai-consent, .composer { flex: none; }
+  .ai-consent {
+    max-height: min(calc(100dvh - var(--topbar-height) - var(--filing-height, 0px) - 12px), max(46dvh, 12em));
+    margin-bottom: 6px;
+  }
+  .consent-details { padding: 5px 10px; }
+  #consent-audience-label { gap: 4px 8px; margin-bottom: 4px; }
+  .consent-actions { gap: 4px; padding: 6px; }
+  .consent-actions .button { padding-inline: 10px; }
+  .consent-actions .text-button { padding-inline: 5px; }
   .composer textarea { max-height: max(24px, 16dvh); }
   .composer-wrap { padding-block: 6px; }
 }

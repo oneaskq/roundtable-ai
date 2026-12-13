@@ -121,7 +121,11 @@ test('a named provider outside the roster cannot silently redirect to the select
     f.state.discussionMode = saved;
     f.$('#message-input').value = '@千问 谈谈你的想法';
     let opened = 0;
-    f.context.openTeamPicker = () => opened++;
+    f.context.openTeamPicker = (provider, fromDraft) => {
+      assert.equal(provider, 'qwen');
+      assert.equal(fromDraft, true);
+      opened++;
+    };
     await f.submit();
     assert.equal(opened, 1, saved);
     assert.equal(f.state.pendingConsent, null);
@@ -129,6 +133,57 @@ test('a named provider outside the roster cannot silently redirect to the select
     assert.deepEqual(f.posts, []);
     assert.deepEqual(f.runs, []);
   }
+});
+
+test('a team mode keeps its scope and names the recipients even when a different provider was addressed', async () => {
+  for (const mode of ['roundtable', 'deep']) {
+    const f = setup();
+    f.state.discussionMode = mode;
+    f.$('#message-input').value = '@DeepSeek 帮我看看这个读书会计划。';
+    await f.submit();
+    assert.equal(f.$('#consent-recipients').hidden, false);
+    assert.match(f.$('#consent-recipients').textContent, /deepseek 未参与.*kimi、qwen/);
+    assert.equal(f.$('#ai-consent-confirm').textContent, '发给 2 个模型');
+    assert.match(f.$('#ai-consent-text').textContent, /^全队讨论最多调用 14 次/);
+    assert.deepEqual(f.posts, []);
+    await f.confirm();
+    assert.equal(f.choices[0].mode, mode);
+    assert.equal(f.choices[0].audience, 'team');
+  }
+});
+
+test('a direct address reflects each change on the confirmation card and clears when restored', async () => {
+  const f = setup();
+  f.$('#message-input').value = '@Kimi 请比较两个方案。';
+  await f.submit();
+  const picker = f.$('#consent-audience'), notice = f.$('#consent-recipients');
+  const choose = value => { picker.value = value; picker.listeners.change(); };
+  assert.equal(notice.hidden, true);
+  choose('team');
+  assert.match(notice.textContent, /kimi、qwen 都会收到本轮消息/);
+  choose('b');
+  assert.equal(f.$('#ai-consent-confirm').textContent, '发给 qwen');
+  assert.match(notice.textContent, /kimi 未参与.*qwen/);
+  choose('a');
+  assert.equal(notice.hidden, true);
+  assert.equal(notice.textContent, '');
+  assert.equal(f.$('#ai-consent-confirm').textContent, '确认发送');
+  assert.deepEqual(f.posts, []);
+  await f.confirm();
+  assert.equal(f.choices[0].memberId, 'a');
+});
+
+test('draft correction uses the composer only when the original question is still editable', () => {
+  const f = setup();
+  f.state.deliveryMode = 'text';
+  f.state.participantSelection = ['a'];
+  f.state.tasks = [{id:'task', goal:'@千问 帮我核对通知。', runs:[]}];
+  const seen = [];
+  f.context.openTeamPicker = (...args) => seen.push(args);
+  f.context.promptAIConsent('saved');
+  assert.deepEqual(seen, [['qwen', false]]);
+  assert.equal(f.state.pendingConsent, null);
+  assert.deepEqual(f.runs, []);
 });
 
 test('saved materials and follow-ups keep a team suggestion, short text does not preauthorize a call', async () => {

@@ -55,8 +55,9 @@
     return {left, top, width, maxHeight};
   }
 
-  function create({el, panel, avatar, models, onModelsClose}) {
+  function create({el, panel, avatar, models, editor, onModelsClose}) {
     let anchor = null;
+    let fromDraft = false;
     let contentWidth = 0;
     // Both entry points use the same fieldset, change handlers and constraints.
     const modelHome = models.parentElement;
@@ -65,7 +66,9 @@
     function close(restore = false) {
       if (!anchor) return;
       const previous = anchor;
+      const returnTo = fromDraft ? editor : previous;
       anchor = null;
+      fromDraft = false;
       panel.hidden = true;
       if (choosingModels()) {
         modelHome.append(models);
@@ -75,7 +78,7 @@
       }
       panel.replaceChildren();
       previous.setAttribute("aria-expanded", "false");
-      if (restore) previous.focus({preventScroll: true});
+      if (restore) returnTo.focus({preventScroll: true});
     }
     function place() {
       if (!anchor) return;
@@ -90,18 +93,35 @@
       const width = menuWidth(area, compact, contentWidth);
       panel.classList.toggle("stacked", compact && contentWidth > width);
       panel.style.width = width + "px";
-      const size = geometry(rect, area, panel.scrollHeight + 2, anchor.id === "discussion-mode", compact, contentWidth);
+      const composer = anchor.id === "discussion-mode";
+      const height = panel.scrollHeight + 2;
+      const measure = bounds => geometry(bounds, area, height, composer, compact, contentWidth);
+      let size = measure(rect);
+      // Keep the draft and its outline clear. If a keyboard leaves too little
+      // room for even one model row, fall back to the edge of the trigger.
+      const draft = composer && editor?.getBoundingClientRect();
+      if (draft?.height && (fromDraft || (draft.top < rect.top && size.top < rect.top))) {
+        const form = editor.form.getBoundingClientRect();
+        const clear = measure({top: form.top, bottom: form.bottom, left: rect.left, right: rect.right});
+        if (clear.maxHeight >= 104) size = clear;
+        else {
+          const text = measure({top: Math.min(draft.top, rect.top), bottom: rect.bottom, left: rect.left, right: rect.right});
+          if (text.maxHeight >= 72) size = text;
+        }
+      }
       for (const key of ["left", "top", "maxHeight"]) panel.style[key] = size[key] + "px";
     }
     function backToModes() {
+      if (fromDraft) return close(true);
       const button = anchor;
       close();
       open(button, true);
     }
-    function showModels() {
-      const back = el("button", {class: "mode-row picker-back", type: "button", "aria-label": "返回回答方式"}, [
-        el("span", {class: "picker-forward", "aria-hidden": "true"}), "回答方式",
+    function showModels(preferred) {
+      const back = el("button", {class: "mode-row picker-back", type: "button", "aria-label": fromDraft ? "返回编辑" : "返回回答方式"}, [
+        el("span", {class: "picker-forward", "aria-hidden": "true"}), fromDraft ? "返回编辑" : "回答方式",
       ]);
+      if (fromDraft) back.setAttribute("aria-describedby", "participant-alert");
       back.addEventListener("click", backToModes);
       anchor.setAttribute("aria-haspopup", "dialog");
       panel.setAttribute("role", "dialog");
@@ -112,20 +132,32 @@
       panel.replaceChildren(back, models);
       panel.scrollTop = 0;
       place();
-      back.focus({preventScroll:true});
+      (preferred || back).focus({preventScroll:true});
+      if (preferred) revealRow(preferred);
+    }
+    function start(button) {
+      close();
+      anchor = button;
+      button.setAttribute("aria-expanded", "true");
+      panel.hidden = false;
+    }
+    function openForDraft(button, preferred) {
+      if (!editor || !bindings.has(button) || button.disabled || !button.getClientRects().length) return false;
+      start(button);
+      fromDraft = true;
+      showModels(preferred);
+      return true;
     }
     function open(button, last = false) {
       if (anchor === button) return close(true);
       const current = bindings.get(button);
       if (!current || button.disabled) return;
-      close();
-      anchor = button;
+      start(button);
       const compact = button.id === "discussion-mode";
       panel.classList.remove("stacked");
       panel.classList.toggle("compact", compact);
       panel.style.width = "";
       panel.style.maxHeight = "";
-      button.setAttribute("aria-expanded", "true");
       panel.setAttribute("aria-label", current.title);
       const rows = current.options.map(option => {
         const row = el("button", {type: "button", class: "mode-row", role: "menuitemradio",
@@ -157,10 +189,9 @@
         ]);
         footer.title = current.roster;
         footer.setAttribute("aria-haspopup", "dialog");
-        footer.addEventListener("click", showModels);
+        footer.addEventListener("click", () => showModels());
         panel.append(el("div", {class: "picker-divider", role: "separator"}), footer);
       }
-      panel.hidden = false;
       panel.scrollTop = 0;
       // Read max-content once per opening, never while the user scrolls.
       contentWidth = compact ? Math.ceil(panel.getBoundingClientRect().width) : 0;
@@ -246,7 +277,7 @@
     function closeFor(button) {
       if (anchor === button) close();
     }
-    return {set, close, closeFor, place};
+    return {set, openForDraft, close, closeFor, place};
   }
   window.RoundtablePicker = {modes, audience, geometry, create};
 })();

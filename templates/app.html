@@ -9,7 +9,7 @@
   <script src="{% static 'appearance.js' %}?v=1"></script>
   <meta name="referrer" content="no-referrer">
   <title>圆桌 · 看清依据，自己判断</title>
-  <link rel="stylesheet" href="{% static 'app.css' %}?v=0.35.8">
+  <link rel="stylesheet" href="{% static 'app.css' %}?v=0.35.10">
   <link rel="icon" type="image/svg+xml" href="{% static 'favicon.svg' %}?v=3">
   <link rel="stylesheet" href="{% static 'report-followup.css' %}?v=0.34.0">
   <script src="{% static 'report-followup.js' %}?v=0.26.0" defer></script>
@@ -22,10 +22,10 @@
   <script src="{% static 'conversation-outline.js' %}?v=1" defer></script>
   <script src="{% static 'model-settings.js' %}?v=0.35.0" defer></script>
   <script src="{% static 'composer-drafts.js' %}?v=0.35.1" defer></script>
-  <script src="{% static 'mode-picker.js' %}?v=0.35.9" defer></script>
+  <script src="{% static 'mode-picker.js' %}?v=0.35.10" defer></script>
   <script src="{% static 'answer-review.js' %}?v=0.35.0" defer></script>
   <script src="{% static 'decision-journal.js' %}?v=0.35.0" defer></script>
-  <script src="{% static 'app.js' %}?v=0.35.9" defer></script>
+  <script src="{% static 'app.js' %}?v=0.35.10" defer></script>
 </head>
 <body>
   <div class="csrf-holder" hidden>{% csrf_token %}</div>
@@ -167,13 +167,14 @@
           <button id="scroll-to-bottom" class="scroll-to-bottom icon-button" type="button" aria-label="查看最新消息" title="查看最新消息" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16m-6-6 6 6 6-6"/></svg></button>
           <section id="ai-consent" class="ai-consent" aria-label="确认本轮模型调用" hidden>
             <div class="consent-details" tabindex="0" role="region" aria-label="本轮调用范围和费用">
-              <div id="consent-audience-label" hidden>本轮回答
-                <button type="button" id="consent-audience" class="mode-trigger" aria-haspopup="menu" aria-controls="mode-menu" aria-expanded="false"><span class="mode-current">确认方式</span><svg class="chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
+              <div id="consent-audience-label" hidden><span>本轮回答</span>
+                <button type="button" id="consent-audience" class="mode-trigger" aria-haspopup="menu" aria-controls="mode-menu" aria-expanded="false" aria-describedby="consent-recipients"><span class="mode-current">确认方式</span><svg class="chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
+                <p id="consent-recipients" role="status" hidden></p>
               </div>
               <p id="ai-consent-text"></p>
               <p id="consent-usage" aria-live="polite" hidden></p>
             </div>
-            <div class="consent-actions"><button id="ai-consent-cancel" class="text-button" type="button">取消</button><button id="ai-consent-save" class="text-button" type="submit" form="composer" hidden>仅保存</button><button id="ai-consent-confirm" class="button primary" type="button">确认并开始讨论</button></div>
+            <div class="consent-actions"><button id="ai-consent-cancel" class="text-button" type="button">取消</button><button id="ai-consent-save" class="text-button" type="submit" form="composer" hidden>仅保存</button><button id="ai-consent-confirm" class="button primary" type="button" aria-describedby="consent-recipients">确认并开始讨论</button></div>
           </section>
           <form id="composer" class="composer">
             <section id="clarification-prompt" aria-labelledby="clarification-heading" aria-live="polite" hidden>
