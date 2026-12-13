@@ -181,6 +181,9 @@ function closeAiConsent() {
   state.consentDraft = null;
   if ($("#ai-consent")) $("#ai-consent").hidden = true;
 }
+function pauseRoundMemory() {
+  return Boolean(state.pauseMemory || (state.deliveryMode === "text" && state.roundSourcesOnly));
+}
 async function messageSaveReceipt(userId, draftKey, project, content) {
   const key = `roundtable:message-save:${userId}:${draftKey}`;
   const bytes = new TextEncoder().encode(JSON.stringify([project, content]));
@@ -285,6 +288,8 @@ async function useAuth(data) {
   if (!data.authenticated) { showAuth(); setAuthMode("login"); return; }
   state.participantSelection = null;
   state.roundSourcesOnly = false;
+  state.pauseMemory = false;
+  try { state.pauseMemory = sessionStorage.getItem(`roundtable:pause-memory:${data.user.id}`) === "1"; } catch {}
   try { state.roundSourcesOnly = sessionStorage.getItem(`roundtable:round-sources-only:${data.user.id}`) === "1"; } catch {}
   try {
     const saved = JSON.parse(localStorage.getItem(`roundtable:participants:${data.user.id}`));
@@ -449,6 +454,7 @@ function modelIdentity() {
   const revision = state.capabilities?.team?.revision; const cases = state.conversation?.acceptance_cases || [];
   return revision ? JSON.stringify([revision, state.deliveryMode === "text" ? "decision_v1" : "adaptive", state.deliveryMode, selectedMembers().map(member => member.id), cases,
     ...(state.deliveryMode === "text" && state.roundSourcesOnly ? ["round_sources_only"] : []),
+    ...(pauseRoundMemory() ? ["pause_memory"] : []),
     ...(state.conversation?.sources_count ? [state.conversation.id, state.conversation.sources_revision] : []),
     ...(cases.length ? [state.conversation?.id, currentTask()?.id || null, currentTask()?.goal || ""] : [])]) : "";
 }
@@ -527,6 +533,10 @@ function renderModelControls() {
   scope.disabled = running || Boolean(state.activeSave) || unresolved || clarifying;
   scope.checked = run && ["queued", "running", "awaiting_input"].includes(run.status)
     ? Boolean(run.decision?.round_sources_only) : Boolean(state.roundSourcesOnly);
+  const memory = $("#pause-memory");
+  memory.disabled = scope.disabled || (scope.checked && state.deliveryMode === "text");
+  memory.checked = run && ["queued", "running", "awaiting_input"].includes(run.status)
+    ? Boolean(run.decision?.pause_memory || run.decision?.round_sources_only) : pauseRoundMemory();
   renderClarificationPrompt(clarifying, run);
   $("#message-input").placeholder = budgetWait ? "需要时，可更新你的回答…" : clarifying ? "写下你的回答…" : "给圆桌发消息";
   $("#message-input").maxLength = clarifying ? 2000 : 12000;
@@ -943,6 +953,7 @@ async function requestReply(reusePending = false, acceptedGoal = null, choice = 
     ...(choice?.audience === "member" ? {direct_member_id: choice.memberId} : {}),
     participant_ids: selectedMembers().map(member => member.id),
     ...(state.deliveryMode === "text" && state.roundSourcesOnly ? {round_sources_only: true} : {}),
+    ...(pauseRoundMemory() ? {pause_memory: true} : {}),
     ...(acceptedGoal ? {accepted_delivery_goal: acceptedGoal} : {}) };
   const request = { conversationId: state.conversation.id, taskId: task.id, viewVersion: state.viewVersion, authVersion: state.authVersion, controller: new AbortController(), clientRequestId };
   if (!reusePending && !rememberSubmission(request.conversationId, {id: clientRequestId, body})) {
@@ -1093,7 +1104,7 @@ async function sendMessageEdit() {
   let shouldReply = false;
   try {
     await api(`/api/messages/${encodeURIComponent(edit.id)}/edit`, {method: "POST", body: {content,
-      expected_content: edit.original, client_edit_id: edit.requestId}});
+      expected_content: edit.original, client_edit_id: edit.requestId, ...(pauseRoundMemory() ? {pause_memory: true} : {})}});
     if (operation.authVersion !== state.authVersion || operation.version !== state.viewVersion || state.conversation?.id !== operation.conversationId) return;
     state.messageEdit = null; state.messageSignature = ""; state.followLatest = true;
     delete state.replyFeedback[operation.conversationId];
@@ -2091,6 +2102,11 @@ $("#round-sources-only").addEventListener("change", event => {
   try { sessionStorage.setItem(`roundtable:round-sources-only:${state.user.id}`, state.roundSourcesOnly ? "1" : "0"); } catch {}
   state.aiConsentFor = null; closeAiConsent(); renderModelControls();
 });
+$("#pause-memory").addEventListener("change", event => {
+  state.pauseMemory = event.target.checked;
+  try { sessionStorage.setItem(`roundtable:pause-memory:${state.user.id}`, state.pauseMemory ? "1" : "0"); } catch {}
+  state.aiConsentFor = null; closeAiConsent(); renderModelControls();
+});
 $("#draft-use-local").addEventListener("click", () => composerDrafts.resolveConflict(true));
 $("#draft-use-saved").addEventListener("click", () => composerDrafts.resolveConflict(false));
 $("#logout").addEventListener("click", () => busy($("#logout"), async () => { composerDrafts.remember(); await composerDrafts.flushAll(); await api("/api/auth/logout", { method: "POST", body: {} }); try { sessionStorage.removeItem(`roundtable:conversation:${state.user.id}`); } catch {} state.user = null; state.auth = null; state.projects = []; state.conversations = []; showAuth(); setAuthMode("login"); }));
@@ -2149,7 +2165,8 @@ function renderConsentCost() {
     : `${state.deliveryMode === "files" ? "本轮将制作可下载的文件，支持 Markdown、纯文本、CSV、JSON、网页和源码。" : ""}每轮最多调用 ${deliveryLimit()} 次。`;
   const names = member ? `${providerName(member.provider)} · ${member.model}` : modelName();
   const keyNote = state.capabilities?.key_source === "personal" ? "当前使用你的个人 API 密钥（不消耗服务器共享额度）。" : "当前连接未提供本轮报价，费用以服务商账单为准。";
-  $("#ai-consent-text").textContent = `${cost}参与成员：${names}。模型会收到本次对话、相关成果和成员回复${materials}。开启跨对话记忆时，还会收到相关的个人记忆。${keyNote}`;
+  const memoryNote = pauseRoundMemory() ? "本轮暂停读取和学习个人记忆。" : "开启跨对话记忆时，还会收到相关的个人记忆。";
+  $("#ai-consent-text").textContent = `${cost}参与成员：${names}。模型会收到本次对话、相关成果和成员回复${materials}。${memoryNote}${keyNote}`;
   const selected = member ? [member] : selectedMembers();
   const modelsKey = models => JSON.stringify(models.map(model => JSON.stringify(model)).sort());
   const selectedKey = modelsKey(selected.map(person => [person.provider, person.model]));
@@ -2377,6 +2394,7 @@ $("#composer").addEventListener("submit", async (event) => {
     if (!contextCurrent()) return;
     const path = conversationId ? `/api/conversations/${encodeURIComponent(conversationId)}` : "/api/conversations";
     const saved = await api(path, {method:"POST", body: {content, client_message_id: receipt.id,
+      ...(pauseRoundMemory() ? {pause_memory: true} : {}),
       ...(!conversationId ? {project_id: project} : {})}});
     if (!contextCurrent()) return;
     receipt.clear();

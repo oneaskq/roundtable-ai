@@ -62,6 +62,18 @@ class ChatClarificationTests(TestCase):
         run.refresh_from_db()
         self.assertEqual((run.status, run.calls_used), ('completed', 13))
 
+    def test_restricted_round_skips_memory_for_clarification_mentions_and_resumption(self):
+        from workspace.models import Memory
+        Memory.objects.create(owner=self.user, content='我每次回答都喜欢分点')
+        with patch('workspace.personal_memory.recall', side_effect=AssertionError('unexpected recall')):
+            run = self.start(submission={'round_sources_only': True})
+            self.assertEqual(self.mention(run, content='选实习时我更看重通勤').status_code, 201)
+            with patch('delivery.decision_team_engine.generate_reply', return_value='{"reply":"收到。"}'):
+                self.assertEqual(process_next_run(), run.id)
+            self.assertEqual(self.answer(run, '我喜欢散步').status_code, 202)
+            self.finish_waiting_run(run)
+        self.assertEqual(Memory.objects.count(), 1)
+
     def test_failed_mention_keeps_provider_reported_usage(self):
         run = self.start()
         self.assertEqual(self.mention(run, target='deepseek', content='请帮我比较成本').status_code, 201)

@@ -37,6 +37,16 @@ TOPICS = {
 }
 ABOUT = re.compile(r'记得我|我的.{0,3}(?:偏好|习惯|背景|记忆)|你(?:还)?记住了什么|关于我|'
                    r'what do you (?:remember|know) about me|my preferences', re.I)
+_NO_MEMORY = re.compile(
+    r'(?:不用|不要|不许|不必|别|请勿|禁止|不想让你|不需要|不希望你?)\s*(?:再|自动|帮我|给我)?\s*'
+    r'(?:记住|记下|记忆|记到|记入|记了|记录到|存入记忆|保存到记忆|(?:使用|调用|读取|参考|写入)(?:我的|个人|以往|之前|跨对话)*记忆)'
+    r'|(?:关闭|暂停|禁用|停用)(?:我的|个人|本轮|跨对话)*记忆|(?:忘掉|忘记)(?:刚才|这条|以下|下面|我说|上面)'
+    r"|\b(?:do not|don[’']t|never)\s+(?:remember|memorize|use (?:my )?memories|save (?:this|to memory))\b", re.I)
+
+
+def declines_memory(content):
+    """A request not to remember a turn can precede or follow the preference."""
+    return bool(_NO_MEMORY.search(QUOTED.sub(' ', content)))
 
 
 def topics(text):
@@ -61,11 +71,13 @@ def memory_key(text):
 
 
 def candidates(content):
+    if declines_memory(content):
+        return
     # Discard quoted material, including an unfinished code fence or block quote.
     clean = re.sub(r'^[@＠](?:deepseek|kimi|qwen|千问|通义千问|圆桌)[,，:\s]+', '', QUOTED.sub(' ', content), flags=re.I)
     clean = re.sub(r'(?im)^[^\n]*(?:示例|原文|翻译|改写|转述|原话|example|translate)[^\n]*[:：][ \t]*\n'
                    r'[\s\S]*?(?=\n\s*\n|\Z)', '', clean)
-    seen = set()
+    facts = {}
     for sentence in re.split(r'(?<=[。！？!?.；;])\s*|\n+', clean):
         line = sentence.strip()
         # A separate request often follows a self-description on the same line.
@@ -77,11 +89,9 @@ def candidates(content):
         if not 3 <= len(fact) <= 260 or not (explicit or PREFERENCE.match(fact)):
             continue
         key = memory_key(fact)
-        if key not in seen:
-            yield key, fact
-            seen.add(key)
-        if len(seen) >= 3:
-            return
+        if key in facts or len(facts) < 3:
+            facts[key] = fact
+    yield from facts.items()
 
 
 def terms(text):

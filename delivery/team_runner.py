@@ -58,15 +58,17 @@ def _auto_search_needs_confirmation(state, draft):
 
 
 def execute_team_run(run, *, context=None):
-    from workspace.personal_memory import active_memories, memory_context
+    from workspace.personal_memory import active_memories, memory_context, memory_paused
     from .background import execution_heartbeat
     history = run.input_context if context is None else context
     latest = next((item['content'] for item in reversed(history) if item.get('role') == 'user'), '')
     topic = run.task.goal if latest == run.task.goal else run.task.goal + '\n' + latest
     # A continuation may use the saved discussion but must not retrieve newly
     # learned personal facts that the original round never saw.
-    restart = getattr(run, 'decision_state', {}).get('_restart')
-    with execution_heartbeat(run), memory_context(run.task.owner_id, topic, run.task.conversation_id):
+    state = getattr(run, 'decision_state', {})
+    restart = state.get('_restart')
+    with execution_heartbeat(run), memory_context(run.task.owner_id, topic, run.task.conversation_id,
+                                                 paused=memory_paused(state)):
         if not restart:
             return _execute_team_run(run, context=context)
         allowed = set(restart.get('memory_hashes', ()))

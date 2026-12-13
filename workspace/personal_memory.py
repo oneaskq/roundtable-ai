@@ -3,10 +3,10 @@ from contextvars import ContextVar
 from heapq import nlargest
 import re
 
-from django.db.models import Q
+from django.db.models import OuterRef, Q, Subquery
 
-from .memory_rules import ABOUT, candidates, relevance, terms, topics
-from .models import DataPolicy, Memory
+from .memory_rules import ABOUT, candidates, declines_memory, relevance, terms, topics
+from .models import DataPolicy, Memory, Message
 from .reply_style import active_style, current_style
 
 
@@ -17,7 +17,13 @@ def enabled(owner_id):
     return not DataPolicy.objects.filter(user_id=owner_id, cross_chat_memory=False).exists()
 
 
-def learn_turn(conversation, turn):
+def memory_paused(state):
+    return bool(state.get('pause_memory') or state.get('round_sources_only'))
+
+
+def learn_turn(conversation, turn, *, paused=False):
+    if paused:
+        return
     facts = list(candidates(turn.content))
     if not facts or not enabled(conversation.owner_id):
         return
@@ -30,14 +36,27 @@ def learn_turn(conversation, turn):
                                defaults={'content': fact, 'source_conversation': conversation, 'source_turn': turn.pk})
 
 
+def _recallable_notes(owner_id):
+    """Exclude legacy preferences learned from a turn that explicitly opted out."""
+    from delivery.models import TeamInterjection
+    source = Message.objects.filter(pk=OuterRef('source_turn'), conversation_id=OuterRef('source_conversation_id'),
+                                    conversation__owner_id=owner_id, role='user')
+    note = TeamInterjection.objects.filter(pk=OuterRef('source_turn'), run__task__owner_id=owner_id,
+                                            run__task__conversation_id=OuterRef('source_conversation_id'))
+    notes = Memory.objects.filter(owner_id=owner_id).order_by('-updated_at', '-id').annotate(
+        original_message=Subquery(source.values('content')[:1]), original_note=Subquery(note.values('content')[:1]))
+    for content, message, interjection in notes.values_list('content', 'original_message', 'original_note').iterator():
+        if not declines_memory(message or interjection or ''):
+            yield content
+
+
 def recall(owner_id, query):
-    if not query.strip() or not enabled(owner_id):
+    if not query.strip() or declines_memory(query) or not enabled(owner_id):
         return ()
     query_terms, query_topics, about = terms(query), topics(query), bool(ABOUT.search(query))
 
     def ranked():
-        for index, note in enumerate(Memory.objects.filter(owner_id=owner_id).order_by('-updated_at', '-id')
-                                     .values_list('content', flat=True).iterator()):
+        for index, note in enumerate(_recallable_notes(owner_id)):
             # For long hand-written notes, select a complete relevant sentence.
             parts = [note] if len(note) <= 320 else re.split(r'(?<=[。！？.!?])\s*|\n+', note)
             excerpts = [(relevance(text, query_terms, query_topics, about), text)
@@ -51,9 +70,9 @@ def recall(owner_id, query):
 
 
 @contextmanager
-def memory_context(owner_id, query, conversation_id=None):
+def memory_context(owner_id, query, conversation_id=None, *, paused=False):
     style = current_style(owner_id, conversation_id) if conversation_id else {}
-    token = active_memories.set(recall(owner_id, query))
+    token = active_memories.set(() if paused else recall(owner_id, query))
     style_token = active_style.set(style)
     try:
         yield

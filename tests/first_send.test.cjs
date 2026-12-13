@@ -95,7 +95,9 @@ test('a restricted round confirms its scope and reuses it when the same submissi
   f.$('#round-sources-only').listeners.change({target: {checked: true}});
   await f.submit();
   assert.match(f.$('#ai-consent-text').textContent, /不联网检索/);
+  assert.match(f.$('#ai-consent-text').textContent, /暂停读取和学习个人记忆/);
   await f.confirm();
+  assert.equal(f.posts[0].body.pause_memory, true);
   const sent = [];
   let pending;
   Object.assign(f.context, {
@@ -107,10 +109,22 @@ test('a restricted round confirms its scope and reuses it when the same submissi
   vm.runInContext(section('async function requestReply(', 'async function checkPendingSubmission('), f.context);
   await f.context.requestReply(false, null, f.choices[0]);
   assert.equal(sent[0].round_sources_only, true);
+  assert.equal(sent[0].pause_memory, true);
   f.state.tasks[0].status = 'waiting';
   f.state.roundSourcesOnly = false;
   await f.context.requestReply(true);
   assert.deepEqual(sent[1], sent[0]);
+});
+
+test('a private turn can still use public search and save without learning', async () => {
+  const f = setup();
+  vm.runInContext(section('$("#pause-memory").addEventListener', '$("#logout").addEventListener'), f.context);
+  f.$('#pause-memory').listeners.change({target: {checked:true}});
+  await f.submit();
+  assert.match(f.$('#ai-consent-text').textContent, /自动检索.*暂停读取和学习/);
+  await f.submit('ai-consent-save');
+  assert.equal(f.posts[0].body.pause_memory, true);
+  assert.deepEqual(f.runs, []);
 });
 
 test('choosing one model authorizes one call and shows only comparable past usage', async () => {
