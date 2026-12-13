@@ -199,6 +199,20 @@ class QuickChatTests(TestCase):
         result.refresh_from_db()
         self.assertEqual(result.content, old)
 
+    def test_explicit_total_mismatch_is_flagged_without_overriding_other_preferences(self):
+        from .quick_answers import final_quick_text
+        wrong = '选乙：甲总价41元（18×2+5），比乙的50元省9元，且周三交付也早于周五前的要求。'
+        notice = final_quick_text(wrong)
+        self.assertIn('甲为41元，比乙的50元低9元', notice)
+        self.assertIn('推荐的却是乙', notice)
+        self.assertEqual(final_quick_text(notice), notice)
+        self.assertIn('待确认', final_quick_text('推荐选B，A合计12.50元，比B的14元少花1.5元。'))
+        self.assertIn('差额不一致', final_quick_text('选乙，甲共计50元，比乙的48元便宜2元。'))
+        for other in (wrong.replace('选乙', '选甲'), '选乙，甲总价41元，比乙的50元省9元，但乙更快。',
+                      '选乙，甲总价41元，比乙的50元省9元，且乙有保修。', '选乙，如果甲总价41元，比乙的50元省9元。',
+                      '选乙，“甲总价41元，比乙的50元省9元”只是旧报价。', '选丙，甲总价41元，比乙的50元省9元。'):
+            self.assertEqual(final_quick_text(other), other)
+
     def test_opposed_choices_qualifiers_amounts_and_quotes_never_become_consensus(self):
         from .quick_answers import concise_group_reply, final_quick_text
         good = '选甲店，22张共98元，比乙店的120元便宜22元。'

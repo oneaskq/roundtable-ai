@@ -27,6 +27,12 @@ def final_quick_text(text):
     if _CONDITIONAL.search(text) or re.search(r'["“「『\x60>？?]', text):
         return text
     markers = list(_CORRECTION.finditer(text))
+    if not markers:
+        # Check the model's own explicit side-by-side totals, never infer a
+        # user's priorities or silently switch their recommendation.
+        note = _mismatched_total(re.sub(r'[ \t]+', '', text.strip()))
+        if note:
+            return note
     if len(markers) != 1:
         sentences = [part.strip() for part in re.split(r'[。！!]', text) if part.strip()]
         choices = [_price_choice(part) for part in sentences]
@@ -67,6 +73,26 @@ _AMOUNT = r'\d+(?:\.\d+)?'
 _MONEY = r'\d{1,10}(?:\.\d{1,4})?'
 _PACKAGE = (r'（(?P<base_price>' + _MONEY + r')元(?:含)?(?P<included>\d{1,8})(?P<unit>' + _UNIT + r')'
             r'(?:[，,]?(?:加印|另加|加)|\+)(?P<extra>\d{1,8})(?P=unit)[×*](?P<unit_price>' + _MONEY + r')元）')
+_NAMED_TOTAL = re.compile(
+    r'(?:建议|推荐|应该|应)?(?:选择|选)(?P<target>' + _TARGET + r')[：:，,]'
+    r'(?P<lower>' + _TARGET + r')(?:总价|合计|共计)(?P<price>' + _MONEY + r')元'
+    r'(?:[（(][\d.+×*÷/＝=\-]{1,60}[）)])?[，,]比(?P=target)(?:的)?(?P<other>' + _MONEY + r')元'
+    r'(?:可|能)?(?:省下?|便宜|少花|节省)(?P<saving>' + _MONEY + r')元'
+    r'(?:[，,](?:且|并且|而且)(?!(?:同时)?(?P=target))[^，,。！？!?；;]{1,45})?[。.!！]?'
+)
+
+
+def _mismatched_total(text):
+    totals = _NAMED_TOTAL.fullmatch(text)
+    if not totals or totals['target'] == totals['lower']:
+        return ''
+    saving = Decimal(totals['other']) - Decimal(totals['price'])
+    if saving <= 0 or saving != Decimal(totals['saving']):
+        return _BAD_DIFFERENCE
+    return (f"按回复列出的总价，{totals['lower']}为{totals['price']}元，比{totals['target']}的"
+            f"{totals['other']}元低{totals['saving']}元。开头推荐的却是{totals['target']}，选择理由待确认。")
+
+
 _PRICE_CHOICE = re.compile(
     r'(?:(?P<qty1>' + _QUANTITY + r')(?:时)?[，,]?)?(?:建议|推荐|应该|应)?(?:选择|选)(?P<target>' + _TARGET + r')[：:，,]'
     r'(?:(?P<qty2>' + _QUANTITY + r')?(?:共|总价|合计)?(?P<price>' + _AMOUNT + r')元(?:' + _PACKAGE + r')?[，,])?'
