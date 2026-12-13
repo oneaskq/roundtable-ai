@@ -68,6 +68,21 @@ test("both composer panes line up with the same edge and respect viewport pannin
   }
 });
 
+test("the answer menu accommodates wider text, preserves the check and stays attached to the trigger", () => {
+  const viewport = {left:40, top:40, width:650, height:520};
+  const rect = {left:400, right:460, top:360, bottom:396};
+  for (const [content, expected] of [[160, 182], [214, 214], [390, 280]]) {
+    const box = picker.geometry(rect, viewport, 282, true, true, content);
+    assert.equal(box.width, expected);
+    assert.equal(box.left + box.width, rect.right);
+    assert.ok(box.top + 282 < rect.top);
+  }
+  const tiny = picker.geometry(rect, {...viewport, width:220}, 326, true, true, 246);
+  assert.equal(tiny.width, 200);
+  assert.equal(tiny.left, viewport.left + 10);
+  assert.equal(picker.geometry(rect, viewport, 280, true, false, 214).width, 280);
+});
+
 test("model choices stay at the composer while consent is invalidated and go back to the header on close", () => {
   const noop = () => {};
   const ctx = {window: {innerWidth:900, innerHeight:700, addEventListener:noop}, document:{addEventListener:noop},
@@ -87,6 +102,7 @@ test("model choices stay at the composer while consent is invalidated and go bac
       querySelector:key=>key === ".mode-current" ? {} : null, closest:()=>null};
   }
   const panel = el("div"), button = el("button"), home = el("details"), models = el("div");
+  panel.getBoundingClientRect = () => ({width: 222.3});
   button.id = "discussion-mode";
   button.value = "auto";
   home.append(models);
@@ -101,7 +117,16 @@ test("model choices stay at the composer while consent is invalidated and go bac
   assert.equal(scrolled, 1);
   ui.set(button, "回答方式", api.modes(3), "A + B + C");
   button.events.click();
+  assert.equal(panel.style.width, "223px");
+  ctx.window.innerWidth = 230;
+  ui.place();
+  assert.equal(panel.style.width, "210px");
+  assert.equal(panel.classList.contains("stacked"), true);
   panel.children.at(-1).events.click();
+  assert.equal(panel.classList.contains("stacked"), false);
+  ctx.window.innerWidth = 900;
+  ui.place();
+  assert.equal(panel.style.width, "280px");
   assert.equal(models.parentElement, panel);
   assert.equal(panel.attrs.role, "dialog");
   models.events.focusin({target: input});
@@ -111,6 +136,8 @@ test("model choices stay at the composer while consent is invalidated and go bac
   assert.equal(panel.hidden, false);
   assert.equal(models.parentElement, panel);
   panel.children[0].events.click();
+  assert.equal(panel.style.width, "223px");
+  assert.equal(panel.classList.contains("stacked"), false);
   assert.equal(models.parentElement, home);
   assert.equal(panel.attrs.role, "menu");
   assert.equal(panel.children.filter(row => row.disabled).length, 2);

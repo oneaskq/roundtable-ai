@@ -32,11 +32,17 @@
     return items;
   }
 
+  const margin = 10;
+  function menuWidth(viewport, compact, content) {
+    const preferred = compact ? Math.max(182, content) : 280;
+    return Math.max(0, Math.min(280, preferred, viewport.width - 2 * margin));
+  }
+
   // Fixed positioning outside scroll containers also works after the software
   // keyboard opens. Prefer the space below the anchor when both sides fit.
-  function geometry(rect, viewport, naturalHeight, alignEnd, compact = alignEnd) {
-    const gap = 6, margin = 10;
-    const width = Math.max(0, Math.min(compact ? 182 : 280, viewport.width - margin * 2));
+  function geometry(rect, viewport, naturalHeight, alignEnd, compact = alignEnd, contentWidth = 0) {
+    const gap = 6;
+    const width = menuWidth(viewport, compact, contentWidth);
     const x = alignEnd ? rect.right - width : rect.left;
     const left = Math.max(viewport.left + margin, Math.min(x, viewport.left + viewport.width - margin - width));
     const above = rect.top - viewport.top - margin - gap;
@@ -51,6 +57,7 @@
 
   function create({el, panel, avatar, models}) {
     let anchor = null;
+    let contentWidth = 0;
     // Both entry points use the same fieldset, change handlers and constraints.
     const modelHome = models.parentElement;
     const choosingModels = () => models.parentElement === panel;
@@ -76,8 +83,14 @@
       const viewport = window.visualViewport;
       const area = {left: viewport?.offsetLeft || 0, top: viewport?.offsetTop || 0,
         width: viewport?.width || window.innerWidth, height: viewport?.height || window.innerHeight};
-      const size = geometry(rect, area, panel.scrollHeight + 2, anchor.id === "discussion-mode", panel.classList.contains("compact"));
-      for (const [key, px] of Object.entries(size)) panel.style[key] = px + "px";
+      // A narrower visual viewport can wrap the labels. Measure height at the
+      // final width before choosing a side of the trigger.
+      const compact = panel.classList.contains("compact");
+      const width = menuWidth(area, compact, contentWidth);
+      panel.classList.toggle("stacked", compact && contentWidth > width);
+      panel.style.width = width + "px";
+      const size = geometry(rect, area, panel.scrollHeight + 2, anchor.id === "discussion-mode", compact, contentWidth);
+      for (const key of ["left", "top", "maxHeight"]) panel.style[key] = size[key] + "px";
     }
     function backToModes() {
       const button = anchor;
@@ -107,6 +120,7 @@
       close();
       anchor = button;
       const compact = button.id === "discussion-mode";
+      panel.classList.remove("stacked");
       panel.classList.toggle("compact", compact);
       panel.style.width = "";
       panel.style.maxHeight = "";
@@ -147,6 +161,8 @@
       }
       panel.hidden = false;
       panel.scrollTop = 0;
+      // Read max-content once per opening, never while the user scrolls.
+      contentWidth = compact ? Math.ceil(panel.getBoundingClientRect().width) : 0;
       place();
       const enabled = rows.filter(row => !row.disabled);
       const focus = last ? (footer || enabled.at(-1)) : enabled.find(row => row.getAttribute("aria-checked") === "true");
