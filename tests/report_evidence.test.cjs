@@ -163,6 +163,13 @@ test('reviews link the actual note, prior claim and peer check without inferring
   assert.ok(multi.find('div').some(el => el.textContent.includes('甲 · 新人数要换场地')));
   assert.ok(multi.find('div').some(el => el.textContent.includes('乙未单独记录这条补充的影响')));
   assert.equal(multi.find('a').length + multi.find('img').length, 0);
+  d.discussion_checks.changes = [{...change, member_id:'p1'},
+    {...change, member_id:'p1', claim:'仍有其他费用', label:'维持原主张', reason:'运费条款未变'}];
+  const grouped = render('## 当前建议与条件\n重算后选甲。\n\n## 下一步\n查报价', d).find('dl')[0];
+  const heading = grouped.find('summary')[0].textContent;
+  assert.equal(heading.split('甲 逐项复评').length, 2);
+  assert.ok(!heading.includes('维持原主张'));
+  assert.ok(grouped.find('div').some(el => el.textContent.includes('运费条款未变')));
 });
 
 test('a shared assumption remains a hypothesis, with both claims and a test, never a source or vote', () => {
@@ -183,6 +190,10 @@ test('a shared assumption remains a hypothesis, with both claims and a test, nev
     {participant:'p2',stance:'oppose',subject:'分场',reason:'场地只能连租'}];
   const titles = () => render(content, decision).find('dl')[0].find('dt').map(e => e.textContent);
   assert.ok(titles().includes('意见分歧'));
+  decision.final_opinions[0].calculation_warning = '复算 <img> 应为 120 元。';
+  const checked = render(content, decision);
+  assert.ok(checked.find('div').some(el => el.textContent.includes('可以错峰 【算式核对】复算 <img> 应为 120 元。')));
+  assert.equal(checked.find('img').length, 0);
   decision.final_opinions[1].subject = '增加预算';
   assert.ok(!titles().includes('意见分歧'));
   decision.short_delivery = true;

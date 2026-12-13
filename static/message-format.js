@@ -422,7 +422,8 @@
       const reasons = new Map();
       for (const opinion of opinions) {
         if (!opinion.reason) continue;
-        const description = stanceLabels.get(opinion.stance) + "：" + opinion.reason;
+        const warning = opinion.calculation_warning ? " 【算式核对】" + opinion.calculation_warning : "";
+        const description = stanceLabels.get(opinion.stance) + "：" + opinion.reason + warning;
         if (!reasons.has(description)) reasons.set(description, []);
         reasons.get(description).push(opinion.name);
       }
@@ -472,7 +473,14 @@
       }
       if (!coverage.length && missing.length) group.append(node("div", "report-opinion-note",
         missing.join("、") + "没有单独记录对最新补充的复评。"));
-      const label = changes.map(item => item.by + " " + item.label);
+      const label = [], grouped = new Set();
+      for (const item of changes) {
+        if (!item.member_id) label.push(item.by + " " + item.label);
+        else if (!grouped.has(item.member_id)) {
+          grouped.add(item.member_id);
+          label.push(item.by + " 逐项复评");
+        }
+      }
       const gaps = coverage.filter(row => row.missing.length).map(row => row.number);
       if (gaps.length) label.unshift("第 " + gaps.join("、") + " 条补充缺少部分复评");
       else if (missing.length) label.push(missing.join("、") + " 未记录复评");

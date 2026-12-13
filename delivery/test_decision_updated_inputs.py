@@ -8,7 +8,7 @@ from django.test import SimpleTestCase
 from .decision_checks import needs_recheck, record_recheck
 from .decision_integrity import DecisionCheck
 from .decision_report import attach_reassessments, discussion_checks
-from .decision_synthesis import ReviewedClaims, synthesis_request
+from .decision_synthesis import ReviewedClaims, _summary_basis, synthesis_request
 from .decision_team_engine import _call, _Discussion
 from .json_parsing import loads_strict
 from .provider import ProviderError
@@ -88,6 +88,7 @@ class GroupedRecheckTests(SimpleTestCase):
             self.assertIn(item['reason'], rows[0]['reason'])
         result = discussion_checks(self.state, {'note': '第二天只用一小时。'})
         self.assertEqual([r['claim'] for r in result['changes']], list(self.claims.values()))
+        self.assertEqual({r['member_id'] for r in result['changes']}, {'p1'})
         self.assertEqual([r['label'] for r in result['changes']], ['修正原主张', '维持原主张', '原主张待定'])
         self.assertTrue(all(r['note'] == '第二天只用一小时。' for r in result['changes']))
         reviewed = ReviewedClaims({c['id']: c for c in self.own['claims']}, [], [], [])
@@ -97,6 +98,15 @@ class GroupedRecheckTests(SimpleTestCase):
         self.assertEqual(packet['supported_premise_ids'], ['P1C2'])
         self.assertEqual(list(packet['reassessments']), ['p1'])
         self.assertEqual(len(packet['reassessments']['p1']['by_claim']), 3)
+        # The model may cite an original statement even after seeing the new allowed IDs.
+        reviewed.findings.extend({'claim_id': key, 'verdict': 'supported', 'evidence_ids': [key.replace('P1C', 'E')]}
+                                 for key in self.claims)
+        self.state['evidence'] = [{'id': f'E{i}', 'type': 'file'} for i in range(1, 4)]
+        cited = [{'text': self.claims[key], 'claim_id': key, 'status': 'supported',
+                  'evidence_ids': [key.replace('P1C', 'E')]} for key in self.claims]
+        saved = _summary_basis(cited, self.state, reviewed, {}, [])
+        self.assertEqual([item['status'] for item in saved], ['unverified', 'supported', 'unverified'])
+        self.assertEqual([item['evidence_ids'] for item in saved], [[], ['E2'], []])
         self.state.update(last_update='U3', _update_sources=['U2', 'U3'])
         self.assertTrue(needs_recheck(self.state, 'p1'))
         self.assertEqual(discussion_checks(self.state)['changes'], [])

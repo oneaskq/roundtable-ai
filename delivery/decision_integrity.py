@@ -1,6 +1,7 @@
 """Deterministic vetoes for narrow contradictions. No voting or invented evidence."""
 import re
 
+from .decision_arithmetic import arithmetic_warning
 from .decision_questions import unquoted_request
 
 
@@ -67,6 +68,57 @@ _BUDGET = re.compile(r'预算(?:上限|改成|改为|调到|放宽到|降到|提
 _COUNT_CLAIM = re.compile(r'(?<![\d.])(\d{1,5})\s*[人位](?:正好|刚好|恰好|都能|就能|可以|足以|坐满|坐得下)')
 
 
+# An unconditional checkout rule is distinct from the number of events or
+# deliveries. Leave questions, supplier-specific terms and split scenarios
+# the user actually raised to the members.
+_ONE_ORDER = re.compile(
+    r'(?:(?:两家|两边|双方|甲乙两家|这两家)?(?:都(?:是|必须|只能)?|均(?:为|须|是)?)|(?:这次|本次|我们)?(?:只能|必须|统一))'
+    r'(?:一次(?:性)?下单|下(?:一|1)(?:张|笔|个)?(?:订单|单)|合并(?:成|为)一单)[。！!]?$')
+_SEPARATE = re.compile(
+    r'拆单|分单下单|分两单|分为两单|分(?:别|开|批|两次|多次)下单|各(?:自)?(?:下|订)(?:一|1)(?:次单?|单)|(?:分|拆)(?:成|作|为)?(?:两|2|多)(?:张|笔|个)?(?:订单|单)'
+    r'|(?:两|2|多)(?:张|笔|个)?订单|(?:上午.{0,4}下午|上下午|分场次)(?:两单|各一单)')
+_RECONFIRM = re.compile(
+    r'(?:能否|可否|是否|前提是|需确认|需核实|可以不可以)[^。；？]{0,35}(?:一次下单|合并下单|一(?:张|笔|个)[^。；？]{0,10}(?:订单|单)|(?<![下每])一单)')
+_KEEP = re.compile(r'无需|不用|不再|不应|不宜|不能|不允许|不建议|不必|不可|禁止|别再|不要|避免|排除|不符合|不适用|违反')
+
+
+def single_order_quote(statements):
+    """Return a literal current instruction. A draft brief cannot create this restriction."""
+    fixed = ''
+    for raw in statements:
+        statement = re.sub(r'^【协作过程中的用户发言[^】]*】\s*', '', unquoted_request(raw))
+        clauses = [part.strip() for part in re.split(r'[，,；;。\n]', statement)]
+        if (_SEPARATE.search(statement)
+                or (re.search(r'不确定|不清楚|没想好|没说清|听说|原来|过去|以前|假设|如果|能否|是否', statement)
+                    and re.search(r'一次下单|下一单|一张订单', statement))
+                or re.search(r'(?:改成|改为|变成|放宽|取消|不再|假设|如果|比较|考虑|允许|同意).{0,14}(?:下单|订单|拆分|分开|拆着|分批|这个限制|这条限制|下单限制)', statement)):
+            fixed = ''
+        elif confirmed := next((part for part in clauses if _ONE_ORDER.fullmatch(part)), ''):
+            fixed = confirmed
+        elif re.search(r'一次下单|一单|下单方式|订单数量', statement):
+            fixed = ''
+    return fixed
+
+
+def _reopens_order(text):
+    words = unquoted_request(text)
+    return not _KEEP.search(words) and bool(_SEPARATE.search(words) or _RECONFIRM.search(words)
+                                            or re.search(r'“一次下单”(?:能否|是否)', text))
+
+
+def _active_terms(text):
+    """Only remove independent suggestions that reopen the fixed order count."""
+    if not isinstance(text, str) or not text.strip() or len(text) > 1000 or not _reopens_order(text):
+        return text
+    terms = re.split(r'(?<=[；;])', text)
+    if any(part.count(left) != part.count(right) for part in terms for left, right in ('“”', '「」', '『』')):
+        return text
+    if any(part.count('"') % 2 for part in terms):
+        return text
+    kept = [part for part in terms if not _reopens_order(part)]
+    return ''.join(kept).strip().rstrip('；;')
+
+
 def _option(text):
     return {choice[0] for choice in _INTENT.findall(text)}
 
@@ -79,6 +131,7 @@ class DecisionCheck:
                       for item in statements if item]
         self.counts, self.budgets, self.capacities = [], [], {}
         self.same_room = False
+        self.one_order = bool(single_order_quote(self.words))
         for turn in self.words:
             for part in re.split('[，,。；;！!\n]', turn):
                 if _RELEASE.search(part):
@@ -126,6 +179,8 @@ class DecisionCheck:
     def issue(self, text, *, depends_on=()):
         if not isinstance(text, str):
             return ''
+        if warning := arithmetic_warning(text):
+            return warning + '请按实际条件重新核算后再采用建议。'
         if issue := survey_limit(text, self.words):
             return issue
         for sentence in _SENTENCES.findall(unquoted_request(text)):
@@ -146,7 +201,7 @@ class DecisionCheck:
         return ''
 
     def draft_issue(self, draft, advice=''):
-        if self.issue(draft):
+        if self.issue(draft) or arithmetic_warning(advice):
             return True
         if not isinstance(advice, str) or _CONDITIONAL.search(advice):
             return False
@@ -155,6 +210,55 @@ class DecisionCheck:
             return False
         chosen, booked = _option(advice), _option(draft)
         return len(chosen) == len(booked) == 1 and chosen != booked
+
+    def _comparison(self, item):
+        name, trade, terms = (item.get(key, '') for key in ('name', 'tradeoffs', 'conditions'))
+        # Leave malformed records to the usual summary validator.
+        if (not isinstance(name, str) or not name.strip() or len(name) > 300
+                or not isinstance(trade, str) or not trade.strip() or len(trade) > 1000
+                or not isinstance(terms, str) or len(terms) > 1000):
+            return item
+        if any(arithmetic_warning(part) for part in (name, trade, terms)):
+            return None
+        if not self.one_order:
+            return item
+        trade = _active_terms(trade)
+        if _reopens_order(name) or not trade:
+            return None
+        return {**item, 'tradeoffs': trade, **({'conditions': _active_terms(terms)} if terms else {})}
+
+    def prepare_summary(self, value):
+        """Check new comparisons before saving. Preserve the original discussion."""
+        changed = False
+        advice = value.get('recommendation')
+        if self.one_order and isinstance(advice, str) and 0 < len(advice) <= 3000:
+            # Only drop a separate trailing hypothetical after an actual choice.
+            lead, end, tail = advice.rstrip('。').rpartition('。')
+            if end and _option(lead) and _reopens_order(tail):
+                value['recommendation'] = lead + end
+                changed = True
+        for field in ('options', 'conditions', 'next_steps', 'unknowns'):
+            items = value.get(field)
+            if not isinstance(items, list) or len(items) > (8 if field == 'options' else 12):
+                continue
+            retained = []
+            for item in items:
+                if field == 'options' and isinstance(item, dict):
+                    item = self._comparison(item)
+                    if item is None:
+                        continue
+                elif field != 'options' and isinstance(item, str) and item.strip() and len(item) <= 1000:
+                    if field == 'unknowns' and arithmetic_warning(item):
+                        continue
+                    if self.one_order:
+                        item = _active_terms(item)
+                        if not item:
+                            continue
+                retained.append(item)
+            if retained != items:
+                value[field] = retained
+                changed = True
+        return self.apply(value) or changed
 
     def apply(self, value):
         """Check before publication, including text reused by the copy button."""
@@ -174,7 +278,10 @@ class DecisionCheck:
                 for i, line in enumerate(rows):
                     if not isinstance(line, str):
                         continue
-                    if self.issue(line) or ('可原样发送' in line and (issue or self.draft_issue(line, advice))):
+                    if warning := arithmetic_warning(line):
+                        rows[i] = warning + '已暂停采用这项比较。'
+                        changed = True
+                    elif self.issue(line) or ('可原样发送' in line and (issue or self.draft_issue(line, advice))):
                         rows[i] = '原文与本轮的条件或核验记录不符，已暂停采用，请先核对。'
                         changed = True
         return changed

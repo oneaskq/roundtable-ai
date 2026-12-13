@@ -4,7 +4,8 @@ import re
 from dataclasses import dataclass
 
 from . import decision_prompts as prompts
-from .decision_checks import add_synthesis_checks, rechecked_claims, update_sources
+from .decision_arithmetic import arithmetic_warning
+from .decision_checks import add_synthesis_checks, current_rechecks, rechecked_claims, update_sources
 from .decision_evidence import _evidence, _items, _text
 from .decision_integrity import claim_key
 from .decision_questions import (
@@ -149,12 +150,21 @@ def assess_claims(state, claims):
     return ReviewedClaims(claims, all_findings, conflicts, open_groups)
 
 
+def _revised_ids(checks):
+    return {item['claim_id'] for check in checks.values() for item in rechecked_claims(check)
+            if item.get('claim_id') and item.get('decision') in ('revise', 'open')}
+
+
 def synthesis_request(state, reviewed, original, public, discussion, source_map, has_updates):
     last_user_text = next((turn['content'] for turn in reversed(public) if turn.get('role') == 'user'), '')
     short_delivery = requests_short_answer(last_user_text)
     summary_prompt = prompts.SYNTHESIS
     if state.get('discussion_mode') == 'deep':
         summary_prompt += prompts.DEEP_SYNTHESIS
+    if any(item.get('calculation_warning') for item in state['final_opinions']):
+        summary_prompt += ('\n成员意见中的 calculation_warning 来自程序复算。先按 conversation 里的实际约束确定数量、'
+                           '口径和适用方案，再重算总量与差额。不要沿用错误总价、差额或从它们衍生的条件和待办。'
+                           '算式算对也不代表前提成立。逐项排除重复计数和违反已明确要求的备选方案。')
     if has_updates:
         summary_prompt += ('\n将 brief 的每项假设、未知项和补问与用户后续发言对照。仍会影响判断且尚未回答的部分'
                            '逐项保留在 unknowns；日常插话或对其他事项的回答不能解决这些问题。')
@@ -197,8 +207,7 @@ def synthesis_request(state, reviewed, original, public, discussion, source_map,
     checks = packet.get('reassessments', {})
     if any('by_claim' in check for check in checks.values()):
         summary_prompt += '\nby_claim 列出同一成员针对不同主张的复评。逐条核对，不要算成多位成员的意见。'
-    revised = {item['claim_id'] for check in checks.values() for item in rechecked_claims(check)
-               if item.get('claim_id') and item.get('decision') in ('revise', 'open')}
+    revised = _revised_ids(checks)
     packet['supported_premise_ids'] = [
         key for key, claim in reviewed.claims.items()
         if claim.get('verification_status') == 'supported' and key not in revised
@@ -272,7 +281,7 @@ def _user_statement(text, state, source_map, user_statements):
     return {'text': quote, 'status': 'user_stated', 'evidence_ids': refs}
 
 
-def _match_basis(item, basis, reviewed, conflicting_ids):
+def _match_basis(item, basis, reviewed, conflicting_ids, revised):
     """Bind each supported/refuted line to an actual review of the same claim."""
     if 'claim_id' in item:
         claim_id = item['claim_id']
@@ -283,6 +292,10 @@ def _match_basis(item, basis, reviewed, conflicting_ids):
         return None  # Already included with the evidence for both verdicts.
     if basis['status'] not in ('supported', 'refuted'):
         return basis
+    if basis['status'] == 'supported':
+        # A historical peer citation cannot reconfirm an author's withdrawn
+        # claim or transfer to the replacement text. Retain refutations.
+        candidates -= revised
     matching_ids = {ref for finding in reviewed.findings
                     if finding['verdict'] == basis['status'] and finding['claim_id'] in candidates
                     and reviewed.claims[finding['claim_id']]['verification_status'] == basis['status']
@@ -301,6 +314,7 @@ def _match_basis(item, basis, reviewed, conflicting_ids):
 
 def _summary_basis(items, state, reviewed, source_map, user_statements):
     conflicting_ids = {key for basis in reviewed.conflicts for key in basis['claim_ids']}
+    revised = _revised_ids(current_rechecks(state))
     result = list(reviewed.conflicts)
     for item in _items(items, '依据摘要', 12):
         if isinstance(item, str):
@@ -321,12 +335,14 @@ def _summary_basis(items, state, reviewed, source_map, user_statements):
                 known_ids = {entry['id'] for entry in state['evidence']}
                 basis = {'text': text, 'status': status,
                          'evidence_ids': list(dict.fromkeys(ref for ref in ids if ref in known_ids))}
-            basis = _match_basis(item, basis, reviewed, conflicting_ids)
+            basis = _match_basis(item, basis, reviewed, conflicting_ids, revised)
             if basis is None:
                 continue
         else:
             raise ProviderError('依据摘要格式无效，本轮未标记完成。')
         basis = recorded_user_basis(basis, state['evidence'], user_statements)
+        if basis['status'] in ('inference', 'unverified') and (warning := arithmetic_warning(basis['text'])):
+            basis = {'text': warning + '该算式的适用条件仍需核对。', 'status': 'unverified', 'evidence_ids': []}
         if basis['status'] != 'user_stated' or basis not in result:
             result.append(basis)
     return result

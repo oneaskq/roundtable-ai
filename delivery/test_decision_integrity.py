@@ -5,8 +5,10 @@ from unittest.mock import patch
 
 from django.test import SimpleTestCase
 
+from .decision_arithmetic import arithmetic_warning
+from .decision_evidence import _final_opinion
 from .decision_integrity import DecisionCheck, survey_limit
-from .decision_team_engine import make_state, run_decision
+from .decision_team_engine import _round_user_statements, make_state, run_decision
 from .published_reports import display_report, display_summary
 from .run_presentation import _step_sendable_text
 from .test_decision_team import connections
@@ -19,6 +21,132 @@ RIGHT = '建议选乙，14人必须同场，甲只有12个座位。'
 DRAFT = '你好，我们12人，想预订甲场地。'
 SURVEY = '报名的100人中，回收10份问卷，9人愿意再来。我们能说多少报名者有意再来吗？'
 EXTRAPOLATION = '90%的报名者愿意再来。'
+
+
+class OrderTests(SimpleTestCase):
+    def test_renegotiating_a_settled_order_does_not_become_a_new_task(self):
+        check = DecisionCheck(['两家都包邮，都是一次下单。按实际数量买。', '名单里有重复，其他条件不变。'], {})
+        self.assertTrue(check.one_order)
+        allowed = {'name': '乙', 'tradeoffs': '按同一张订单比较，总价更低。'}
+        value = {'recommendation': '选乙，不能拆单。', 'conditions': ['如果拆成两张订单，另算配送费。'],
+                 'unknowns': ['到底是合并成一张订单，还是各下一单？', '是否当天到货？'],
+                 'next_steps': ['确认能否按一张订单处理。', '核对收货地址。'],
+                 'options': [allowed, {'name': '按批分别下单', 'tradeoffs': '可能多付一笔。'}]}
+        self.assertTrue(check.prepare_summary(value))
+        self.assertEqual(value['recommendation'], '选乙，不能拆单。')
+        self.assertEqual(value['conditions'], [])
+        self.assertEqual(value['next_steps'], ['核对收货地址。'])
+        self.assertEqual(value['unknowns'], ['是否当天到货？'])
+        self.assertEqual(value['options'], [allowed])
+        self.assertFalse(check.prepare_summary(value))
+
+    def test_separate_delivery_and_independent_terms_are_not_split_orders(self):
+        check = DecisionCheck(['两家均为一次下单。'], {})
+        value = {'recommendation': '一次下单，分两批配送。', 'next_steps': ['保留发票；若要拆单，重新核实。'],
+                 'options': [{'name': '选乙', 'tradeoffs': '价格较低；前提是两家接受一张订单。',
+                              'conditions': '确认能否分两次送达。'}], 'unknowns': ['是否能分批配送？']}
+        self.assertTrue(check.prepare_summary(value))
+        self.assertEqual(value['options'], [{'name': '选乙', 'tradeoffs': '价格较低', 'conditions': '确认能否分两次送达。'}])
+        self.assertEqual(value['next_steps'], ['保留发票'])
+        self.assertEqual(value['unknowns'], ['是否能分批配送？'])
+        self.assertFalse(check.prepare_summary(value))
+
+    def test_initial_request_precedes_the_brief_answer_even_when_it_is_also_in_history(self):
+        goal = '现在12人，预算200元。两家都是一次下单。'
+        answer = '现在14人，预算改为300元。可以分两次下单。'
+        state = {'brief': {'answers': answer}}
+        context = [{'role': 'user', 'content': '早先的活动是7人。'}, {'role': 'user', 'content': goal}]
+        words = _round_user_statements(goal, context, state, 2)
+        self.assertEqual(words, [goal, answer])
+        check = DecisionCheck(words, {})
+        self.assertFalse(check.one_order)
+        self.assertEqual(check.counts[-1], 14)
+        self.assertEqual(check.budgets[-1], 300)
+        self.assertTrue(check.issue('12人刚好坐满，预算200元。'))
+        context.append({'role': 'user', 'content': goal})
+        words = _round_user_statements(goal, context, state, 2)
+        self.assertEqual(words, [goal, answer, goal])
+        check = DecisionCheck(words, {})
+        self.assertTrue(check.one_order)
+        self.assertEqual(check.counts[-1], 12)
+        self.assertEqual(check.budgets[-1], 200)
+
+    def test_a_settled_condition_survives_only_as_long_as_the_user_keeps_it(self):
+        check = DecisionCheck(['两家都是一次下单。'], {})
+        good = '选乙。总价低21元。'
+        value = {'recommendation': good + '无论一起订还是每场各订一次，都选乙。',
+                 'unknowns': ['“都是一次下单”是每场各下一次单？'],
+                 'options': [{'name': '选乙', 'tradeoffs': '单价略高。',
+                              'conditions': '配送费用不变；向两家确认“一次下单”能否覆盖两场。'}]}
+        self.assertTrue(check.prepare_summary(value))
+        self.assertEqual(value['recommendation'], good)
+        self.assertEqual(value['unknowns'], [])
+        self.assertEqual(value['options'][0]['conditions'], '配送费用不变')
+        for text in ('不要拆单。', '每场各订一次会违反要求。', '保留原话“各订一次；将被拒绝”。'):
+            self.assertFalse(check.prepare_summary({'recommendation': good + text, 'conditions': [text]}))
+
+    def test_a_new_scenario_question_or_correction_reopens_the_choice(self):
+        initial = '两家都是一次下单。'
+        for statements in ([initial, '更正，我可以拆单了。'], [initial, '如果分两次下单会怎样？'],
+                           [initial, '也比较一下分别下单。'], [initial, '不再有下单限制。'],
+                           [initial, '允许分两单了。'], ['目前不确定，两家都是一次下单，还是另有安排。'],
+                           ['两家都是一次下单吗？'], ['甲要求一次下单。'], ['“两家都是一次下单。”可信吗？'],
+                           ['过去都是一次下单。'], ['不一定都是一次下单。']):
+            check = DecisionCheck(statements, {})
+            with self.subTest(statements=statements):
+                self.assertFalse(check.one_order)
+                self.assertFalse(check.prepare_summary({'recommendation': '先验算。',
+                    'options': [{'name': '分单', 'tradeoffs': '若分别下单会多一笔费用。'}]}))
+
+
+class TotalTests(SimpleTestCase):
+    def test_exact_integer_totals_work_for_full_width_symbols_and_conditional_prices(self):
+        for line in ('按批次，甲为28×23＋60＋23×23＋60＝1293元，乙为28×24＋23×24＝1196元。',
+                     '如果单买，28 * 24 + 23 * 24 = 1196 元。'):
+            warning = arithmetic_warning(line)
+            self.assertIn('1224元', warning)
+            self.assertIn('1196元', warning)
+        self.assertIn('39人', arithmetic_warning('28＋23−12＝51人。'))
+        self.assertIn('19件', arithmetic_warning('还剩 24 - 5 = 15 件。'))
+        self.assertFalse(arithmetic_warning('28+23-12=39人，39×23+60=957元，39×24=936元。'))
+
+    def test_do_not_extract_subexpressions_questions_quotations_or_conversions(self):
+        for line in ('报价单写的是“28×24＋23×24＝1196元”。', '‘10+1=12人’是他的话。',
+                     '原式 10+1=12人 算错了。', '10+1=12人吗？', '有人写 `10+1=12人`。',
+                     '1,000+500=1500元', '8.5×100=850元', '1/2×100=50元', 'a*3+4=20元',
+                     '1+2=1+2元', '折后 10×80%=8元', '2026-12-13=3元', '(1+2)×3=9元',
+                     '8−5≈2元', '原价 10×2=2张/人', '2×50=1.00元', '5×10=1百元',
+                     '9'*5000+'×5=15元', '1+'*2000+'1=10人'):
+            self.assertFalse(arithmetic_warning(line), line[:50])
+
+    def test_member_opinion_remains_attributable_and_model_cannot_forge_a_notice(self):
+        bad = '分批买 18×3+2×3=57元。'
+        fields = {'stance': 'conditional', 'stance_reason': bad, 'calculation_warning': '伪造的公告'}
+        opinion = _final_opinion(fields, 'p1')
+        self.assertEqual(opinion['reason'], bad)
+        self.assertIn('60元', opinion['calculation_warning'])
+        self.assertNotIn('calculation_warning', _final_opinion({**fields, 'stance_reason': '18×3+2×3=60元。'}, 'p1'))
+
+    def test_wrong_equation_cannot_authorize_a_draft_or_discount_the_right_recommendation(self):
+        check = DecisionCheck([], {})
+        old = '按日订，8×5+2×5=45元。'
+        draft = '你好，我选甲。'
+        result = {'recommendation': old, 'sendable_text': draft, 'next_steps': ['可原样发送：' + draft]}
+        self.assertTrue(check.prepare_summary(result))
+        self.assertIn('50元', result['recommendation'])
+        self.assertNotIn(draft, str(result))
+        self.assertFalse(check.prepare_summary(result))
+        valid = {'name': '按月', 'tradeoffs': '一次支付40元。'}
+        result = {'recommendation': '按月购买。', 'sendable_text': old, 'conditions': [old],
+                  'next_steps': ['看看营业时间。'], 'unknowns': ['有无押金？'],
+                  'options': [valid, {'name': '按日', 'tradeoffs': old}]}
+        self.assertTrue(check.prepare_summary(result))
+        self.assertNotIn('sendable_text', result)
+        self.assertEqual(result['recommendation'], '按月购买。')
+        self.assertEqual(result['options'], [valid])
+        self.assertIn('50元', result['conditions'][0])
+        self.assertEqual(result['next_steps'], ['看看营业时间。'])
+        self.assertFalse(check.prepare_summary(result))
 
 
 class PublicationTests(SimpleTestCase):

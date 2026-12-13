@@ -1,12 +1,11 @@
 """Validate participant records, bind citations to source text and execute bounded arithmetic."""
 
-import ast
 import hashlib
 import re
-from decimal import Decimal, DivisionByZero, InvalidOperation, localcontext
 
 from django.utils import timezone
 
+from .decision_arithmetic import arithmetic_warning, calculate
 from .decision_checks import answer_required, current_rechecks, rechecked_claims
 from .decision_integrity import survey_limit
 from .decision_review import bridge_is_cited, metric_link, review_contact_inference
@@ -46,48 +45,7 @@ def _decision_conversation(context):
 
 
 def _calculate(expression):
-    """Evaluate bounded arithmetic only; never execute code or access a host."""
-    expression = _text(expression, '计算式', 120, required=True)
-    try:
-        tree = ast.parse(expression, mode='eval')
-        nodes = list(ast.walk(tree))
-        if len(nodes) > 45:
-            raise ValueError
-
-        def visit(node, depth=0):
-            if depth > 10:
-                raise ValueError
-            if isinstance(node, ast.Constant) and type(node.value) in (int, float):
-                raw = ast.get_source_segment(expression, node)
-                if not raw or len(raw) > 30:
-                    raise ValueError
-                value = Decimal(raw)
-            elif isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
-                value = visit(node.operand, depth + 1)
-                if isinstance(node.op, ast.USub):
-                    value = -value
-            elif isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Sub, ast.Mult, ast.Div)):
-                left, right = visit(node.left, depth + 1), visit(node.right, depth + 1)
-                if isinstance(node.op, ast.Add):
-                    value = left + right
-                elif isinstance(node.op, ast.Sub):
-                    value = left - right
-                elif isinstance(node.op, ast.Mult):
-                    value = left * right
-                else:
-                    value = left / right
-            else:
-                raise ValueError
-            if not value.is_finite() or abs(value) > Decimal('1e18'):
-                raise ValueError
-            return value
-
-        with localcontext() as ctx:
-            ctx.prec = 28
-            value = visit(tree.body)
-        return format(value.normalize(), 'f')
-    except (ValueError, SyntaxError, TypeError, InvalidOperation, DivisionByZero, ZeroDivisionError, OverflowError):
-        raise ProviderError('计算式不受支持或无法计算；该项未核验。') from None
+    return calculate(_text(expression, '计算式', 120, required=True))
 
 
 def _user_source(reference, name, text):
@@ -413,6 +371,8 @@ def _final_opinion(value, participant):
     stance = value.get('stance')
     if stance not in ('support', 'oppose', 'conditional'):
         raise ProviderError('成员最终意见状态无效，本轮未标记完成。')
+    reason = _text(value.get('stance_reason', ''), '最终意见理由', 1000, required=True)
+    warning = arithmetic_warning(reason)
     return {'participant': participant, 'stance': stance,
             'subject': _text(value.get('stance_subject', ''), '意见对象', 500),
-            'reason': _text(value.get('stance_reason', ''), '最终意见理由', 1000, required=True)}
+            'reason': reason, **({'calculation_warning': warning} if warning else {})}

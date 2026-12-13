@@ -223,6 +223,12 @@ class CheckTests(SimpleTestCase):
         self.assertIn('## 影响判断的前提', report)
         self.assertEqual(len(discussion_checks(state)['premises']), 2)
 
+    def test_order_scope_tracks_user_turns_not_the_model_brief(self):
+        _, packets, *_ = self.discuss({'review_p1': '两家都是一次下单。', 'review_p2': '更正，允许拆单。'})
+        for stage in ('analysis_p1', 'analysis_p2', 'review_p2', 'synthesizer'):
+            self.assertNotIn('single_order_quote', packets[stage]['scope'])
+        self.assertEqual(packets['review_p1']['scope']['single_order_quote'], '两家都是一次下单')
+
     def test_recheck_survives_a_direct_reply_but_a_later_note_retires_stale_judgments(self):
         state, packets, _, _, report = self.discuss({'review_p1': '预算改成600元。'})
         self.assertEqual(len(packets['synthesizer']['reassessments']), 2)

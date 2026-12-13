@@ -124,6 +124,8 @@ def discussion_checks(state, notes=None):
                                 'label': _CHANGE_LABELS[item['decision']],
                                 'number': revision['update_number'],
                                 'reason': _check_wording(item['reason'], people, updates)})
+                if 'by_claim' in revision:
+                    changes[-1]['member_id'] = member
                 if note_id and notes and note_id in notes:
                     changes[-1]['note'] = notes[note_id]
         elif state.get('last_update'):
@@ -282,6 +284,8 @@ def render_result(state):
         if opinion:
             subject = f'（{opinion["subject"]}）' if opinion['subject'] else '（未指定具体方案）'
             description = f'：{labels[opinion["stance"]]}{subject}；{opinion["reason"]}'
+            if warning := opinion.get('calculation_warning'):
+                description += ' 【算式核对】' + warning
         elif previous := state.get('previous_opinions', {}).get(part['id']):
             description = f'（补充前的意见，不代表当前判断）：{previous["reason"]}'
         else:

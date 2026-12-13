@@ -48,6 +48,7 @@ from .decision_evidence import (
     _sources,
     _text,
 )
+from .decision_integrity import DecisionCheck, single_order_quote
 from .decision_report import (
     render_result,
     report_references as report_references,
@@ -208,10 +209,13 @@ def _round_user_statements(goal, public, state, original_size):
     # Search only the original context for this task, even if an interjection
     # later repeats it. If no anchor is present, the new interjections still
     # belong to this run but earlier conversation history cannot vouch for it.
-    start_at = next((i for i in range(original_size - 1, -1, -1)
+    start_at = next((i + 1 for i in range(original_size - 1, -1, -1)
                      if public[i]['role'] == 'user' and public[i]['content'] == goal_text), original_size)
-    words = [goal_text, state['brief'].get('answers', '')]
-    words.extend(msg['content'] for msg in public[start_at:] if msg.get('role') == 'user')
+    # Don't repeat the original request after the answer to a clarification.
+    words = [goal_text]
+    words.extend(msg['content'] for msg in public[start_at:original_size] if msg.get('role') == 'user')
+    words.append(state['brief'].get('answers', ''))
+    words.extend(msg['content'] for msg in public[original_size:] if msg.get('role') == 'user')
     return words
 
 
@@ -222,6 +226,8 @@ def round_deadline_sources(goal, public, state, original_size):
 
 def _call(stage, label, connection, packet, instruction, before_step, after_step, *, skip=(), include_memories=True,
           deadline_sources=None, decision_check=None):
+    if packet.get('scope', {}).get('single_order_quote'):
+        instruction = prompts.ONE_ORDER + '\n' + instruction
     if 'answer_for_review' in packet:
         instruction += prompts.ANSWER_REVIEW
     encoded = _json(packet)
@@ -255,7 +261,7 @@ def _call(stage, label, connection, packet, instruction, before_step, after_step
     value = _member_output(output, label, skip)
     changed = guard_public_wording(value, packet, deadline_sources=deadline_sources)
     if decision_check is not None:
-        changed = decision_check.apply(value) or changed
+        changed = decision_check.prepare_summary(value) or changed
     if stage == 'clarifier' or stage.startswith('quick_'):
         from .quick_answers import final_quick_text
         key = 'quick_reply' if stage == 'clarifier' else 'reply'
@@ -275,6 +281,8 @@ def _parallel_analyses(parts, connections, packet, instruction, before_step, che
     requests = []
     for part in parts:
         member_packet, member_instruction = analysis_input(part, packet, instruction)
+        if member_packet.get('scope', {}).get('single_order_quote'):
+            member_instruction = prompts.ONE_ORDER + '\n' + member_instruction
         if 'answer_for_review' in member_packet:
             member_instruction += prompts.ANSWER_REVIEW
         encoded = _json(member_packet)
@@ -515,9 +523,13 @@ class _Discussion:
 
     def _scope(self):
         statements = _round_user_statements(self.goal, self.public, self.state, min(len(self.original), len(self.public)))
+        order = single_order_quote(statements)
         if self.state.get('brief_user_confirmed', True):
             statements.append(self.state['brief'].get('constraints', ''))
-        return choice_scope(statements, sources_only=self.state.get('round_sources_only'))
+        scope = choice_scope(statements, sources_only=self.state.get('round_sources_only'))
+        if order:
+            scope['single_order_quote'] = order
+        return scope
 
     def _ask(self, stage, label, source, packet, instruction, new_messages=()):
         self._check_deadline()
@@ -550,7 +562,6 @@ class _Discussion:
         if value is None:
             check = None
             if stage == 'synthesizer':
-                from .decision_integrity import DecisionCheck
                 size = min(len(self.original), len(self.public))
                 check = DecisionCheck(_round_user_statements(self.goal, self.public, self.state, size), packet)
             value = _call(stage, label, self.connections[source], _with_report(packet, self.state),
