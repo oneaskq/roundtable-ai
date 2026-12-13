@@ -1179,7 +1179,7 @@ body > .site-filing {
   color: var(--ink-secondary);
   white-space: nowrap;
 }
-.mode-current, .mode-roster { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mode-current { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mode-trigger .chevron { width: 14px; height: 14px; }
 .mode-trigger[aria-expanded="true"], .mode-trigger:hover {
   background: var(--surface-muted);
@@ -1224,8 +1224,13 @@ body > .site-filing {
 .mode-name { font-size: 15px; font-weight: 500; overflow-wrap: anywhere; }
 .mode-detail { color: var(--muted); font-size: 13px; line-height: 18px; }
 .picker-divider { height: 1px; margin: 5px 10px; background: var(--line); }
-.mode-roster { margin-left: auto; max-width: 58%; font-size: 13px; color: var(--muted); }
-.mode-models { white-space: nowrap; }
+.mode-menu.compact { width: min(196px, 100vw - 20px); border-radius: 16px; }
+.mode-menu.compact .mode-row { min-height: 36px; padding-block: 7px; border-radius: 10px; }
+.mode-menu.compact .mode-copy { display: flex; gap: 0; align-items: baseline; white-space: nowrap; }
+.mode-menu.compact .mode-name { font-size: 14px; }
+.mode-menu.compact .mode-detail { font-size: 12px; }
+.mode-menu.compact .mode-detail::before { content: " · "; white-space: pre; }
+.mode-menu.compact .picker-check { width: 7px; height: 12px; border-width: 0 1.5px 1.5px 0; margin-right: 4px; }
 .picker-check, .picker-forward {
   display: inline-block;
   flex: none;
@@ -1238,10 +1243,9 @@ body > .site-filing {
   color: var(--ink);
 }
 .picker-forward { width: 8px; height: 8px; margin: 0 6px 0 auto; transform: rotate(-45deg); color: var(--muted); }
-.mode-models .picker-forward { margin-left: 0; }
 .mode-row[aria-checked="false"] .picker-check, .participant-option input:not(:checked) ~ .picker-check { visibility: hidden; }
 @media (pointer: coarse) {
-  .mode-row { min-height: 44px; }
+  .mode-row, .mode-menu.compact .mode-row { min-height: 44px; }
   .mode-trigger { position: relative; }
   .mode-trigger::before { content: ""; position: absolute; inset: -4px 0; }
 }

@@ -162,7 +162,7 @@
       const reload = () => switchView("models");
       const byProvider = new Map((data.connections || []).map((item) => [item.provider, item]));
       const nodes = [
-        heading("模型与密钥", "平时可以直接用服务器配好的默认 AI，也可以填自己的 API 密钥（用自己的密钥不消耗服务器共享额度）。"),
+        heading("模型与密钥", "默认模型可直接使用。也可以切换到自己的 API 密钥，费用由服务商向你收取。"),
       ];
 
       // 1. Mode switch & roster card
@@ -172,12 +172,12 @@
         .map((m) => m.provider_label || m.provider)
         .join("、");
       const serverDesc = data.server_available
-        ? `可用成员：${serverNames || "已就绪"}`
-        : "管理员尚未在服务器配置默认模型；你可以直接用下面自己的密钥。";
+        ? `可用模型 · ${serverNames || "已就绪"}`
+        : "默认模型暂不可用。可以使用自己的密钥。";
 
       const personalDesc = data.personal_ready_count >= 2
         ? `已有 ${data.personal_ready_count} 个个人服务商测试通过，可以随时切换使用。`
-        : `当前已连通 ${data.personal_ready_count} 个；先在下方配置并测通至少 2 个不同服务商，就可以切换过来。`;
+        : data.personal_ready_count === 1 ? "可用 Instant 快速回答。再接入一个服务商可开启讨论。" : "在下方接入并测试一个服务商即可使用。";
 
       const useServerBtn = button(
         usingPersonal ? "切回服务器默认" : data.server_available ? "正在使用默认模型" : "服务器未配置",
@@ -194,7 +194,7 @@
       const usePersonalBtn = button(
         usingPersonal ? "正在使用我的密钥" : "改用我自己的密钥",
         async () => {
-          const picked = data.selected_providers && data.selected_providers.length >= 2
+          const picked = data.selected_providers && data.selected_providers.length >= 1
             ? data.selected_providers : undefined;
           await api("/api/model-settings/team", {
             method: "POST",
@@ -206,7 +206,7 @@
         },
         usingPersonal ? "button primary" : "button"
       );
-      if (usingPersonal || data.personal_ready_count < 2) usePersonalBtn.disabled = true;
+      if (usingPersonal || !data.personal_ready_count) usePersonalBtn.disabled = true;
 
       const modeCardChildren = [
         row("服务器默认模型", serverDesc, useServerBtn),
@@ -216,12 +216,12 @@
       const verifiedList = (data.connections || []).filter((c) => c.verified);
       if (verifiedList.length >= 2) {
         const chosenSet = new Set(
-          (data.selected_providers && data.selected_providers.length >= 2)
+          (data.selected_providers && data.selected_providers.length >= 1)
             ? data.selected_providers
             : verifiedList.slice(0, 3).map((c) => c.provider)
         );
         const picker = el("div", { class: "model-roster-picker" }, [
-          el("strong", { text: "选择参与个人圆桌的成员（选 2 至 3 个）" }),
+          el("strong", { text: "选择个人模型（选 1 至 3 个）" }),
           el("div", { class: "model-roster-options" }, verifiedList.map((conn) => {
             const box = el("input", { type: "checkbox", value: conn.provider });
             box.checked = chosenSet.has(conn.provider);
@@ -236,8 +236,8 @@
           })),
           button("保存组合并启用我的密钥", async () => {
             const selected = Array.from(chosenSet);
-            if (selected.length < 2 || selected.length > 3) {
-              showToast("请选择 2 至 3 个不同的已连通服务商。", true);
+            if (!selected.length || selected.length > 3) {
+              showToast("请选择 1 至 3 个不同的已连通服务商。", true);
               return;
             }
             await api("/api/model-settings/team", {
@@ -245,7 +245,7 @@
               body: { mode: "personal", selected_providers: selected },
             });
             await refreshCapabilities().catch(() => {});
-            showToast("个人圆桌已保存并启用");
+            showToast("个人模型已保存并启用");
             await reload();
           }, "button primary"),
         ]);
@@ -282,7 +282,9 @@
             await reload();
           });
           const removeBtn = button("删除", async () => {
-            const ok = window.confirm(`确定删除已保存的 ${meta.label} 个人密钥吗？`);
+            const last = usingPersonal && !verifiedList.some(other => other.provider !== meta.id);
+            const ok = window.confirm(`确认删除 ${meta.label} 的个人密钥？` +
+              (last ? "删除后将切回默认模型，下次发送仍需确认。" : ""));
             if (!ok) return;
             await api(`/api/model-settings/connections/${encodeURIComponent(meta.id)}`, {
               method: "DELETE",

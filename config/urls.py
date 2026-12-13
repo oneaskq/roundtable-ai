@@ -11,6 +11,8 @@ urlpatterns = [
     path('', ensure_csrf_cookie(TemplateView.as_view(template_name='app.html', extra_context={
         'reply_style_pattern': COMMAND_PATTERN,
         'local_preview': lambda: settings.ENVIRONMENT == 'development',
+        'open_trial': lambda: (settings.ENVIRONMENT == 'production' and settings.REGISTRATION_MODE == 'open'
+                               and settings.UNLIMITED_HOURLY),
     })), name='home'),
     path('api/auth/', include('accounts.urls')),
     path('api/', include('workspace.urls')),

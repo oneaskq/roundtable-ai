@@ -4,14 +4,14 @@
   // Public labels describe answer styles. Wire values remain stable for existing
   // drafts and accepted runs; a style must never imply a different provider.
   const styles = [
-    {value: "auto", label: "Auto", detail: "根据问题自动选择回答方式"},
-    {value: "quick", label: "Instant", detail: "由一个模型快速回答"},
-    {value: "roundtable", label: "Thinking", detail: "让多个模型独立思考，互相核对"},
-    {value: "deep", label: "Pro", detail: "深入审查依据，找出共同盲点"},
+    {value: "auto", label: "Auto", short: "自动", detail: "根据问题自动选择回答方式"},
+    {value: "quick", label: "Instant", short: "快速回答", detail: "由一个模型快速回答"},
+    {value: "roundtable", label: "Thinking", short: "多方讨论", detail: "让多个模型独立思考，互相核对"},
+    {value: "deep", label: "Pro", short: "深度审查", detail: "深入审查依据，找出共同盲点"},
   ];
   function modes(count) {
     return styles.map((row, index) => count < 2 && index >= 2
-      ? {...row, disabled: true, detail: "选择至少两个模型后可用"} : row);
+      ? {...row, disabled: true, short: "需多选", detail: "选择至少两个模型后可用"} : row);
   }
   function audience(members, limit, address, providerName) {
     const [auto, instant, thinking, pro] = styles;
@@ -36,7 +36,7 @@
   // keyboard opens. Prefer the space below the anchor when both sides fit.
   function geometry(rect, viewport, naturalHeight, alignEnd) {
     const gap = 6, margin = 10;
-    const width = Math.max(0, Math.min(280, viewport.width - margin * 2));
+    const width = Math.max(0, Math.min(alignEnd ? 196 : 280, viewport.width - margin * 2));
     const x = alignEnd ? rect.right - width : rect.left;
     const left = Math.max(viewport.left + margin, Math.min(x, viewport.left + viewport.width - margin - width));
     const above = rect.top - viewport.top - margin - gap;
@@ -75,15 +75,20 @@
       if (!current || button.disabled) return;
       close();
       anchor = button;
+      const compact = button.id === "discussion-mode";
+      panel.classList.toggle("compact", compact);
+      panel.style.width = "";
+      panel.style.maxHeight = "";
       button.setAttribute("aria-expanded", "true");
       panel.setAttribute("aria-label", current.title);
       const rows = current.options.map(option => {
         const row = el("button", {type: "button", class: "mode-row", role: "menuitemradio",
-          tabindex: "-1", "aria-checked": button.value === option.value, dataset: {value: option.value}}, [
+          tabindex: "-1", "aria-checked": button.value === option.value, dataset: {value: option.value},
+          "aria-label": option.label + "，" + option.detail, title: compact ? option.detail : ""}, [
           option.provider ? avatar(option.provider) : null,
           el("span", {class: "mode-copy"}, [
             el("span", {class: "mode-name", text: option.label}),
-            el("span", {class: "mode-detail", text: option.detail}),
+            el("span", {class: "mode-detail", text: compact ? option.short : option.detail}),
           ]),
           el("span", {class: "picker-check", "aria-hidden": "true"}),
         ]);
@@ -98,11 +103,12 @@
         return row;
       });
       panel.replaceChildren(el("div", {class: "picker-caption", role: "presentation", text: current.title}), ...rows);
-      if (button.id === "discussion-mode") {
+      if (compact) {
         const footer = el("button", {class: "mode-row mode-models", type: "button", role: "menuitem", tabindex: "-1"}, [
-          "选择模型", el("span", {class: "mode-roster", text: current.roster, dir: "auto"}),
+          "选择模型…",
           el("span", {class: "picker-forward", "aria-hidden": "true"}),
         ]);
+        footer.title = current.roster;
         footer.addEventListener("click", () => { close(); chooseModels(); });
         panel.append(el("div", {class: "picker-divider", role: "separator"}), footer);
       }

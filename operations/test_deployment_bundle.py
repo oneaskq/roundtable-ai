@@ -33,6 +33,11 @@ class DeploymentBundleTests(SimpleTestCase):
             self.assertNotContains(page, 'site-filing')  # Supplied by the site's proxy.
         with self.settings(ENVIRONMENT='development'):
             self.assertContains(self.client.get('/'), '圆桌 · 本地内测')
+        with self.settings(ENVIRONMENT='production', REGISTRATION_MODE='open', UNLIMITED_HOURLY=True):
+            page = self.client.get('/')
+            self.assertContains(page, '圆桌 · 公开试用')
+            self.assertContains(page, '不限次数，无需个人密钥')
+            self.assertNotContains(page, '配置模型.cmd')
 
     def test_required_deployment_files_exist(self):
         expected = [

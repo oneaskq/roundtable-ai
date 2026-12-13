@@ -454,27 +454,27 @@ function selectedMembers() {
   const ids = state.participantSelection ?? team?.default_member_ids ?? [];
   return (team?.members || []).filter(member => member.ready && ids.includes(member.id));
 }
-function selectedTeamReady() {
-  return Boolean(state.capabilities?.team?.revision) && selectedMembers().length >= 2;
+function selectedTeamReady(mode = state.deliveryMode) {
+  return Boolean(state.capabilities?.team?.revision) && selectedMembers().length >= (mode && mode !== "text" ? 2 : 1);
 }
-function needsModelSetup() {
+function needsModelSetup(mode = state.deliveryMode) {
   const team = state.capabilities?.team;
-  return !team?.revision || (team.members || []).filter(member => member.ready).length < 2;
+  return !team?.revision || (team.members || []).filter(member => member.ready).length < (mode && mode !== "text" ? 2 : 1);
 }
-function teamSetupHint() {
+function teamSetupHint(mode = state.deliveryMode) {
   const team = state.capabilities?.team;
-  if (!team) return state.capabilityError || "正在读取成员状态。";
+  if (!team) return state.capabilityError || "正在读取模型状态。";
   if (!team.revision && team.notice && team.decision_hint === team.notice) return team.notice;
-  const ready = (team.members || []).filter(member => member.ready).length;
-  if (ready < 2) return `当前已就绪 ${ready} 位，还差 ${2 - ready} 位不同的模型成员才能开始讨论。`;
-  return team.revision ? "请选择至少两位已就绪的成员。" : "成员连接未配置完整，请检查模型连接设置。";
+  if (!(team.members || []).some(member => member.ready)) return "请先连接一个模型。";
+  if (mode && mode !== "text") return "文件协作需要至少两个模型。可再选一个，或改为文字回答。";
+  return team.revision ? "请选择至少一个可用的模型。" : "连接未配置完整，请检查模型设置。";
 }
 function activeHourlyBudget() {
   const budget = state.capabilities?.hourly_budget;
   return budget && Date.parse(budget.resets_at) > Date.now() ? budget : null;
 }
-function chatAvailable() {
-  return selectedTeamReady() && activeHourlyBudget()?.remaining !== 0;
+function chatAvailable(mode = state.deliveryMode) {
+  return selectedTeamReady(mode) && activeHourlyBudget()?.remaining !== 0;
 }
 function renderParticipantOptions(locked) {
   const group = $("#participant-options");
@@ -508,21 +508,25 @@ function renderParticipantOptions(locked) {
     input.checked = selected.includes(input.value);
     input.disabled = locked || !members.find(member => member.id === input.value)?.ready;
   });
-  $("#participant-count-note").textContent = !members.length || (!locked && needsModelSetup())
-    ? teamSetupHint()
-    : locked ? "本轮模型已确定" : `已选 ${selected.length} 个模型 · 可选 2 至 3 个`;
+  $("#participant-count-note").textContent = !members.length || (!locked && needsModelSetup("text"))
+    ? teamSetupHint("text")
+    : locked ? "本轮模型已确定" : selected.length === 1 ? "一个模型用 Instant，选择多个模型可讨论" : `已选 ${selected.length} 个模型 · 最多 3 个`;
 }
 $("#participant-options").addEventListener("change", event => {
   const input = event.target;
   if (input.type !== "checkbox" || input.disabled) return;
   const group = event.currentTarget;
   const ids = Array.from(group.querySelectorAll("input:checked"), item => item.value);
-  if ((!input.checked && ids.length < 2) || ids.length > 3) {
+  if (!ids.length || ids.length > 3) {
     input.checked = !input.checked;
-    showToast(ids.length < 2 ? "至少选择两位讨论成员" : "一轮最多选择三位成员");
+    showToast(!ids.length ? "请至少保留一个模型" : "一轮最多选择三个模型");
     return;
   }
   state.participantSelection = ids;
+  if (ids.length === 1 && ["roundtable", "deep"].includes(state.discussionMode)) {
+    state.discussionMode = "auto";
+    rememberRoundOptions();
+  }
   try { localStorage.setItem(`roundtable:participants:${state.user.id}`, JSON.stringify(ids)); } catch {}
   state.aiConsentFor = null; closeAiConsent(); renderModelControls();
 });
@@ -568,6 +572,8 @@ function modelName() { return selectedMembers().map(member => `${providerName(me
 let hourlyBudgetTimer;
 function applyCapabilities(data) {
   const previous = modelIdentity(); state.capabilities = data; state.capabilityError = "";
+  // A switched key source or a rotated key can invalidate the saved selection.
+  if (state.participantSelection && !selectedMembers().length) state.participantSelection = null;
   if (previous !== modelIdentity()) { state.aiConsentFor = null; }
   clearTimeout(hourlyBudgetTimer);
   const budget = activeHourlyBudget();
@@ -584,7 +590,7 @@ async function refreshCapabilities() {
   catch (error) { if (version === state.capabilityVersion) { state.capabilities = null; state.capabilityError = "暂时无法读取团队状态，请在对话设置中刷新连接。"; state.aiConsentFor = null; renderModelControls(); } throw error; }
 }
 function renderModelControls() {
-  const team = state.capabilities?.team; const available = chatAvailable();
+  const team = state.capabilities?.team;
   const pending = Boolean(state.activeReply) && state.activeReply.conversationId === state.conversation?.id;
   const task = currentTask(); const run = task?.runs?.[0];
   const waiting = run?.status === "awaiting_input" && !state.replyFeedback[state.conversation?.id]?.briefStale;
@@ -593,26 +599,29 @@ function renderModelControls() {
   const clarifying = waiting && !lookupOnly;
   const budgetWait = clarifying && run.decision?.waiting_for_budget;
   const unresolved = Boolean(pendingSubmission(state.conversation?.id));
-  if (state.pendingConsent && (state.pendingConsent !== modelIdentity() || running || !available)) closeAiConsent();
-  const sourcesBusy = Boolean(sourcesUI?.getState().busy);
-  renderParticipantOptions(running || Boolean(state.activeSave) || unresolved || clarifying);
-  $("#home-team").hidden = Boolean(state.conversation) || !needsModelSetup() || (!team && !state.capabilityError);
-  const roster = selectedMembers();
-  const names = roster.map(member => roster.filter(other => other.provider === member.provider).length > 1
-    ? [providerName(member.provider), member.model].filter(Boolean).join(" · ") : providerName(member.provider));
-  $("#home-team-settings").textContent = names.length ? "已就绪 · " + names.join("、") + " · 去配置" : "配置圆桌成员";
-  if ($("#composer-options-label")) $("#composer-options-label").textContent = names.length ? names.join(" · ") : "讨论成员";
-  $("#starter-prompts").hidden = Boolean(state.conversation || $("#message-input").value || $("#message-input").disabled || state.activeSave);
-  const scope = $("#round-sources-only");
   const draft = $("#message-input").value.trim();
   const textRound = draft ? !state.conversation?.acceptance_cases?.length &&
     window.RoundtableDelivery.requestedMode(draft, run?.delivery_mode === "files") === "text" : state.deliveryMode === "text";
+  const previewMode = textRound ? "text" : "files";
+  const available = chatAvailable(previewMode);
+  if (state.pendingConsent && (state.pendingConsent !== modelIdentity() || running || !chatAvailable())) closeAiConsent();
+  const sourcesBusy = Boolean(sourcesUI?.getState().busy);
+  renderParticipantOptions(running || Boolean(state.activeSave) || unresolved || clarifying);
+  $("#home-team").hidden = Boolean(state.conversation) || !needsModelSetup("text") || (!team && !state.capabilityError);
+  const roster = selectedMembers();
+  const names = roster.map(member => roster.filter(other => other.provider === member.provider).length > 1
+    ? [providerName(member.provider), member.model].filter(Boolean).join(" · ") : providerName(member.provider));
+  $("#home-team-settings").textContent = names.length ? "已就绪 · " + names.join("、") + " · 去配置" : "配置模型";
+  if ($("#composer-options-label")) $("#composer-options-label").textContent = names.length ? names.join(" · ") : "讨论成员";
+  $("#starter-prompts").hidden = Boolean(state.conversation || $("#message-input").value || $("#message-input").disabled || state.activeSave);
+  const scope = $("#round-sources-only");
   scope.parentElement.hidden = !textRound && !state.roundSourcesOnly;
   scope.disabled = running || Boolean(state.activeSave) || unresolved || clarifying;
   const mode = $("#discussion-mode");
-  mode.parentElement.hidden = !textRound || !selectedTeamReady() || running || clarifying;
+  mode.parentElement.hidden = !textRound || !selectedTeamReady("text") || running || clarifying;
   mode.disabled = scope.disabled;
-  mode.value = state.discussionMode || "auto";
+  mode.value = roster.length === 1 && ["roundtable", "deep"].includes(state.discussionMode)
+    ? "auto" : state.discussionMode || "auto";
   modePicker.set(mode, "回答方式", window.RoundtablePicker.modes(roster.length), names.join(" + "));
   scope.checked = run && ["queued", "running", "awaiting_input"].includes(run.status)
     ? Boolean(run.decision?.round_sources_only) : Boolean(state.roundSourcesOnly);
@@ -636,8 +645,8 @@ function renderModelControls() {
   $("#message-input").maxLength = clarifying ? 2000 : 12000;
   $("#connection-summary").textContent = state.capabilityError || team?.notice || (team ? "团队仍需完成模型连接与验收。" : "正在读取团队状态。");
   $("#availability-text").textContent = budgetWait ? "回答已保存，额度恢复后可以继续。" : clarifying ? "回答或跳过后，会按本轮已确认的额度继续。" : running ? "后台处理本轮任务 · 停止后可继续发送" : state.capabilityError || (available ? (hasTeamConsent() ? `本轮最多 ${deliveryLimit()} 次模型调用` : "发送前确认参与成员和调用额度") : team?.configured ? "模型待验收 · 可先保存需求" : team ? "AI 未配置 · 可先保存需求" : "读取团队状态中…");
-  if (!running && !clarifying && team && !selectedTeamReady()) {
-    $("#availability-text").textContent = teamSetupHint() + " 可先保存问题。";
+  if (!running && !clarifying && team && !selectedTeamReady(previewMode)) {
+    $("#availability-text").textContent = teamSetupHint(previewMode) + " 可先保存问题。";
     $("#message-input").placeholder = "写下想讨论的问题，可先保存";
   }
   const actionLabel = budgetWait ? "更新回答并继续" : clarifying ? "回答后继续" : running ? "协作中" : task?.status === "paused" ? "保存补充" : available ? "发送前确认" : "保存问题";
@@ -657,7 +666,7 @@ function renderModelControls() {
   const canStop = task?.status === "running" && !waiting && !state.activeSave;
   $("#stop-round").hidden = !canStop || Boolean($("#message-input").value.trim());
   const budget = activeHourlyBudget();
-  if (!running && !clarifying && selectedTeamReady() && budget && budget.remaining < deliveryLimit()) {
+  if (!running && !clarifying && selectedTeamReady(previewMode) && budget && budget.remaining < deliveryLimit()) {
     const when = new Date(budget.resets_at).toLocaleTimeString("zh-CN", {hour: "2-digit", minute: "2-digit"});
     $("#availability-text").textContent = budget.remaining
       ? `本小时还可调用 ${budget.remaining} 次，${when} 恢复。较长的讨论可能提前结束。`
@@ -834,7 +843,7 @@ function renderReplyFeedback() {
     if (!selectedTeamReady()) {
       text = "问题已保存。" + teamSetupHint();
     } else {
-      text = chatAvailable() ? "需求已保存，可以开始团队协作。" : "问题已保存。额度恢复后，点下方按钮开始讨论。";
+      text = chatAvailable() ? "问题已保存，确认后即可开始。" : "问题已保存。额度恢复后，点下方按钮开始讨论。";
     }
   }
   if (recovery) {
@@ -851,11 +860,11 @@ function renderReplyFeedback() {
   $("#request-reply").hidden = waiting || Boolean(unresolved) || !task || !["waiting", "failed"].includes(task.status) || pending || !selectedTeamReady();
   $("#setup-saved-question").hidden = waiting || Boolean(unresolved) || pending || !["waiting", "failed"].includes(task?.status)
     || selectedTeamReady() || (!state.capabilities && !state.capabilityError);
-  $("#setup-saved-question").textContent = needsModelSetup() ? "去配置模型" : "选择讨论成员";
+  $("#setup-saved-question").textContent = needsModelSetup() ? "去配置模型" : "选择模型";
   $("#skip-clarification").hidden = !needsBrief;
   $("#skip-clarification").textContent = run?.decision?.waiting_for_budget ? "使用已保存的回答继续" : "跳过，继续讨论";
   $("#skip-clarification").disabled = Boolean(state.activeSave) || Boolean(state.activeReply) || Boolean(needsBrief && (state.teamChatSending.has(run.id) || interjectionDraft()?.receipt));
-  $("#request-reply").textContent = feedback?.briefStale ? "重新整理问题" : task?.status === "failed" || feedback?.error ? "重新协作" : "开始团队协作";
+  $("#request-reply").textContent = feedback?.briefStale ? "重新整理问题" : task?.status === "failed" || feedback?.error ? "重新尝试" : "开始回答";
   $("#request-reply").disabled = !chatAvailable() || Boolean(state.activeSave) || Boolean(state.activeReply) || Boolean(sourcesUI?.getState().busy) || Boolean(unresolved);
   if (recovery) {
     $("#request-reply").hidden = pending || Boolean(unresolved);
@@ -2388,7 +2397,9 @@ function promptAIConsent(action, format = null, chooseFormat = false) {
     const select = $("#consent-audience");
     const goal = state.consentDraft.text ?? currentTask()?.goal ?? "";
     const members = selectedMembers();
-    const recommendation = window.RoundtableDelivery.discussionChoice(goal, state.discussionMode, {
+    const recommendation = members.length === 1
+      ? {mode: "quick", reason: "只选择了一个模型，本轮由它单独回答。"}
+      : window.RoundtableDelivery.discussionChoice(goal, state.discussionMode, {
       materials: Boolean(state.conversation?.included_sources_count),
       followup: Boolean(currentTask()?.runs?.length || state.conversation?.sources_count),
     });
@@ -2421,7 +2432,7 @@ function renderConsentCost() {
     ? `${select.value === "auto" ? "单独点名只调用 1 次。" : ""}全队讨论最多调用 ${deliveryLimit()} 次。${state.roundSourcesOnly ? "本轮仅使用对话和选定资料，不联网检索。" : "需要查证时会自动检索公开关键词。"}`
     : `${state.deliveryMode === "files" ? "本轮将制作可下载的文件，支持 Markdown、纯文本、CSV、JSON、网页和源码。" : ""}每轮最多调用 ${deliveryLimit()} 次。`;
   const names = member ? `${providerName(member.provider)} · ${member.model}` : modelName();
-  const keyNote = state.capabilities?.key_source === "personal" ? "使用个人 API 密钥，费用由服务商收取。" : "使用网站提供的模型，无需个人密钥。";
+  const keyNote = state.capabilities?.key_source === "personal" ? "使用个人 API 密钥，费用由服务商收取。" : "使用默认模型，无需个人密钥。";
   const memoryNote = pauseRoundMemory() ? "本轮暂停读取和学习个人记忆。" : "如已开启记忆，会附上相关记忆。";
   const suggested = choosing && draft.suggestion?.value === select.value && draft.suggestion.reason;
   const purpose = choosing && mode === "deep" ? "成员先独立判断、互相核对，再检查可能共同忽略的前提和验证方法。" :
@@ -2471,6 +2482,10 @@ async function checkDeliveryFormat(action, content) {
     if (!Array.isArray(result.requested_formats)) throw new Error("暂时无法确认可交付的文件格式，请重试。");
     if (!result.requested_formats.length) return true;
     if (!result.replacement_formats?.length || !result.replacement_goal) throw new Error("此文件格式暂不支持，请调整需求。");
+    if (!selectedTeamReady("files")) {
+      showToast(teamSetupHint("files"), true);
+      return false;
+    }
     setDeliveryMode("files");
     state.aiConsentFor = null;
     promptAIConsent(action, result, true);
@@ -2502,8 +2517,8 @@ async function startSavedDelivery() {
     }, explanation + availability.allowance);
     return;
   }
-  if (!chatAvailable()) return;
   restoreConversationMode();
+  if (!chatAvailable()) return;
   const goal = currentTask()?.goal || "";
   if (window.RoundtableDelivery.mentionsOfficeFormat(goal) && !await checkDeliveryFormat("saved", goal)) return;
   if (state.deliveryMode === "text" || !hasTeamConsent()) { promptAIConsent("saved"); return; }

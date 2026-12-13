@@ -151,7 +151,7 @@ def _member_output(output, name, skip=()):
     return value
 
 
-def participants(connections, count=None):
+def participants(connections, count=None, *, single=False):
     if count is not None and (type(count) is not int or count not in (2, 3)):
         raise ProviderError('讨论成员数量无效，请选择两位或默认数量。')
     result, seen = [], set()
@@ -166,15 +166,17 @@ def participants(connections, count=None):
                            'label': connection.provider_label})
         if len(result) == (count or 3):
             break
-    if len(result) < 2:
+    if single and len(result) != 1:
+        raise ProviderError('单独回复只能由一个已确认的模型处理。')
+    if not single and len(result) < 2:
         raise ProviderError('独立讨论至少需要两个不同的模型连接，请先配置团队。')
     if count is not None and len(result) < count:
         raise ProviderError('可用的不同模型少于所选人数，请调整数量或团队配置。')
     return result
 
 
-def make_state(connections, sources, count=None):
-    return {'version': VERSION, 'phase': 'drafting', 'group_chat': True, 'participants': participants(connections, count),
+def make_state(connections, sources, count=None, *, single=False):
+    return {'version': VERSION, 'phase': 'drafting', 'group_chat': True, 'participants': participants(connections, count, single=single),
             'sources': sources, 'brief_draft': {}, 'brief': {}, 'analyses': [],
             'reviews': [], 'responses': [], 'final_opinions': [], 'evidence': [], 'extra_round': None,
             'clarify_peer_enabled': True, 'stop_reason': '', 'unresolved': []}

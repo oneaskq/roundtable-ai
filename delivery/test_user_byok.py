@@ -179,7 +179,7 @@ class UserBYOKTests(TestCase):
 
     @override_settings(GLOBAL_HOURLY_REQUEST_LIMIT=1)
     def check_personal_discussion(self, *, clarification):
-        # Cannot switch to personal mode before 2 providers are verified.
+        # Cannot switch to personal mode without a verified provider.
         self.assertEqual(self.post('/api/model-settings/team', {'mode': 'personal'}).status_code, 400)
 
         self.save_and_verify('deepseek', 'deepseek-chat', 'sk-alice-ds-key-0001')
@@ -304,7 +304,35 @@ class UserBYOKTests(TestCase):
         self.assertEqual(gen.call_args.kwargs['connection'].api_key, 'sk-alice-single-0001')
         self.assertEqual(GlobalRequestBudget.objects.get(key=GlobalRequestBudget.SERVER_DEFAULT_KEY).attempts, 1)
 
-    def test_delete_connection_auto_falls_back_and_export_never_leaks_keys(self):
+    def test_a_single_verified_key_runs_instant_and_never_borrows_a_server_model(self):
+        self.save_and_verify('kimi', 'kimi-k2.5', 'sk-user-key-just-for-test')
+        mode = self.post('/api/model-settings/team', {'mode': 'personal', 'selected_providers': ['kimi']})
+        self.assertEqual(mode.status_code, 200, mode.content)
+        self.assertFalse(mode.json()['settings']['personal_team_ready'])
+        team = self.client.get('/api/capabilities').json()['team']
+        self.assertTrue(team['quick_ready'])
+        self.assertFalse(team['decision_ready'])
+        chat = Conversation.objects.create(owner=self.alice)
+        task = Task.objects.create(owner=self.alice, conversation=chat, goal='你好', status='waiting')
+        Message.objects.create(conversation=chat, role='user', content=task.goal)
+        payload = {
+            'background': True, 'client_request_id': str(uuid.uuid4()), 'confirm_cost': True,
+            'expected_team': team['revision'], 'expected_task': str(task.id),
+            'expected_task_updated_at': task.updated_at.isoformat(), 'expected_sources': sources_revision([]),
+            'workflow': 'decision_v1', 'delivery_mode': 'text', 'participant_ids': team['default_member_ids'],
+            'expected_max_calls': 1, 'direct_member_id': team['default_member_ids'][0],
+            'round_audience': 'member', 'discussion_mode': 'quick',
+        }
+        result = self.post(f'/api/conversations/{chat.id}/collaborate', payload)
+        self.assertEqual(result.status_code, 202, result.content)
+        with patch('delivery.decision_team_engine.generate_reply', return_value='{"reply":"你好。"}') as call:
+            process_next_run()
+        run = TeamRun.objects.get()
+        self.assertEqual((run.status, run.calls_used), ('completed', 1), run.error)
+        self.assertEqual(call.call_args.kwargs['connection'].api_key, 'sk-user-key-just-for-test')
+        self.assertFalse(GlobalRequestBudget.objects.exists())
+
+    def test_delete_connection_keeps_remaining_key_and_export_never_leaks_keys(self):
         secret_a = 'sk-secret-never-export-aaaa'
         secret_b = 'sk-secret-never-export-bbbb'
         self.save_and_verify('deepseek', 'deepseek-chat', secret_a)
@@ -315,11 +343,12 @@ class UserBYOKTests(TestCase):
         self.assertNotIn(secret_a, exported)
         self.assertNotIn(secret_b, exported)
 
-        # Removing one of the two verified connections safely falls back to server mode.
+        # A single remaining key still supports Instant without changing the payer.
         del_res = self.client.delete('/api/model-settings/connections/kimi')
         self.assertEqual(del_res.status_code, 200)
-        self.assertEqual(del_res.json()['settings']['mode'], 'server')
-        self.assertEqual(UserTeamConfig.objects.get(owner=self.alice).mode, UserTeamConfig.MODE_SERVER)
+        self.assertEqual(del_res.json()['settings']['mode'], 'personal')
+        self.assertEqual(del_res.json()['settings']['selected_providers'], ['deepseek'])
+        self.assertEqual(UserTeamConfig.objects.get(owner=self.alice).mode, UserTeamConfig.MODE_PERSONAL)
 
         # Account deletion cascades and wipes remaining encrypted keys.
         self.alice.delete()

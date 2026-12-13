@@ -130,6 +130,9 @@ def select_team(connections, member_ids):
     if any(member_id not in by_id for member_id in member_ids):
         raise ConnectionError('选定的模型连接已改变，请刷新后重新选择。')
     selected = [by_id[member_id] for member_id in member_ids]
+    if len(selected) == 1:
+        # A direct reply has no peers. Preserve the shape for worker rechecks.
+        return {role: selected[0] for role, _ in ROLES}
     selected_fingerprints = {member.fingerprint for member in selected}
     assigned = {role: c for role, c in connections.items() if c.fingerprint in selected_fingerprints}
     paired = {'proposer': 'challenger', 'challenger': 'proposer',
@@ -164,29 +167,24 @@ def team_summary(connections=None, *, verified_fingerprints=None, key_source='se
         available = configured and all(item['ready'] for item in roles)
         ready_count = sum(bool(ready) for ready in readiness.values())
         decision_ready = available and ready_count >= 2
-        decision_hint = ''
-        if not decision_ready:
-            if key_source == 'personal':
-                if ready_count == 1:
-                    decision_hint = '你的个人密钥中已有 1 个连通，再配置并测试 1 个不同服务商即可开始讨论，或切回服务器默认模型。'
-                elif not ready_count:
-                    decision_hint = '请先在「模型与密钥」中配置并测试至少 2 个不同服务商，或切回服务器默认模型。'
-                else:
-                    decision_hint = '你的个人圆桌中还有未通过测试的模型，请在「模型与密钥」中完成测试。'
-            else:
-                if ready_count == 1:
-                    decision_hint = '已有 1 个模型就绪，再接入 1 个不同模型即可开始圆桌讨论。'
-                elif not ready_count:
-                    decision_hint = '圆桌讨论需要至少 2 个就绪的不同模型。'
-                else:
-                    decision_hint = '团队还有未就绪的成员。'
-        if key_source == 'personal':
-            notice = ('当前使用你自己的 API 密钥（不消耗服务器共享额度）。文字讨论最多 14 次调用；多文件任务最多 10 次调用。'
-                      if available else '你已切换为个人密钥模式；请先在「模型与密钥」中完成至少 2 个不同服务商的连通测试，或切回服务器默认模型。')
+        personal = key_source == 'personal'
+        quick_ready = bool(revision and ready_count)
+        if decision_ready:
+            decision_hint = ''
+        elif quick_ready and ready_count == 1:
+            decision_hint = '已有 1 个模型可用。可用 Instant 快速回答，选择至少 2 个模型后可讨论。'
+        elif quick_ready:
+            decision_hint = '部分模型未就绪，可选择其余已通过测试的模型。'
+        elif personal:
+            decision_hint = '请先在「模型与密钥」中测试一个服务商，或切回默认模型。'
         else:
-            notice = ('文字讨论先确认问题，再独立分析、互相质疑并回应，必要时追加一轮；最多14次调用。多文件任务最多10次调用（包含一次修订）；每次最多4096 tokens，计入每小时20次额度。模型分工仍待实测优选。'
-                      if available else '任务规划与分工流程已接入；参与模型仍须分别通过真实验收，未验收时不会启动。当前模型分工尚未经过效果比较。')
-        return {'configured': configured, 'decision_ready': decision_ready, 'key_source': key_source,
+            decision_hint = '请先配置并验收至少一个模型。'
+        source = '使用自己的 API 密钥，由服务商向你计费。' if personal else '使用服务器默认模型。'
+        notice = source + (decision_hint or (
+            f'快速回答只调用 1 次，文字讨论最多 {DECISION_MAX_CALLS} 次，'
+            f'文件任务最多 {ADAPTIVE_MODE_MAX_CALLS["files"]} 次。'))
+        return {'configured': configured, 'decision_ready': decision_ready, 'quick_ready': quick_ready,
+                'key_source': key_source,
                 'members': members, 'default_member_ids': [m['id'] for m in members if m['ready']][:3],
                 'ready_connections': ready_count, 'decision_hint': decision_hint,
                 'readiness': 'available' if available else 'pending' if configured else 'unconfigured',
@@ -197,7 +195,7 @@ def team_summary(connections=None, *, verified_fingerprints=None, key_source='se
                 'max_output_tokens': MAX_OUTPUT_TOKENS,
                 'notice': notice}
     except ConnectionError as error:
-        return {'configured': False, 'readiness': 'pending', 'revision': '', 'decision_ready': False,
+        return {'configured': False, 'readiness': 'pending', 'revision': '', 'decision_ready': False, 'quick_ready': False,
                 'key_source': key_source, 'members': [], 'default_member_ids': [],
                 'decision_hint': str(error),
                 'delivery_modes': [{'id': key, 'max_calls': value} for key, value in MODE_MAX_CALLS.items()],

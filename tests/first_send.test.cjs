@@ -441,7 +441,7 @@ test('the saved start button becomes available at reset without starting a run',
   assert.match($('#reply-feedback-text').textContent, /问题已保存.*额度恢复/);
   expire();
   assert.equal($('#request-reply').disabled, false);
-  assert.match($('#reply-feedback-text').textContent, /可以开始团队协作/);
+  assert.match($('#reply-feedback-text').textContent, /确认后即可开始/);
   assert.deepEqual(runs, []);
 });
 test('changing text, materials, or conversation invalidates the confirmation', async () => {
@@ -505,7 +505,7 @@ test('a saved question opens setup directly and can start in place once its memb
   await f.submit();
   const savedId = state.conversation.id;
   context.renderReplyFeedback();
-  assert.match($('#reply-feedback-text').textContent, /问题已保存.*还差 2 位/);
+  assert.match($('#reply-feedback-text').textContent, /问题已保存.*连接一个模型/);
   assert.equal($('#setup-saved-question').hidden, false);
   $('#setup-saved-question').listeners.click();
   assert.equal($('#composer-options').open, true);
@@ -513,9 +513,8 @@ test('a saved question opens setup directly and can start in place once its memb
   let next = {...initial, members:initial.members.slice(0, 1)};
   context.refreshCapabilities = async () => {state.capabilities.team = next; context.renderReplyFeedback();};
   await $('#refresh-connection').listeners.click();
-  assert.match($('#connection-refresh-result').textContent, /还差 1 位/);
-  next = initial;
-  await $('#refresh-connection').listeners.click();
+  assert.equal($('#request-reply').hidden, false);
+  assert.equal($('#request-reply').disabled, false);
   assert.equal($('#setup-saved-question').hidden, true);
   assert.equal($('#composer-options').open, false);
   assert.equal($('#request-reply').disabled, false);
@@ -525,6 +524,29 @@ test('a saved question opens setup directly and can start in place once its memb
   await f.confirm();
   assert.equal(f.posts.length, 1);
   assert.deepEqual(f.runs, [savedId]);
+  assert.equal(f.choices[0].mode, 'quick');
+  assert.equal(f.choices[0].memberId, initial.members[0].id);
+});
+
+test('a single selected model always requests Instant and cannot start a file run', async () => {
+  const f = setup();
+  f.state.participantSelection = ['b'];
+  f.state.discussionMode = 'deep';
+  await f.submit();
+  assert.equal(f.$('#consent-audience').value, 'b');
+  assert.equal(f.state.consentDraft.options.length, 1);
+  assert.equal(f.posts.length, 0);
+  await f.confirm();
+  assert.equal(f.choices[0].memberId, 'b');
+  assert.equal(f.choices[0].mode, 'quick');
+
+  const files = setup();
+  files.state.participantSelection = ['b'];
+  files.$('#message-input').value = '生成一份可下载的 CSV 文件';
+  await files.submit();
+  assert.equal(files.posts.length, 1);
+  assert.equal(files.state.pendingConsent, null);
+  assert.deepEqual(files.runs, []);
 });
 
 test('homepage examples go into an editable new draft and never replace existing text', () => {

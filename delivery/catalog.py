@@ -102,7 +102,7 @@ def connection_summary(connection, catalog):
         'model': connection.model,
         'revision': connection_revision(connection),
         'readiness': 'available' if ready else 'pending' if connection.configured else 'unconfigured',
-        'notice': ('通用对话已通过当前连接验收。每位用户每小时最多尝试 20 次。' if ready
+        'notice': ('通用对话已通过当前连接验收。' if ready
                    else '连接已保存；请在本机运行“验收模型.cmd”，完成真实对话验收。' if connection.configured
                    else '请在项目文件夹双击“配置模型.cmd”，在本机填写服务密钥并选择模型。'),
     }

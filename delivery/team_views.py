@@ -251,10 +251,10 @@ def collaborate(request, conversation_id):
     member_ids = request.payload.get('participant_ids')
     if 'participant_ids' in request.payload and (
             workflow not in ('decision_v1', 'adaptive') or 'participant_count' in request.payload
-            or not isinstance(member_ids, list) or not 2 <= len(member_ids) <= 3
+            or not isinstance(member_ids, list) or not 1 <= len(member_ids) <= 3
             or any(not isinstance(item, str) or len(item) != 64 for item in member_ids)
             or len(set(member_ids)) != len(member_ids)):
-        return JsonResponse({'error': '请选择两至三位不同的团队成员。'}, status=400)
+        return JsonResponse({'error': '请选择一至三个不同的模型。'}, status=400)
     max_calls = (DECISION_MAX_CALLS if workflow == 'decision_v1' else
                  (ADAPTIVE_MODE_MAX_CALLS if workflow == 'adaptive' else MODE_MAX_CALLS)[mode])
     consented_calls = request.payload.get('expected_max_calls')
@@ -262,6 +262,10 @@ def collaborate(request, conversation_id):
     audience = request.payload.get('round_audience', 'auto')
     direct_id = request.payload.get('direct_member_id')
     discussion_mode = request.payload.get('discussion_mode')
+    single = bool(member_ids and len(member_ids) == 1)
+    if single and not (one_call_only and audience == 'member' and discussion_mode == 'quick'
+                       and direct_id == member_ids[0] and mode == 'text'):
+        return JsonResponse({'error': '只选一个模型时仅支持授权 1 次调用的 Instant 快速回答。'}, status=400)
     if 'discussion_mode' in request.payload and (
             workflow != 'decision_v1' or discussion_mode not in ('quick', 'roundtable', 'deep')
             or not member_ids or audience != ('member' if discussion_mode == 'quick' else 'team')):
@@ -372,7 +376,7 @@ def collaborate(request, conversation_id):
         if workflow == 'decision_v1':
             from .decision_team_engine import make_state
             try:
-                decision_state = make_state(connections, source_inputs, participant_count)
+                decision_state = make_state(connections, source_inputs, participant_count, single=single)
                 if discussion_mode:
                     decision_state['discussion_mode'] = discussion_mode
             except ProviderError as error:

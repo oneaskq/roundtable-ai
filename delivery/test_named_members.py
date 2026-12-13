@@ -132,6 +132,28 @@ class NamedMembersTests(TestCase):
         self.assertEqual(result.json()['code'], 'member_unavailable')
         self.assertFalse(TeamRun.objects.exists())
 
+    def test_only_ready_choice_can_receive_one_explicit_call_but_not_a_discussion(self):
+        self.denied.add('qwen')
+        summary = team_summary(self.team)
+        self.assertTrue(summary['quick_ready'])
+        self.assertFalse(summary['decision_ready'])
+        self.assertEqual(summary['default_member_ids'], self.ids[:1])
+        selected = dict(participant_ids=self.ids[:1], expected_max_calls=1,
+                        direct_member_id=self.ids[0], round_audience='member', discussion_mode='quick')
+        for bad in [dict(expected_max_calls=14), dict(discussion_mode='deep'), dict(round_audience='team'),
+                    dict(delivery_mode='files', workflow='adaptive'), dict(direct_member_id=self.ids[1])]:
+            self.assertEqual(self.submit(**{**selected, **bad}).status_code, 400)
+        self.assertFalse(TeamRun.objects.exists())
+        result = self.submit(**selected)
+        self.assertEqual(result.status_code, 202, result.content)
+        with patch('delivery.decision_team_engine.generate_reply', return_value='{"reply":"先核对。"}') as call:
+            process_next_run()
+        run = TeamRun.objects.get()
+        self.assertEqual((run.status, run.calls_used, run.max_calls), ('completed', 1, 1), run.error)
+        self.assertEqual(call.call_count, 1)
+        self.assertEqual(call.call_args.kwargs['connection'].provider, 'kimi')
+        self.assertEqual(len(run.decision_state['participants']), 1)
+
     def test_single_choice_routes_to_exact_model_even_when_provider_is_shared(self):
         alternate = replace(self.team['challenger'], model='another-kimi-model')
         self.team['verifier'] = alternate

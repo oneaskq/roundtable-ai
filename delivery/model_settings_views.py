@@ -64,7 +64,7 @@ def _settings_payload(user):
     verified_providers = [item['provider'] for item in serialized if item['verified']]
     routes = config.routes if config and isinstance(config.routes, dict) else {}
     selected = [p for p in selected_providers_from_routes(routes) if p in verified_providers]
-    if len(selected) < 2 and len(verified_providers) >= 2:
+    if not selected:
         selected = verified_providers[:3]
 
     server = team_summary()
@@ -82,7 +82,7 @@ def _settings_payload(user):
 
     return {
         'mode': mode,
-        'server_available': bool(server.get('decision_ready')),
+        'server_available': bool(server.get('quick_ready')),
         'server_members': [
             {
                 'provider': m.get('provider', ''),
@@ -206,7 +206,7 @@ def delete_user_connection_view(request, provider):
                 rec.provider for rec in UserProviderConnection.objects.filter(owner=request.user).order_by('provider')
                 if user_connection_verified(rec)
             ]
-            if len(remaining) >= 2:
+            if remaining:
                 config.routes = auto_routes_from_providers(remaining[:3])
             else:
                 config.routes = {}
@@ -258,10 +258,10 @@ def verify_user_connection_view(request, provider):
             rec.provider for rec in UserProviderConnection.objects.filter(owner=request.user).order_by('provider')
             if user_connection_verified(rec)
         ]
-        if len(verified_providers) >= 2:
+        if verified_providers:
             config, _ = UserTeamConfig.objects.select_for_update().get_or_create(owner=request.user)
             current_selected = [p for p in selected_providers_from_routes(config.routes) if p in verified_providers]
-            if len(current_selected) < 2:
+            if not current_selected or (config.mode == UserTeamConfig.MODE_SERVER and len(current_selected) == 1):
                 config.routes = auto_routes_from_providers(verified_providers[:3])
                 config.save(update_fields=['routes', 'updated_at'])
 
@@ -324,16 +324,16 @@ def update_user_team_view(request):
             ]
             if selected is None:
                 chosen = [p for p in selected_providers_from_routes(config.routes) if p in verified]
-                if len(chosen) < 2:
+                if not chosen:
                     chosen = verified[:3]
             else:
-                if (not isinstance(selected, list) or not 2 <= len(selected) <= 3
+                if (not isinstance(selected, list) or not 1 <= len(selected) <= 3
                         or any(not isinstance(item, str) for item in selected)
                         or len(set(selected)) != len(selected)):
-                    return JsonResponse({'error': '请选择 2 至 3 个不同的已连通服务商。'}, status=400)
+                    return JsonResponse({'error': '请选择 1 至 3 个不同的已连通服务商。'}, status=400)
                 chosen = selected
-            if len(chosen) < 2 or any(item not in verified for item in chosen):
-                return JsonResponse({'error': '请先配置并测试通过至少 2 个不同服务商，再切换到自己的密钥。'}, status=400)
+            if not chosen or any(item not in verified for item in chosen):
+                return JsonResponse({'error': '请先配置并测试通过至少 1 个服务商，再切换到自己的密钥。'}, status=400)
             try:
                 config.routes = auto_routes_from_providers(chosen)
             except ConnectionError as exc:

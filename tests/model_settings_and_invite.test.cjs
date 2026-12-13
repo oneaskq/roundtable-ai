@@ -65,7 +65,7 @@ test('model-settings helper labels unconfigured, pending, and verified connectio
   assert.match(qwenSummary, /阿里云百炼/);
 });
 
-test('model-settings page lets users switch to personal keys only after verifying 2+ providers', async () => {
+test('model-settings page lets users switch to personal keys after verifying one provider and supports multiple providers', async () => {
   const apiCalls = [];
   let refreshed = 0;
   let reloaded = 0;
@@ -122,6 +122,17 @@ test('model-settings page lets users switch to personal keys only after verifyin
   await retestBtn.listeners.click[0]();
   assert.equal(apiCalls.some((c) => c.url.endsWith('/verify') && c.opts.body.confirm_cost === true), true);
 
+  mockData.personal_ready_count = 1;
+  mockData.personal_team_ready = false;
+  mockData.connections = mockData.connections.slice(0, 1);
+  mockData.selected_providers = ['deepseek'];
+  const once = collectButtons(await ui.renderPage()).find(b => b.textContent === '改用我自己的密钥');
+  assert.ok(once && !once.disabled);
+  await once.listeners.click[0]();
+  assert.deepEqual(apiCalls.at(-1).opts.body.selected_providers, ['deepseek']);
+  mockData.personal_ready_count = 0;
+  mockData.connections = [];
+  assert.ok(collectButtons(await ui.renderPage()).find(b => b.textContent === '改用我自己的密钥').disabled);
   delete global.document;
   delete global.window;
 });

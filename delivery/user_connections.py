@@ -118,11 +118,11 @@ def serialize_user_connection(record):
 
 
 def auto_routes_from_providers(providers):
-    """Map 2 or 3 distinct provider IDs onto the five internal team roles."""
+    """Map personal providers to role slots. One provider only enables direct replies."""
     ordered = list(dict.fromkeys(providers))
-    if len(ordered) < 2 or len(ordered) > 3 or any(p not in ENDPOINTS for p in ordered):
-        raise ConnectionError('请选择 2 至 3 个不同的已支持服务商组成圆桌。')
-    first, second = ordered[0], ordered[1]
+    if not ordered or len(ordered) > 3 or any(p not in ENDPOINTS for p in ordered):
+        raise ConnectionError('请选择 1 至 3 个不同的已支持服务商。')
+    first, second = ordered[0], ordered[1] if len(ordered) >= 2 else ordered[0]
     third = ordered[2] if len(ordered) == 3 else first
     return {
         'proposer': first,
@@ -166,10 +166,10 @@ def resolve_personal_team(user):
     routes = config.routes if config and isinstance(config.routes, dict) else {}
     if set(routes) != {role for role, _ in ROLES}:
         verified_providers = [p for p, rec in records.items() if user_connection_verified(rec)]
-        if len(verified_providers) >= 2:
+        if verified_providers:
             routes = auto_routes_from_providers(verified_providers[:3])
         else:
-            raise ConnectionError('请先在「模型与密钥」中配置并测试至少 2 个不同服务商，或切回服务器默认模型。')
+            raise ConnectionError('请先在「模型与密钥」中配置并测试至少 1 个服务商，或切回服务器默认模型。')
     resolved = {}
     decrypted = {}
     verified_fingerprints = set()
@@ -177,7 +177,7 @@ def resolve_personal_team(user):
         provider = routes.get(role, '')
         record = records.get(provider)
         if record is None:
-            raise ConnectionError(f'你的个人圆桌指定的 {provider or "未选择"} 尚未保存密钥，请先完成配置或切回服务器默认模型。')
+            raise ConnectionError(f'你的个人模型中指定的 {provider or "未选择"} 尚未保存密钥，请先完成配置或切回服务器默认模型。')
         if provider not in decrypted:
             connection = build_user_connection(record)
             decrypted[provider] = connection
