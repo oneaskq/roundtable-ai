@@ -107,6 +107,36 @@ class PersonalMemoryTests(TestCase):
         self.assertNotIn('我不喜欢喝茶', recall(self.alice.pk, '记得我吗'))
         self.assertNotIn(first['message']['content'], recall(self.alice.pk, '比较岗位'))
 
+    def test_opt_out_applies_to_the_entire_turn_and_old_automatic_records(self):
+        fact = '选实习时我更看重通勤'
+        for note in [fact + '。请不要记住这条偏好。', '别记住下面的内容。\n' + fact,
+                     'I prefer a short commute. Do not remember this.']:
+            with self.subTest(note=note):
+                self.assertEqual(list(candidates(note)), [])
+        saved = self.submit(fact + '。请不要记住这条偏好。')
+        self.assertFalse(Memory.objects.exists())
+        Memory.objects.create(owner=self.alice, source_conversation_id=saved['conversation']['id'],
+                              source_turn=saved['message']['id'], content=fact)
+        self.assertEqual(recall(self.alice.pk, '比较两个实习岗位'), ())
+        manual = Memory.objects.create(owner=self.alice, content='我喜欢通勤短的实习')
+        self.assertEqual(recall(self.alice.pk, '两个实习'), (manual.content,))
+        self.assertEqual(recall(self.alice.pk, '不要使用个人记忆。比较两个实习。'), ())
+        self.assertEqual([v for _, v in candidates('我喜欢喝茶。我不喜欢喝茶。')], ['我不喜欢喝茶'])
+
+    def test_paused_save_and_edit_leave_other_conversations_enabled(self):
+        body = {'content': '我喜欢散步', 'pause_memory': True, 'client_message_id': str(uuid.uuid4())}
+        saved = self.client.post('/api/conversations', body, content_type='application/json')
+        self.assertEqual(saved.status_code, 201)
+        self.assertFalse(Memory.objects.exists())
+        response = self.client.post('/api/messages/' + saved.json()['message']['id'] + '/edit',
+                                    {'expected_content': body['content'], 'content': '我喜欢跑步',
+                                     'client_edit_id': str(uuid.uuid4()), 'pause_memory': True},
+                                    content_type='application/json')
+        self.assertEqual(response.status_code, 201)
+        self.assertFalse(Memory.objects.exists())
+        self.submit('我喜欢打球')
+        self.assertEqual(Memory.objects.get().content, '我喜欢打球')
+
     def test_migration_only_learns_owned_active_user_turns_and_preserves_manual_notes(self):
         chat = Conversation.objects.create(owner=self.alice)
         kept = Message.objects.create(conversation=chat, role='user', content='我每周三下午都有课')

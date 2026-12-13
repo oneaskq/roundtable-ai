@@ -1,4 +1,5 @@
 import json
+import uuid
 from unittest.mock import patch
 
 from django.test import TestCase
@@ -165,6 +166,64 @@ class DecisionRecoveryTests(TestCase):
         self.assertEqual(self.continue_run(run).status_code, 409)
         run.refresh_from_db()
         self.assertEqual((run.status, run.calls_used), ('failed', old_calls))
+
+    @patch('delivery.decision_team_engine.generate_reply')
+    def test_late_note_requires_confirmation_and_only_replaces_the_unpublished_summary(self, generate):
+        from .run_presentation import serialize_run
+        note = '预算改为450元。'
+        calls, packets = [], []
+
+        def reply(messages, **kwargs):
+            role = AgentStep.objects.get(status='running').role
+            calls.append(role)
+            value = cases.fixture(role)
+            if role == 'synthesizer':
+                packets.append(json.loads(messages[0]['content']))
+                if len(packets) == 1:
+                    res = self.client.post(f'/api/conversations/{self.conversation.pk}/team-messages',
+                        {'run_id': str(run.pk), 'content': note, 'client_request_id': str(uuid.uuid4())},
+                        content_type='application/json')
+                    self.assertEqual(res.status_code, 201, res.content)
+                    value['recommendation'] = '已过期的旧建议不能再显示。'
+                else:
+                    value['recommendation'] = '当前预算450元，原报价超过预算。'
+                    value['user_reply'] = '预算变化使原报价超限。'
+            return json.dumps(value, ensure_ascii=False)
+
+        generate.side_effect = reply
+        self.assertEqual(self.submit().status_code, 202)
+        process_next_run()
+        run = TeamRun.objects.get()
+        self.assertEqual(self.confirm(run)[0].status_code, 202)
+        process_next_run()
+        run.refresh_from_db()
+        self.assertEqual(run.status, 'failed', run.error)
+        self.assertEqual(run.interjections.get().status, 'pending')
+        public = serialize_run(run)
+        self.assertNotIn('已过期的旧建议', str(public))
+        self.assertNotIn('summary', public['decision'])
+        self.assertEqual(public['decision']['recovery']['kind'], 'late_update')
+        self.assertEqual(public['decision']['recovery']['needed'], 1)
+        self.assertEqual(self.conversation.messages.filter(role='assistant').count(), 0)
+        used = run.calls_used
+        self.assertEqual(self.continue_run(run, confirm=False).status_code, 400)
+        self.assertEqual(self.continue_run(run).status_code, 202)
+        self.assertEqual(self.continue_run(run).status_code, 409)
+        before = len(calls)
+        process_next_run()
+        run.refresh_from_db()
+        self.assertEqual(run.status, 'completed', run.error)
+        self.assertEqual(run.calls_used, used + 1)
+        self.assertEqual(calls[before:], ['synthesizer'])
+        self.assertNotIn(note, str(packets[0]))
+        self.assertIn(note, packets[1]['conversation'][-1]['content'])
+        self.assertEqual(packets[1]['analyses'], packets[0]['analyses'])
+        self.assertEqual(packets[1]['reviews'], packets[0]['reviews'])
+        self.assertEqual(run.interjections.get().status, 'included')
+        self.assertNotIn('_restart', run.decision_state)
+        self.assertNotIn('_recovery', run.decision_state)
+        self.assertIn('450元', run.decision_state['summary']['recommendation'])
+        self.assertEqual(self.conversation.messages.filter(role='assistant').count(), 1)
 
     @patch('delivery.decision_team_engine.generate_reply')
     def test_synthesis_format_failure_only_retries_synthesis(self, generate):

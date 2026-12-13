@@ -145,10 +145,11 @@ def process_waiting_mention():
                 claim = _claim(item)
             if claim is None:
                 return run_id
-            from workspace.personal_memory import memory_context
+            from workspace.personal_memory import memory_context, memory_paused
             with usage_tracking() as tracker:
                 try:
-                    with memory_context(owner, item.run.task.goal + '\n' + item.content, conversation_id):
+                    with memory_context(owner, item.run.task.goal + '\n' + item.content, conversation_id,
+                                        paused=memory_paused(item.run.decision_state)):
                         reply, failure = _reply(item, *claim), ''
                 except ProviderError as error:
                     reply, failure = '', str(error)

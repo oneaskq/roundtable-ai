@@ -383,7 +383,7 @@ def conversations(request):
             if (conversation.project_id != (project.pk if project else None)
                     or (not created and not conversation.messages.filter(pk=message_id).exists())):
                 raise APIError("提交内容已改变，请重新发送。", 409)
-            return _save_question(request.user, conversation, content, message_id)
+            return _save_question(request.user, conversation, content, message_id, paused=_memory_paused(data))
     conversation = Conversation.objects.create(owner=request.user, project=project,
                                                title=string_value(data, "title", 120, default="新的任务"))
     return JsonResponse({"conversation": serialize_conversation(conversation)}, status=201)
@@ -431,10 +431,17 @@ def conversation_detail(request, conversation_id):
     data = payload(request)
     content = string_value(data, "content", 30000)
     message_id = parse_uuid(data['client_message_id']) if 'client_message_id' in data else None
-    return _save_question(request.user, conversation, content, message_id)
+    return _save_question(request.user, conversation, content, message_id, paused=_memory_paused(data))
 
 
-def _save_question(owner, conversation, content, message_id):
+def _memory_paused(data):
+    paused = data.get('pause_memory', False)
+    if type(paused) is not bool:
+        raise APIError('请重新选择本轮记忆设置。')
+    return paused
+
+
+def _save_question(owner, conversation, content, message_id, *, paused=False):
     with transaction.atomic():
         conversation = lock_conversation(owner, conversation.id)
         style = parse_style(content)
@@ -457,7 +464,7 @@ def _save_question(owner, conversation, content, message_id):
         acknowledged = acknowledged_task(conversation, content) if not task else None
         message = Message.objects.create(**({'id': message_id} if message_id else {}),
                                          conversation=conversation, role=Message.Role.USER, content=content)
-        learn_turn(conversation, message)
+        learn_turn(conversation, message, paused=paused)
         if acknowledged:
             conversation.save(update_fields=['updated_at'])
             return JsonResponse({"conversation": serialize_conversation(conversation), "message": serialize_message(message),
@@ -482,7 +489,7 @@ def _save_question(owner, conversation, content, message_id):
 def edit_message(request, message_id):
     """Branch from a user message, keeping the prior exchange in history."""
     data = payload(request)
-    if set(data) != {'content', 'expected_content', 'client_edit_id'}:
+    if set(data) - {'pause_memory'} != {'content', 'expected_content', 'client_edit_id'}:
         raise APIError('编辑内容不完整，请刷新后重试。')
     content = string_value(data, 'content', 12000)
     expected = string_value(data, 'expected_content', 30000)
@@ -524,7 +531,7 @@ def edit_message(request, message_id):
         note_ids = TeamInterjection.objects.filter(run__task__superseded_by_message=new_message).values('id')
         Memory.objects.filter(owner=request.user, source_conversation=conversation).filter(
             Q(source_turn__in=superseded_ids) | Q(source_turn__in=note_ids)).delete()
-        learn_turn(conversation, new_message)
+        learn_turn(conversation, new_message, paused=_memory_paused(data))
         task = Task.objects.create(owner=request.user, conversation=conversation, goal=content,
                                    status=Task.Status.WAITING, edit_message=new_message)
         TaskEvent.objects.create(task=task, kind='edited', content='消息已修改；编辑前的对话和结果保留在历史中。')

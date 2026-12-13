@@ -444,7 +444,7 @@
 
   function checkPreview(checks, add) {
     if (!checks) return;
-    const {changes = [], missing = [], premises = []} = checks;
+    const {changes = [], missing = [], premises = [], coverage = []} = checks;
     // Use only the server's matched note and author's original claim. Model
     // text is never interpreted as a source link, markup, or another vote.
     if (changes.length || missing.length) {
@@ -460,10 +460,22 @@
           node("div", "report-check-original", "原判断 · " + change.claim), node("div", "", change.reason));
         group.append(item);
       }
-      if (missing.length) group.append(node("div", "report-opinion-note",
+      for (const row of coverage) {
+        if (!row.effects.length && !row.missing.length) continue;
+        const note = row.note && !seen.has(row.number) ? " · " + row.note : "";
+        group.append(node("div", "report-check-note", "你的第 " + row.number + " 条补充" + note));
+        for (const item of row.effects) {
+          group.append(node("div", "report-check-item", item.by + " · " + item.effect));
+        }
+        if (row.missing.length) group.append(node("div", "report-opinion-note",
+          row.missing.join("、") + "未单独记录这条补充的影响。"));
+      }
+      if (!coverage.length && missing.length) group.append(node("div", "report-opinion-note",
         missing.join("、") + "没有单独记录对最新补充的复评。"));
       const label = changes.map(item => item.by + " " + item.label);
-      if (missing.length) label.push(missing.join("、") + " 未记录复评");
+      const gaps = coverage.filter(row => row.missing.length).map(row => row.number);
+      if (gaps.length) label.unshift("第 " + gaps.join("、") + " 条补充缺少部分复评");
+      else if (missing.length) label.push(missing.join("、") + " 未记录复评");
       add("补充后的复评", disclosure(label.join(" · "), group));
     }
     if (premises.length) {

@@ -8,6 +8,8 @@ from workspace.models import Message
 from .decision_team_engine import VERSION, _final_opinion, _member_output, _responses, _sources
 from .provider import ProviderError
 
+LATE_UPDATE = '生成建议时收到了新补充，旧草稿已撤下。确认后可沿用已有讨论，按补充重新生成建议。'
+
 
 def memory_fingerprint(text):
     return salted_hmac('roundtable-recovery-memory', text, algorithm='sha256').hexdigest()
@@ -201,10 +203,14 @@ def _validated_legacy_checkpoint(run):
 
 
 def retry_details(run):
-    if run.status != 'failed' or not format_failure(run.error):
+    late = run.error == LATE_UPDATE
+    if run.status != 'failed' or not (late or format_failure(run.error)):
         return None
     checkpoint = run.decision_state.get('_recovery') or legacy_checkpoint(run)
     if not checkpoint:
+        return None
+    if late and (not run.input_context or not checkpoint.get('late_update')
+                 or checkpoint.get('stage') != 'synthesizer' or not run.interjections.filter(status='pending').exists()):
         return None
     steps = list(run.steps.all())
     failed = next((s for s in steps if s.role == checkpoint['stage']), None)
@@ -240,6 +246,7 @@ def retry_details(run):
             if cached_response(failed, state, _sources(checkpoint['public'], state), claims) is not None:
                 needed -= 1
     return {
+        **({'kind': 'late_update'} if late else {}),
         'stage': failed.role,
         'label': failed.label,
         'remaining': max(0, run.max_calls - run.calls_used),

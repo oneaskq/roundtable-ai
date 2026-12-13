@@ -1,4 +1,5 @@
 """Present older decision reports with current wording checks, leaving their records intact."""
+from .decision_integrity import DecisionCheck
 from .decision_questions import compact_report_questions
 from .decision_review import deadline_source_texts, guard_quoted_deadlines
 from .draft_wording import public_draft_wording
@@ -35,6 +36,15 @@ def display_summary(run, user_notes):
     for field in ('conditions', 'next_steps'):
         if isinstance(summary.get(field), list):
             result[field] = [checked(line) for line in summary[field]]
+    check = DecisionCheck([run.task.goal, answers, *(text for text, _ in user_notes)], state)
+    # Don't interpret the report's own annotated conflict notice as advice.
+    prefix, marker, advice = (result.get('recommendation') or '').partition('\n\n')
+    notice = marker and prefix.startswith('有 ') and '支持和反驳依据并存，暂无法核实。' in prefix
+    if notice:
+        result['recommendation'] = advice
+    check.apply(result)
+    if notice:
+        result['recommendation'] = prefix + marker + result['recommendation']
     return result
 
 

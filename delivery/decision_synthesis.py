@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from . import decision_prompts as prompts
 from .decision_checks import add_synthesis_checks, update_sources
 from .decision_evidence import _evidence, _items, _text
+from .decision_integrity import claim_key
 from .decision_questions import (
     question_key,
     requests_short_answer,
@@ -39,9 +40,9 @@ def _summarize_claim_reviews(claims, findings, open_claim_groups):
 
     groups = {}
     for claim in claims.values():
-        key = (claim['text'], claim['proposal'], claim['metric'])
+        key = (claim_key(claim['text']), claim['proposal'].strip(), claim['metric'].strip())
         # Without the proposal or metric, identical wording can refer to different things.
-        if not claim['proposal'] or not claim['metric']:
+        if not all(key):
             key = (claim['id'],)
         groups.setdefault(key, []).append(claim)
 
@@ -67,7 +68,8 @@ def _summarize_claim_reviews(claims, findings, open_claim_groups):
                 'text': first['text'], 'status': 'unverified', 'evidence_by_verdict': sides,
                 'evidence_ids': list(dict.fromkeys(sides['supported'] + sides['refuted'])),
             })
-            open_claim_groups.append((conflicts[-1]['claim_ids'], f'待核实主张：{first["text"]}。需核对两方依据的适用条件。'))
+            question = first['text'].rstrip('。')
+            open_claim_groups.append((conflicts[-1]['claim_ids'], f'待核实主张：{question}。需核对两方依据的适用条件。'))
         else:
             for claim in group:
                 related = findings_by_claim.get(claim['id'], [])
@@ -291,7 +293,7 @@ def _summary_basis(items, state, reviewed, source_map, user_statements):
         if isinstance(item, str):
             # Legacy-style plain text cannot establish review by itself.
             basis = {'text': _text(item, '依据摘要', 1000, required=True), 'status': 'unverified', 'evidence_ids': []}
-            if any(conflict['text'] == basis['text'] for conflict in reviewed.conflicts):
+            if any(reviewed.claims[key]['text'] == basis['text'] for key in conflicting_ids):
                 continue
         elif isinstance(item, dict):
             text = _text(item.get('text', ''), '依据摘要', 1000, required=True)

@@ -181,6 +181,9 @@ function closeAiConsent() {
   state.consentDraft = null;
   if ($("#ai-consent")) $("#ai-consent").hidden = true;
 }
+function pauseRoundMemory() {
+  return Boolean(state.pauseMemory || (state.deliveryMode === "text" && state.roundSourcesOnly));
+}
 async function messageSaveReceipt(userId, draftKey, project, content) {
   const key = `roundtable:message-save:${userId}:${draftKey}`;
   const bytes = new TextEncoder().encode(JSON.stringify([project, content]));
@@ -295,6 +298,8 @@ async function useAuth(data) {
   if (!data.authenticated) { showAuth(); setAuthMode("login"); return; }
   state.participantSelection = null;
   state.roundSourcesOnly = false;
+  state.pauseMemory = false;
+  try { state.pauseMemory = sessionStorage.getItem(`roundtable:pause-memory:${data.user.id}`) === "1"; } catch {}
   try { state.roundSourcesOnly = sessionStorage.getItem(`roundtable:round-sources-only:${data.user.id}`) === "1"; } catch {}
   try {
     const saved = JSON.parse(localStorage.getItem(`roundtable:participants:${data.user.id}`));
@@ -481,6 +486,7 @@ function modelIdentity() {
   const revision = state.capabilities?.team?.revision; const cases = state.conversation?.acceptance_cases || [];
   return revision ? JSON.stringify([revision, state.deliveryMode === "text" ? "decision_v1" : "adaptive", state.deliveryMode, selectedMembers().map(member => member.id), cases,
     ...(state.deliveryMode === "text" && state.roundSourcesOnly ? ["round_sources_only"] : []),
+    ...(pauseRoundMemory() ? ["pause_memory"] : []),
     ...(state.conversation?.sources_count ? [state.conversation.id, state.conversation.sources_revision] : []),
     ...(cases.length ? [state.conversation?.id, currentTask()?.id || null, currentTask()?.goal || ""] : [])]) : "";
 }
@@ -560,12 +566,16 @@ function renderModelControls() {
   const shortcut = $("#scope-toggle");
   shortcut.hidden = scope.parentElement.hidden || scope.disabled;
   shortcut.setAttribute("aria-pressed", String(scope.checked));
-  shortcut.title = scope.checked ? "恢复按需联网检索" : "仅使用本轮资料，不联网检索";
+  shortcut.title = scope.checked ? "恢复按需检索，按个人设置使用记忆" : "仅用本次对话和所选资料，暂停联网与记忆";
   const project = $("#composer-project");
   const title = project.value ? project.selectedOptions[0]?.textContent : "";
   $("#project-title").hidden = !title;
   $("#project-title").textContent = title || "";
   $("#project-title").title = title || "";
+  const memory = $("#pause-memory");
+  memory.disabled = scope.disabled || (scope.checked && state.deliveryMode === "text");
+  memory.checked = run && ["queued", "running", "awaiting_input"].includes(run.status)
+    ? Boolean(run.decision?.pause_memory || run.decision?.round_sources_only) : pauseRoundMemory();
   renderClarificationPrompt(clarifying, run);
   $("#message-input").placeholder = budgetWait ? "需要时，可更新你的回答…" : clarifying ? "写下你的回答…" : "有问题，尽管问";
   $("#message-input").maxLength = clarifying ? 2000 : 12000;
@@ -794,7 +804,7 @@ function renderReplyFeedback() {
   $("#request-reply").disabled = !chatAvailable() || Boolean(state.activeSave) || Boolean(state.activeReply) || Boolean(sourcesUI?.getState().busy) || Boolean(unresolved);
   if (recovery) {
     $("#request-reply").hidden = pending || Boolean(unresolved);
-    $("#request-reply").textContent = "从保存的阶段继续";
+    $("#request-reply").textContent = recovery.kind === "late_update" ? "按补充更新建议" : "从保存的阶段继续";
     $("#request-reply").disabled = !availability.enabled || Boolean(state.activeReply || state.activeSave);
   }
   $("#retry-pending-submission").hidden = !unresolved || pending || !task || !["waiting", "failed"].includes(task.status) || task.id !== unresolved.body.expected_task;
@@ -985,6 +995,7 @@ async function requestReply(reusePending = false, acceptedGoal = null, choice = 
     ...(choice?.audience === "member" ? {direct_member_id: choice.memberId} : {}),
     participant_ids: selectedMembers().map(member => member.id),
     ...(state.deliveryMode === "text" && state.roundSourcesOnly ? {round_sources_only: true} : {}),
+    ...(pauseRoundMemory() ? {pause_memory: true} : {}),
     ...(acceptedGoal ? {accepted_delivery_goal: acceptedGoal} : {}) };
   const request = { conversationId: state.conversation.id, taskId: task.id, viewVersion: state.viewVersion, authVersion: state.authVersion, controller: new AbortController(), clientRequestId };
   if (!reusePending && !rememberSubmission(request.conversationId, {id: clientRequestId, body})) {
@@ -1138,7 +1149,7 @@ async function sendMessageEdit() {
   let shouldReply = false;
   try {
     await api(`/api/messages/${encodeURIComponent(edit.id)}/edit`, {method: "POST", body: {content,
-      expected_content: edit.original, client_edit_id: edit.requestId}});
+      expected_content: edit.original, client_edit_id: edit.requestId, ...(pauseRoundMemory() ? {pause_memory: true} : {})}});
     if (operation.authVersion !== state.authVersion || operation.version !== state.viewVersion || state.conversation?.id !== operation.conversationId) return;
     state.messageEdit = null; state.messageSignature = ""; state.followLatest = true;
     delete state.replyFeedback[operation.conversationId];
@@ -1400,8 +1411,10 @@ function teamChatMessage(item, run, stage = null, members = [item]) {
   const body = turn?.text && !turn.detail ? [turn.decision, turn.text].filter(Boolean).join("。") : item.content || "";
   const copyText = item.later_user_notes?.length ? "【依据补充前的信息】\n" + body : body;
   const copy = copyButton(copyLabel, copyText);
-  const receipts = {included: "已纳入讨论", answered: "成员已回应", mention_failed: "点名回复未完成，你的消息已保留。"};
-  const status = !isUser ? "" : item.status === "pending" ? (["queued", "running", "awaiting_input"].includes(run.status) ? "等待后续讨论采用" : "本轮未处理，已留给下一轮") : receipts[item.status] || "";
+  const receipts = {included: "已送达讨论", answered: "成员已回应", mention_failed: "点名回复未完成，你的消息已保留。"};
+  const pendingReceipt = run.decision?.recovery?.kind === "late_update" ? "待确认更新建议" :
+    ["queued", "running", "awaiting_input"].includes(run.status) ? "等待后续讨论采用" : "本轮未处理，已留给下一轮";
+  const status = !isUser ? "" : item.status === "pending" ? pendingReceipt : receipts[item.status] || "";
   return el("article", { class: `team-chat-message${isUser ? " is-user" : ""}`, dataset: isUser ? {userTurn: item.id} : {} }, [
     teamChatAvatar(item.provider, isUser),
     el("div", { class: "team-chat-message-body" }, [el("div", { class: "team-chat-meta" }, [el("strong", { text: name, title: metadata }), !isUser && subtitle ? el("span", {text:subtitle}) : null]), text, copy,
@@ -1535,6 +1548,10 @@ function renderInterjectionControls() {
   $("#send-label").textContent = sending ? "发送中…" : label;
   $("#send-message").disabled = sending || Boolean(state.activeSave) || !input.value.trim();
   $("#availability-text").textContent = open ? "讨论进行中，随时可以补充。" : closed ? "原轮次已停止，可以核对是否已送达。" : "本轮已结束，这条补充将留给下一轮。";
+  if (run.status === "running" && run.decision?.phase === "synthesis") {
+    input.placeholder = "补充最新条件…";
+    $("#availability-text").textContent = "正在生成建议。此时补充可能需要确认再次调用模型，剩余次数不足时将留给下一轮。";
+  }
   if (waiting) {
     input.placeholder = select.value ? "写下给成员的消息…" : "补充本轮信息…";
     $("#availability-text").textContent = select.value ? "点名后仍会等你回答或跳过。" : "发送补充后仍会等你回答或跳过。";
@@ -2228,6 +2245,11 @@ $("#round-sources-only").addEventListener("change", event => {
   try { sessionStorage.setItem(`roundtable:round-sources-only:${state.user.id}`, state.roundSourcesOnly ? "1" : "0"); } catch {}
   state.aiConsentFor = null; closeAiConsent(); renderModelControls();
 });
+$("#pause-memory").addEventListener("change", event => {
+  state.pauseMemory = event.target.checked;
+  try { sessionStorage.setItem(`roundtable:pause-memory:${state.user.id}`, state.pauseMemory ? "1" : "0"); } catch {}
+  state.aiConsentFor = null; closeAiConsent(); renderModelControls();
+});
 $("#draft-use-local").addEventListener("click", () => composerDrafts.resolveConflict(true));
 $("#draft-use-saved").addEventListener("click", () => composerDrafts.resolveConflict(false));
 $("#logout").addEventListener("click", () => busy($("#logout"), async () => { composerDrafts.remember(); await composerDrafts.flushAll(); await api("/api/auth/logout", { method: "POST", body: {} }); try { sessionStorage.removeItem(`roundtable:conversation:${state.user.id}`); } catch {} state.user = null; state.auth = null; state.projects = []; state.conversations = []; showAuth(); setAuthMode("login"); }));
@@ -2287,7 +2309,8 @@ function renderConsentCost() {
     : `${state.deliveryMode === "files" ? "本轮将制作可下载的文件，支持 Markdown、纯文本、CSV、JSON、网页和源码。" : ""}每轮最多调用 ${deliveryLimit()} 次。`;
   const names = member ? `${providerName(member.provider)} · ${member.model}` : modelName();
   const keyNote = state.capabilities?.key_source === "personal" ? "当前使用你的个人 API 密钥（不消耗服务器共享额度）。" : "当前连接未提供本轮报价，费用以服务商账单为准。";
-  $("#ai-consent-text").textContent = `${cost}参与成员：${names}。模型会收到本次对话、相关成果和成员回复${materials}。开启跨对话记忆时，还会收到相关的个人记忆。${keyNote}`;
+  const memoryNote = pauseRoundMemory() ? "本轮暂停读取和学习个人记忆。" : "开启跨对话记忆时，还会收到相关的个人记忆。";
+  $("#ai-consent-text").textContent = `${cost}参与成员：${names}。模型会收到本次对话、相关成果和成员回复${materials}。${memoryNote}${keyNote}`;
   const selected = member ? [member] : selectedMembers();
   const modelsKey = models => JSON.stringify(models.map(model => JSON.stringify(model)).sort());
   const selectedKey = modelsKey(selected.map(person => [person.provider, person.model]));
@@ -2347,13 +2370,16 @@ async function startSavedDelivery() {
     const availability = window.RoundtableDiscussion.recoveryAvailability(recovery);
     if (!availability.enabled) return;
     const id = state.conversation.id;
-    openForm("从保存的阶段继续", [], "确认继续", async () => {
+    const updating = recovery.kind === "late_update";
+    const explanation = updating ? "保留之前的分析和核验，由总结成员按最新补充重新给出建议。点名可能增加一次回复，模型调用可能计费。" :
+      "从「" + recovery.label + "」核对并继续。沿用原成员和资料，后续模型调用可能计费。";
+    openForm(updating ? "按补充更新建议" : "从保存的阶段继续", [], "确认继续", async () => {
       await api(`/api/conversations/${encodeURIComponent(id)}/runs/${encodeURIComponent(run.id)}/continue`,
         {method:"POST", body:{confirm_cost:true, revision:recovery.revision}});
       delete state.replyFeedback[id];
       await reloadConversation(id);
       await refreshCapabilities();
-    }, `从「${recovery.label}」核对并继续。沿用原成员和资料，后续模型调用可能计费。${availability.allowance}`);
+    }, explanation + availability.allowance);
     return;
   }
   if (!chatAvailable()) return;
@@ -2506,6 +2532,7 @@ $("#composer").addEventListener("submit", async (event) => {
     if (!contextCurrent()) return;
     const path = conversationId ? `/api/conversations/${encodeURIComponent(conversationId)}` : "/api/conversations";
     const saved = await api(path, {method:"POST", body: {content, client_message_id: receipt.id,
+      ...(pauseRoundMemory() ? {pause_memory: true} : {}),
       ...(!conversationId ? {project_id: project} : {})}});
     if (!contextCurrent()) return;
     receipt.clear();

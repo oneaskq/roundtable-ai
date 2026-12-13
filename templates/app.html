@@ -13,7 +13,7 @@
   <link rel="icon" type="image/svg+xml" href="{% static 'favicon.svg' %}?v=2">
   <link rel="stylesheet" href="{% static 'report-followup.css' %}?v=0.31.0">
   <script src="{% static 'report-followup.js' %}?v=0.26.0" defer></script>
-  <script src="{% static 'message-format.js' %}?v=0.31.0" defer></script>
+  <script src="{% static 'message-format.js' %}?v=0.32.0" defer></script>
   <script src="{% static 'sources.js' %}?v=0.28.1" defer></script>
   <link rel="stylesheet" href="{% static 'discussion-status.css' %}?v=0.33.0">
   <script src="{% static 'discussion-timing.js' %}?v=2" defer></script>
@@ -187,7 +187,8 @@
               <details id="composer-options" class="composer-options"><summary aria-label="对话设置" title="对话设置"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h3m6 0h9M3 17h9m6 0h3"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/></svg></summary>
                 <div class="composer-settings">
                   <button type="button" id="choose-team" class="settings-team">讨论成员 <span id="composer-options-label"></span><svg class="chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
-                  <label class="participant-option"><input id="round-sources-only" type="checkbox">仅使用本轮资料（不联网检索）</label>
+                  <label class="participant-option"><input id="round-sources-only" type="checkbox">仅用本次对话和所选资料（关闭联网与记忆）</label>
+                  <label class="participant-option"><input id="pause-memory" type="checkbox">本轮暂停读取和学习个人记忆</label>
                   <div id="team-chat-target-row" class="delivery-options" hidden><label for="team-chat-target">这条补充发给</label><select id="team-chat-target"><option value="">全体成员</option></select></div>
                   <label class="project-selector"><span>所属项目</span><select id="composer-project"><option value="">未归入项目</option></select></label>
                   <div id="acceptance-controls" class="acceptance-controls" hidden><button type="button" id="acceptance-open" class="text-button" aria-haspopup="dialog" aria-describedby="acceptance-summary">程序验收</button><p id="acceptance-summary">保存需求后可设置验收用例。</p></div>

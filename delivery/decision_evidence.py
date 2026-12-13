@@ -8,6 +8,7 @@ from decimal import Decimal, DivisionByZero, InvalidOperation, localcontext
 from django.utils import timezone
 
 from .decision_checks import answer_required, current_rechecks
+from .decision_integrity import survey_limit
 from .decision_review import bridge_is_cited, metric_link, review_contact_inference
 from .provider import ProviderError
 from .team_engine import _public_context
@@ -264,7 +265,9 @@ def _finding(item, reviewer, claim, state, source_map, sequence):
     cited = (entry for entry in state['evidence'] if entry['id'] in refs)
     missing_bridge = link and not bridge_is_cited(link, item, cited, source_map)
     if requested_support:
-        if missing_bridge:
+        if limit := survey_limit(claim.get('text', ''), (s['content'] for s in source_map.values())):
+            reason, verdict = limit, 'unverified'
+        elif missing_bridge:
             verdict = 'unverified'
             reason = f'材料涉及「{link["measured"]}」。要据此判断「{link["concluded"]}」，还需核对两者的关系。'
         else:

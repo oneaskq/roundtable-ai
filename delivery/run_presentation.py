@@ -222,6 +222,7 @@ def _discussion_turn(step, value, state, notes):
 
 
 def _step_sendable_text(step, output, turn, goal, user_notes, prior_order, state):
+    from .decision_integrity import DecisionCheck
     from .decision_review import deadline_source_texts, draft_deadlines_supported
     from .draft_wording import sendable_draft
 
@@ -248,6 +249,10 @@ def _step_sendable_text(step, output, turn, goal, user_notes, prior_order, state
         draft = sendable_draft({}, words_then + later_words, ['可原样发送：' + draft])
     if draft:
         answers = (state.get('brief') or {}).get('answers', '')
+        check = DecisionCheck([goal, answers, *(text for _, text in user_notes)], state)
+        advice = (state.get('summary') or {}).get('recommendation', '')
+        if check.draft_issue(draft, advice):
+            return ''
         sources = deadline_source_texts([*words_then, answers], evidence=state.get('evidence'))
         if not draft_deadlines_supported(draft, sources):
             return ''
@@ -351,6 +356,7 @@ def _member_turns(run, steps, discussion, goal, user_notes):
 
 def _reply_question(decision, discussion, latest):
     """Prefer a direct answer, then a sole review that saw the same request."""
+    from .decision_checks import current_rechecks
     from .draft_wording import requested_reply_question
     note, text = latest
     if note['status'] not in ('included', 'answered') or note['target_provider']:
@@ -375,7 +381,7 @@ def _reply_question(decision, discussion, latest):
             direct.append((names[member], question))
         elif (known and role.startswith('review_')
               and decision.get('_review_through', {}).get(member) == through
-              and decision.get('reassessments', {}).get(member, {}).get('through') == through):
+              and member in current_rechecks(decision)):
             # A group note is answered once. A peer can still have supplied a
             # checked draft in its own review of that exact batch of messages.
             reviewed.append((names[member], question))

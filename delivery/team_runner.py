@@ -19,7 +19,7 @@ from .acceptance_cases import case_revision
 from .artifact_bundles import save_bundle_artifact
 from .budget import BudgetExceeded, consume_budget
 from .connections import ConnectionError
-from .decision_recovery import cached_response, format_failure, memory_fingerprint
+from .decision_recovery import LATE_UPDATE, cached_response, format_failure, memory_fingerprint
 from . import execution
 from .member_address import member_connection
 from .models import AgentStep, RequestBudget, TeamRun
@@ -58,15 +58,17 @@ def _auto_search_needs_confirmation(state, draft):
 
 
 def execute_team_run(run, *, context=None):
-    from workspace.personal_memory import active_memories, memory_context
+    from workspace.personal_memory import active_memories, memory_context, memory_paused
     from .background import execution_heartbeat
     history = run.input_context if context is None else context
     latest = next((item['content'] for item in reversed(history) if item.get('role') == 'user'), '')
     topic = run.task.goal if latest == run.task.goal else run.task.goal + '\n' + latest
     # A continuation may use the saved discussion but must not retrieve newly
     # learned personal facts that the original round never saw.
-    restart = getattr(run, 'decision_state', {}).get('_restart')
-    with execution_heartbeat(run), memory_context(run.task.owner_id, topic, run.task.conversation_id):
+    state = getattr(run, 'decision_state', {})
+    restart = state.get('_restart')
+    with execution_heartbeat(run), memory_context(run.task.owner_id, topic, run.task.conversation_id,
+                                                 paused=memory_paused(state)):
         if not restart:
             return _execute_team_run(run, context=context)
         allowed = set(restart.get('memory_hashes', ()))
@@ -98,6 +100,8 @@ class TeamExecution:
         self.acceptance_revision = case_revision(run.acceptance_cases)
         self.restart = run.decision_state.get('_restart') or {}
         self.stage_checkpoint = {}
+        self.final_decision = None
+        self.final_output = None
         self.staged_group = set(run.interjections.filter(status='pending', id__in=[
             turn['interjection_id'] for turn in self.restart.get('discussion', []) if turn.get('interjection_id')
         ]).values_list('id', flat=True))
@@ -193,6 +197,15 @@ class TeamExecution:
                                      content=f'已形成 {len(plan["work_items"])} 项成员工作及 {len(plan["criteria"])} 项验收条件。')
 
     def after_step(self, role, output, *, mention=None):
+        if (role == 'synthesizer' and self.run.workflow == 'decision_v1'
+                and self.stage_checkpoint.get('stage') == role):
+            # Never expose the last step (even through the raw step API)
+            # before validating the report and locking out later messages.
+            self.final_output = output
+            return
+        self.publish_step(role, output, mention=mention)
+
+    def publish_step(self, role, output, *, mention=None):
         with self.locked():
             if not self.active_task().update(updated_at=timezone.now()):
                 raise RunStopped('任务已暂停或结束，本次模型结果未写入。')
@@ -283,7 +296,8 @@ class TeamExecution:
             reject_unperformed_action_claims(answer)
             answer = guard_draft(answer, {'conversation': public})
         self.after_step(role, answer, mention=item)
-        discussion.append({'member': connection.provider_label, 'role': '回应用户', 'content': answer})
+        discussion.append({'member': connection.provider_label, 'role': '回应用户',
+                           'target_provider': item.target_provider, 'content': answer})
 
     def on_draft(self, fragment):
         self.draft_parts.append(fragment)
@@ -338,7 +352,8 @@ class TeamExecution:
             if self.run.workflow == 'decision_v1':
                 decision['phase'] = status
                 decision['stop_reason'] = message
-                decision.setdefault('unresolved', []).append('本轮没有完成全部核验与回应。')
+                if message != LATE_UPDATE:
+                    decision.setdefault('unresolved', []).append('本轮没有完成全部核验与回应。')
                 decision.pop('_restart', None)
                 if recover:
                     decision['_recovery'] = self.stage_checkpoint
@@ -570,6 +585,11 @@ class TeamExecution:
             decision_state=self.with_usage(value), updated_at=timezone.now())
 
     def persist_decision(self, value):
+        if self.final_output is not None and value.get('phase') == 'completed':
+            # The database retains the last pre-synthesis state, with the
+            # original sources, until the final message commits atomically.
+            self.final_decision = value
+            return
         with self.locked():
             self.save_decision(value)
 
@@ -634,7 +654,13 @@ class TeamExecution:
             if self.run.decision_state.get('direct_provider'):
                 self.run.interjections.filter(id__in=self.synthesis_seen, status='pending').update(status='answered')
             elif set(self.run.interjections.values_list('id', flat=True)) != self.synthesis_seen:
+                if (self.final_decision is not None and self.stage_checkpoint.get('stage') == 'synthesizer'
+                        and TeamRun.objects.filter(pk=self.run.pk, calls_used__lt=self.run.max_calls).exists()):
+                    self.stage_checkpoint['late_update'] = True
+                    raise RunStopped(LATE_UPDATE)
                 raise RunStopped('综合草稿后收到新消息，已保留待处理；请在下一轮继续。')
+            if self.final_output is not None:
+                self.publish_step('synthesizer', self.final_output)
             if self.run.delivery_mode == 'files':
                 # Verify and save while the active execution claim is present.
                 # The enclosing transaction rolls back the artifact if completion loses a race.
@@ -643,7 +669,7 @@ class TeamExecution:
                     status='completed', execution_id=None, updated_at=timezone.now()):
                 raise RunStopped('任务已暂停或结束，本次结果未写入。')
             message = Message.objects.create(conversation=self.conversation, role='assistant', content=str(content))
-            current_state = self.current_state()
+            current_state = self.final_decision or self.current_state()
             if self.run.workflow == 'decision_v1':
                 reference = current_state.pop('followup_report', None)
                 if reference and reference.get('message_id'):
@@ -709,7 +735,7 @@ class TeamExecution:
         except RunStopped as error:
             if error.status == 429 and self.run.workflow == 'decision_v1' and self.defer_for_budget():
                 return RunResult(429, BUDGET_WAIT_MESSAGE, 'hourly_budget_exhausted')
-            self.end_run(error.message)
+            self.end_run(error.message, recover=error.message == LATE_UPDATE)
             return RunResult(error.status, error.message)
         except ProviderError as error:
             role = self.stage_checkpoint.get('stage', '')

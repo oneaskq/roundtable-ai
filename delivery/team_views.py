@@ -124,8 +124,8 @@ def _post_team_message(request, conversation_id, payload):
         item = TeamInterjection.objects.create(run=run, client_request_id=request_id,
             content=content.strip(), target_provider=target, reply_to_step_id=reply_to, public_order=order,
             status='mention_queued' if waiting_mention else 'pending')
-        from workspace.personal_memory import learn_turn
-        learn_turn(conversation, item)
+        from workspace.personal_memory import learn_turn, memory_paused
+        learn_turn(conversation, item, paused=memory_paused(run.decision_state))
         result = {'accepted': True, 'id': str(item.id), 'status': item.status,
                   'continuation_required': continuing}
         if continuing:
@@ -216,6 +216,9 @@ def collaborate(request, conversation_id):
         return JsonResponse({'error': '会话不存在。'}, status=404)
     background = request.payload.get('background', False)
     round_sources_only = request.payload.get('round_sources_only', False)
+    pause_memory = request.payload.get('pause_memory', False)
+    if type(pause_memory) is not bool:
+        return JsonResponse({'error': '请重新选择本轮记忆设置。'}, status=400)
     if type(round_sources_only) is not bool:
         return JsonResponse({'error': '本轮资料范围无效，请重新选择。'}, status=400)
     if type(background) is not bool:
@@ -380,6 +383,9 @@ def collaborate(request, conversation_id):
                                  'code': 'connection_changed'}, status=409)
         if not task or task.status not in ('waiting', 'failed'):
             return JsonResponse({'error': '没有可处理的任务，或任务正在处理/已暂停。'}, status=409)
+        from workspace.memory_rules import declines_memory
+        if pause_memory or declines_memory(task.goal):
+            decision_state['pause_memory'] = True
         if workflow == 'decision_v1':
             from .report_followups import resolve_report
             report = resolve_report(conversation, task.goal, selected_sources=source_snapshot)
@@ -683,8 +689,8 @@ def confirm_decision_brief(request, conversation_id):
             order = run.next_public_order()
             item = TeamInterjection.objects.create(run=run, client_request_id=uuid.uuid4(), content=answer,
                                                   status='included', public_order=order)
-            from workspace.personal_memory import learn_turn
-            learn_turn(conversation, item)
+            from workspace.personal_memory import learn_turn, memory_paused
+            learn_turn(conversation, item, paused=memory_paused(state))
             context.append({'role': 'user', 'content': answer})
             input_order = order
         state['_analysis_input_order'] = input_order

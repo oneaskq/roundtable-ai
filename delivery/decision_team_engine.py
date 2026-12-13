@@ -217,7 +217,7 @@ def round_deadline_sources(goal, public, state, original_size):
 
 
 def _call(stage, label, connection, packet, instruction, before_step, after_step, *, skip=(), include_memories=True,
-          deadline_sources=None):
+          deadline_sources=None, decision_check=None):
     encoded = _json(packet)
     if stage.startswith('review_') and len(encoded) > MAX_PACKET_CHARS:
         # At the limit keep the original sources, peer claims and user messages.
@@ -242,6 +242,8 @@ def _call(stage, label, connection, packet, instruction, before_step, after_step
     # that an unavailable external operation or human review was performed.
     value = _member_output(output, label, skip)
     changed = guard_public_wording(value, packet, deadline_sources=deadline_sources)
+    if decision_check is not None:
+        changed = decision_check.apply(value) or changed
     if stage == 'clarifier' or stage.startswith('quick_'):
         from .quick_answers import final_quick_text
         key = 'quick_reply' if stage == 'clarifier' else 'reply'
@@ -488,7 +490,11 @@ class _Discussion:
     def _ask(self, stage, label, source, packet, instruction, new_messages=()):
         self._check_deadline()
         if stage == self.restart.get('stage'):
-            instruction = prompts.RESUMING + instruction
+            if self.restart.get('late_update'):
+                instruction += ('\n这是收到新补充后重新形成的建议。沿用仍成立的核验信息，'
+                                '说明新补充如何改变或不改变判断。此前成员没有审查这条补充，不得替他们作出新表态。')
+            else:
+                instruction = prompts.RESUMING + instruction
             if packet.get('response_targets'):
                 instruction += ('\n若用 new_evidence 解释改变判断，务必在对应那条回应的 new_evidence 数组中'
                                 '放入可核对的引文或有效依据编号。')
@@ -510,8 +516,14 @@ class _Discussion:
                             packet.get('findings', []) if stage == 'extra_response' else [])
         value = self.reuse_response(stage, self.state, self.sources, self.claims) if self.reuse_response else None
         if value is None:
+            check = None
+            if stage == 'synthesizer':
+                from .decision_integrity import DecisionCheck
+                size = min(len(self.original), len(self.public))
+                check = DecisionCheck(_round_user_statements(self.goal, self.public, self.state, size), packet)
             value = _call(stage, label, self.connections[source], _with_report(packet, self.state),
-                          instruction, self.before_step, self.after_step, deadline_sources=self._deadlines())
+                          instruction, self.before_step, self.after_step, deadline_sources=self._deadlines(),
+                          decision_check=check)
         reply = value.pop('user_reply', None)
         if new_messages and isinstance(reply, str) and 0 < len(reply.strip()) <= 2000:
             reply = reply.strip()
@@ -651,7 +663,12 @@ class _Discussion:
                               'claims': [claim['text'] for claim in own['claims']]},
                 'review_targets': {key: self.members[c['author']]['label'] for key, c in eligible.items()},
                 'evidence': cited_evidence,
-                'discussion': _compact_discussion(self.discussion, [a['recommendation'] for a in others]),
+                # Review independent claims before seeing another reviewer's verdict.
+                # Keep user turns, cited material and replies to explicit mentions.
+                'discussion': _compact_discussion(
+                    [turn for turn in self.discussion
+                     if turn.get('role') != '回应用户' or turn.get('target_provider')],
+                    [a['recommendation'] for a in others], drop_roles=('交叉核验',)),
                 'sources': _model_sources(self.sources),
             }
             instruction = prompts.REVIEW + prompts.PREMISE + '\n' + prompts.REVIEW_LENSES[index]
