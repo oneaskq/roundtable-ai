@@ -265,7 +265,7 @@
         const parts = key.replace(/\r\n?/g, "\n").split("\n");
         const id = row.section + "\n" + parts[0];
         if (!references.has(id)) references.set(id, []);
-        references.get(id).push({basisKind: row.basis_kind, line: row.line, entries, suffix, parts});
+        references.get(id).push({section:row.section, basisKind:row.basis_kind, line:row.line, entries, suffix, parts});
       }
     }
     return references;
@@ -535,9 +535,12 @@
     if (!explicit && condition && !compact) add("成立条件", blocks(condition.split("\n")));
     if (!explicit && next && !compact) add("下一步", blocks(next.split("\n")));
     // Use an actual matched report citation. A member's stance alone provides no source link.
-    if (cited.length) {
-      const first = cited.find(row => row.basisKind === "conflict")
-        || cited.find(row => row.basisKind === "correction") || cited[0];
+    // A matched excerpt attached only to a peer review may have been
+    // superseded by a correction. It is still accessible in the full report.
+    const basisRows = explicit ? cited.filter(row => row.section === "主要依据") : cited;
+    if (basisRows.length) {
+      const first = basisRows.find(row => row.basisKind === "conflict")
+        || basisRows.find(row => row.basisKind === "correction") || basisRows[0];
       const evidence = node("div");
       appendInline(evidence, first.line);
       evidence.append(...first.entries.map(sourceDetail));

@@ -55,8 +55,9 @@ function el(tag, props = {}, children = []) {
   return node;
 }
 
-function showToast(message, error = false) {
+function showToast(message, error = false, roundSetting = false) {
   const toast = $("#toast");
+  toast.toggleAttribute("data-round-setting", roundSetting);
   toast.textContent = message; toast.classList.toggle("error", error); toast.hidden = false;
   clearTimeout(toastTimer); toastTimer = setTimeout(() => { toast.hidden = true; }, error ? 7500 : 4500);
 }
@@ -185,6 +186,8 @@ function pauseRoundMemory() {
   return Boolean(state.pauseMemory || state.roundSourcesOnly);
 }
 function resetRoundOptions() {
+  const notice = $("#toast[data-round-setting]");
+  if (notice) notice.hidden = true;
   state.roundSourcesOnly = false;
   state.pauseMemory = false;
   state.discussionMode = "auto";
@@ -2214,8 +2217,8 @@ $("#scope-toggle").addEventListener("click", () => {
   const scope = $("#round-sources-only");
   if (scope.disabled) return;
   scope.click();
-  showToast(scope.checked ? "本轮仅用对话和所选资料，已暂停联网与记忆" :
-    state.pauseMemory ? "已恢复按需检索，本轮记忆仍暂停" : "已恢复按需检索，记忆遵循个人设置");
+  showToast(scope.checked ? "本轮已暂停联网与记忆" :
+    state.pauseMemory ? "已恢复按需检索，本轮记忆仍暂停" : "已恢复按需检索，记忆遵循个人设置", false, true);
 });
 $("#stop-round").addEventListener("click", () => {
   const stop = $("#pause-task");

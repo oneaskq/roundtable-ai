@@ -43,6 +43,15 @@ test('the preview opens the corrected price even when a secondary timing calcula
   assert.equal(preview.find('blockquote')[0].textContent, '90元是20张的套餐。');
 });
 
+test('a peer citation on an earlier calculation is never promoted to the current recommendation', () => {
+  const d = {...state, discussion_mode:'roundtable', summary:{recommendation:'改为短租。',
+    basis:[{status:'inference', text:'只需要两个月。'}]}};
+  const view = render('## 当前建议与条件\n改为短租。\n\n## 重要分歧与核验\n- 计算有误', d);
+  assert.equal(view.find('dl')[0].find('code').length, 0);
+  assert.equal(view.find('dl')[0].find('dt')[0].textContent, '模型推断');
+  assert.equal(view.find('code')[0].textContent, '100*6 = 600');
+});
+
 test('the dedicated copy control contains only the displayed outbound wording', async () => {
   const copied = [];
   const context = {document, window: {}, URL, clearTimeout() {}, setTimeout() {},

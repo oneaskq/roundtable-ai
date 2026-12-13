@@ -863,9 +863,11 @@ class _Discussion:
         """One independent pass per missing author and batch, within the approved ceiling."""
         if not prepare or not self.updates or self.state.get('discussion_mode') not in ('roundtable', 'deep'):
             return
-        for own in self.state['analyses']:
+        pending = iter(self.state['analyses'])
+        while own := next(pending, None):
             participant = own['participant']
-            stage = f'reassess_{participant}_{self.updates[-1]}'
+            through = self.updates[-1]
+            stage = f'reassess_{participant}_{through}'
             if stage in self.done or not needs_recheck(self.state, participant):
                 continue
             part = self.members[participant]
@@ -877,15 +879,21 @@ class _Discussion:
             value = self._ask(stage, '复评补充 · ' + part['label'], part['role'], packet, instruction)
             record_recheck(self.state, value, own, self.updates)
             self.persist(self.state)
+            self.done.add(stage)
+            # A correction can arrive while the author is rechecking. Do not
+            # spend the reserved final call on an input already known to be old.
+            self._collect_updates('synthesizer')
+            if self.updates[-1] != through:
+                pending = iter(self.state['analyses'])
 
     def synthesize(self, prepare_reassessment):
         state = self.state
         reviewed = assess_claims(state, self.claims)
         self._enter('synthesis')
-        new_messages = self._collect_updates('synthesizer')
+        self._collect_updates('synthesizer')
         self._reassess_missing(prepare_reassessment)
         request = synthesis_request(state, reviewed, self.original, self.public, self.discussion, self.sources, self.has_updates)
-        value = self._ask('synthesizer', '整理讨论结果', 'synthesizer', request.packet, request.instruction, new_messages)
+        value = self._ask('synthesizer', '整理讨论结果', 'synthesizer', request.packet, request.instruction, self.pending.copy())
         size = min(len(self.original), len(self.public))
         user_statements = _round_user_statements(self.goal, self.public, state, size)
         record_summary(state, reviewed, request, value, source_map=self.sources, user_statements=user_statements,

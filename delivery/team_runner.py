@@ -600,7 +600,10 @@ class TeamExecution:
             steps = self.run.steps
             current = TeamRun.objects.get(pk=self.run.pk)
             budget = RequestBudget.snapshot(self.owner, uses_server_key=self.uses_server_key)
-            if min(current.max_calls - current.calls_used, budget['remaining']) < 2:
+            # Local-only installations may omit the hourly count. The
+            # per-discussion limit always applies, even there.
+            if (current.max_calls - current.calls_used < 2
+                    or budget.get('unlimited') is not True and budget['remaining'] < 2):
                 return False
             if existing := steps.filter(role=role).first():
                 return existing.status == 'pending' and self.restart.get('stage') == role

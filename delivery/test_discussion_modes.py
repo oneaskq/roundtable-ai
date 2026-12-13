@@ -105,6 +105,7 @@ class DiscussionModeTests(TestCase):
         self.run = TeamRun.objects.get()
         self.calls, self.inputs, self.prompts = [], {}, {}
         self.late = self.late_response = self.invalid = self.malformed = False
+        self.again = False
         self.enterContext(patch('delivery.decision_team_engine.generate_reply', side_effect=self.reply))
 
     def note(self, text='预算改为450元。'):
@@ -132,6 +133,8 @@ class DiscussionModeTests(TestCase):
             if self.late_response and role == 'response_p2':
                 self.note()
         elif role.startswith('reassess_'):
+            if self.again and role == 'reassess_p1_U2':
+                self.note('再更正，预算以400元为准。')
             if self.malformed:
                 self.malformed = False
                 return 'bad reply'
@@ -139,13 +142,15 @@ class DiscussionModeTests(TestCase):
                 'source': packet['updates_after_analysis'][-1], 'kind': 'fact', 'decision': 'revise',
                 'claim_id': 'P9C1' if self.invalid else next(iter(packet['recheck_own_claims'])),
                 'reason': role.split('_')[1] + ' 已超出新的预算上限，改看短租。'}}
+            if self.again and 'U3' in packet['updates_after_analysis']:
+                value['reassessment']['effects'] = {'U2': '450元已由400元替代。'}
         elif role == 'synthesizer':
             value = fixture(role)
             if self.late and self.calls.count(role) == 1:
                 self.note()
                 value['recommendation'] = '过时的草稿不得公布。'
             if 'last_update' in packet:
-                value['recommendation'] = '按450元的新上限重新比价。'
+                value['recommendation'] = '按400元重新比价。' if self.again else '按450元的新上限重新比价。'
                 value['user_reply'] = '原报价已超出预算。'
         else:
             value = fixture(role)
@@ -198,6 +203,21 @@ class DiscussionModeTests(TestCase):
         self.assertEqual(len(note['reassessment']['changes']), 2)
         self.assertEqual(note['reassessment']['missing'], [])
 
+    def test_second_correction_during_recheck_retires_the_first_before_synthesis(self):
+        self.begin()
+        self.late_response = self.again = True
+        final = self.process()
+        self.assertEqual(self.calls[-4:], ['reassess_p1_U2', 'reassess_p1_U3', 'reassess_p2_U3', 'synthesizer'])
+        self.assertEqual(self.calls.count('synthesizer'), 1)
+        summary = self.inputs['synthesizer']
+        self.assertIn('400元', summary['conversation'][-1]['content'])
+        self.assertEqual([check['through'] for check in summary['reassessments'].values()], ['U3', 'U3'])
+        self.assertEqual(len(summary['new_user_messages']), 2)
+        notes = [item['reassessment'] for item in final['discussion'] if item['kind'] == 'user']
+        self.assertEqual([len(note['changes']) for note in notes], [2, 2])
+        self.assertEqual(notes[0]['changes'][0]['label'], '影响')
+        self.assertEqual(notes[1]['changes'][0]['label'], '修正原主张')
+
     def test_late_note_waits_for_consent_and_never_replays_completed_steps(self):
         self.begin('roundtable')
         self.late = True
@@ -226,6 +246,24 @@ class DiscussionModeTests(TestCase):
         self.assertEqual(len(final['decision']['discussion_checks']['missing']), 2)
         self.assertFalse(final['decision']['final_opinions'])
         self.assertEqual(self.inputs['synthesizer']['updates_without_recorded_effect'], ['U2'])
+
+    def test_unmetered_hourly_snapshot_still_reserves_last_approved_call(self):
+        self.begin()
+        self.late_response = True
+        from .team_runner import TeamExecution
+        original = TeamExecution.prepare_reassessment
+
+        def without_hourly_counter(execution, role, part):
+            with patch.object(RequestBudget, 'snapshot', return_value={'unlimited': True, 'remaining': None}):
+                return original(execution, role, part)
+
+        TeamRun.objects.filter(pk=self.run.pk).update(max_calls=9)
+        with patch.object(TeamExecution, 'prepare_reassessment', without_hourly_counter):
+            public = self.process()
+        self.assertEqual(self.run.calls_used, 9)
+        self.assertEqual(self.calls[-2:], ['reassess_p1_U2', 'synthesizer'])
+        self.assertEqual(set(self.inputs['synthesizer']['reassessments']), {'p1'})
+        self.assertEqual(len(public['decision']['discussion_checks']['missing']), 1)
 
     def test_invalid_ids_do_not_generate_receipts_or_repeat_calls(self):
         self.begin()
