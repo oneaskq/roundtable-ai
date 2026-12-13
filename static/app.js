@@ -2121,7 +2121,12 @@ document.querySelectorAll(".nav-item").forEach((node) => node.addEventListener("
 $("#new-conversation").addEventListener("click", newConversation);
 $("#new-project").addEventListener("click", createProject);
 $("#return-chat").addEventListener("click", () => switchView("roundtable"));
-$("#scope-toggle").addEventListener("click", () => $("#round-sources-only").click());
+$("#scope-toggle").addEventListener("click", () => {
+  const scope = $("#round-sources-only");
+  if (scope.disabled) return;
+  scope.click();
+  showToast(scope.checked ? "已关闭联网检索" : "已恢复按需联网检索");
+});
 $("#stop-round").addEventListener("click", () => {
   const stop = $("#pause-task");
   if (!stop.hidden && currentTask()?.status === "running") stop.click();
@@ -2145,11 +2150,32 @@ $("#menu-toggle").addEventListener("click", () => {
 });
 $("#sidebar-shade").addEventListener("click", () => { closeSidebar(); $("#menu-toggle").focus(); });
 window.matchMedia("(max-width:760px)").addEventListener("change", () => { closeSidebar(); resizeComposer(); });
+function placeComposerSettings() {
+  if (!$("#composer-options").open || $("#roundtable-view").hidden) return;
+  const anchor = $("#composer-options > summary").getBoundingClientRect();
+  const composer = $("#composer").getBoundingClientRect();
+  const top = $(".topbar").getBoundingClientRect().bottom;
+  const panel = $(".composer-settings");
+  // Anchor to the tools button even when a long draft fills the composer.
+  const above = anchor.top - top - 16;
+  const below = window.innerHeight - anchor.bottom - 16;
+  const openUp = above >= below;
+  panel.style.width = Math.min(360, composer.width) + "px";
+  panel.style.right = Math.max(8, window.innerWidth - composer.right) + "px";
+  panel.style.maxHeight = Math.max(0, Math.min(520, Math.max(above, below))) + "px";
+  panel.style.top = openUp ? "auto" : anchor.bottom + 8 + "px";
+  panel.style.bottom = openUp ? window.innerHeight - anchor.top + 8 + "px" : "auto";
+}
+$("#composer-options").addEventListener("toggle", placeComposerSettings);
+window.addEventListener("resize", placeComposerSettings);
+$("#roundtable-view").addEventListener("scroll", placeComposerSettings, {passive: true});
 let composerWidth;
 new ResizeObserver(([entry]) => {
-  if (entry.contentRect.width === composerWidth) return;
-  composerWidth = entry.contentRect.width;
-  resizeComposer();
+  if (entry.contentRect.width !== composerWidth) {
+    composerWidth = entry.contentRect.width;
+    resizeComposer();
+  }
+  placeComposerSettings();
 }).observe($("#composer"));
 $("#open-model-settings")?.addEventListener("click", () => {
   if ($("#composer-options")) $("#composer-options").open = false;

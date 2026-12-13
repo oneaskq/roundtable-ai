@@ -1147,11 +1147,9 @@ input[type="checkbox"][role="switch"]:disabled {
   box-shadow: inset 0 0 0 1px var(--line-strong);
 }
 .composer-settings {
-  position: absolute;
-  right: 0;
-  bottom: calc(100% + 8px);
+  position: fixed;
   z-index: 45;
-  width: min(360px, 100%);
+  width: min(360px, 100vw - 24px);
   max-height: min(58dvh, 520px);
   overflow: auto;
   overscroll-behavior: contain;
@@ -1164,11 +1162,6 @@ input[type="checkbox"][role="switch"]:disabled {
   line-height: 1.55;
   box-shadow: var(--popover-shadow);
   scrollbar-width: thin;
-}
-.chat-view:has(#chat-empty:not([hidden])) .composer-settings {
-  top: calc(100% + 8px);
-  bottom: auto;
-  max-height: min(42dvh, 420px);
 }
 .settings-team {
   display: flex;
@@ -2904,11 +2897,6 @@ dialog textarea { min-height: 100px; resize: vertical; }
   .starter-prompts { order: -1; gap: 6px; margin: 0 auto 16px; }
   .starter-prompts button { padding: 8px 11px; gap: 4px; font-size: 13px; }
   .composer { padding: 8px; column-gap: 4px; }
-  .composer-settings, .chat-view:has(#chat-empty:not([hidden])) .composer-settings {
-    top: auto;
-    bottom: calc(100% + 8px);
-    max-height: 54dvh;
-  }
   .message.user { max-width: 88%; }
   .message.user .message-content { padding: 10px 16px; }
   .auth-card input, .search-dialog-heading input { font-size: 16px; }
@@ -2941,7 +2929,7 @@ dialog textarea { min-height: 100px; resize: vertical; }
 }
 @media (max-width: 340px) {
   .starter-prompts button { padding: 6px 8px; font-size: 12px; }
-  #project-title { display: none; }
+  .team-picker > summary { padding-inline: 6px; }
 }
 @media (max-height: 540px) {
   .chat-view:has(#chat-empty:not([hidden])) { padding-bottom: 0; }
