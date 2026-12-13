@@ -63,6 +63,12 @@ _TOTAL = re.compile(
     r'(?<![0-9])([0-9]{1,10}(?:[ \t]{0,6}[-+*][ \t]{0,6}[0-9]{1,10}){1,8})'
     r'[ \t]*=[ \t]*(-?[0-9]{1,16})[ \t]*(元|人|份|件|张|位|个)(?![a-zA-Z0-9%％/])')
 _CONTEXT = re.compile(r'原式|误写|算错|错误|有误|写错|并非|不是|不应|不等于|不成立|不能用|假如算成|举例|约为|近似|四舍五入|[?？]')
+_CLOCK = r'((?:[01]?[0-9]|2[0-3])[:：][0-5][0-9])'
+_ELAPSED = re.compile(
+    r'从[ \t]*' + _CLOCK + r'[ \t]*(?:占到|到|至)[ \t]*(?:最早[ \t]*)?' + _CLOCK
+    + r'[ \t]*[，,]?[ \t]*(?:全程|总时长|历时|耗时|用时)?(?:为|共计|共|合计)?'
+    r'(至少|最少|至多|最多)?[ \t]*([0-9]{1,4})[ \t]*分钟(?=[ \t]*(?:$|[，,]))')
+_OTHER_CLOCK = re.compile(r'跨(?:日|天|夜)|次日|翌日|第二天|隔天|明天|时区|当地|夏令|时差|扣除|不计|不含|不算|分摊|休息|约|大概|左右')
 _QUOTES = re.compile(r'‘[^’\n]*’|`[^`\n]*`')
 
 
@@ -91,14 +97,35 @@ def checked_expressions(raw):
     return verified
 
 
+def _elapsed_warning(clause):
+    """A stated span between two clock readings, never a reconstructed schedule."""
+    def minutes(clock):
+        hour, minute = re.split('[:：]', clock)
+        return int(hour) * 60 + int(minute)
+
+    if _OTHER_CLOCK.search(clause):
+        return ''
+    for start, end, bound, number in _ELAPSED.findall(clause):
+        elapsed = minutes(end) - minutes(start)
+        reported = int(number)
+        if elapsed <= 0 or elapsed == reported:
+            continue
+        if bound in ('至少', '最少') and elapsed > reported or bound in ('至多', '最多') and elapsed < reported:
+            continue
+        return f'按同一天的时刻计算，从 {start} 到 {end} 相隔 {elapsed} 分钟，请核对文中的“{bound}{number}分钟”。'
+    return ''
+
+
 def arithmetic_warning(text):
     """Identify an exact mismatch, without assuming the expression is applicable."""
-    if not isinstance(text, str) or ('=' not in text and '＝' not in text):
+    if not isinstance(text, str) or ('=' not in text and '＝' not in text and '分钟' not in text):
         return ''
     plain = _QUOTES.sub(' ', unquoted_request(text)).translate(_SYMBOLS)
     for clause in re.split(r'[。;；!\n！]', plain):
         if _CONTEXT.search(clause):
             continue
+        if '分钟' in clause and (warning := _elapsed_warning(clause)):
+            return warning
         for match in _TOTAL.finditer(clause):
             expression, reported, unit = match.groups()
             prefix = clause[:match.start()].rstrip()

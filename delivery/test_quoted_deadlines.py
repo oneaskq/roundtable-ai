@@ -3,7 +3,7 @@ from unittest.mock import patch
 
 from django.test import SimpleTestCase
 
-from .decision_review import deadline_source_texts, guard_public_deadlines, guard_quoted_deadlines
+from .decision_review import deadline_source_texts, draft_deadlines_supported, guard_public_deadlines, guard_quoted_deadlines
 from .decision_team_engine import make_state, run_decision
 from .test_decision_team import connections, fixture
 
@@ -13,6 +13,26 @@ GOAL = '乙表示周三前可以免费取消，具体几点没说。甲可以同
 
 
 class QuotedDeadlineTests(SimpleTestCase):
+    def test_an_unambiguous_shift_in_forecast_period_pauses_copy_without_changing_user_facts(self):
+        original = '下月预计 1000 单，简单 200 单，复杂 800 单。'
+        draft = '按下周预计200单简单、800单复杂估算，建议先试乙。'
+        value = {'recommendation': '考虑先试乙。', 'sendable_text': draft,
+                 'next_steps': ['可原样发送：' + draft, '跟踪解决率。'], 'evidence': [{'quote': original}]}
+        self.assertTrue(guard_public_deadlines(value, [original]))
+        self.assertNotIn('sendable_text', value)
+        self.assertNotIn(draft, str(value))
+        self.assertIn('下月', value['next_steps'][-1])
+        self.assertIn('下周', value['next_steps'][-1])
+        self.assertEqual(value['evidence'], [{'quote': original}])
+        self.assertEqual(value['next_steps'][0], '跟踪解决率。')
+        self.assertFalse(guard_public_deadlines(value, [original]))
+        self.assertFalse(draft_deadlines_supported(draft, [original]))
+        for sentence in (draft.replace('下周', '下个月'), draft.replace('800单', '800人'),
+                         '下周预计接到200单。', '建议改为下周预计完成200单、800单。',
+                         '如果下周预计200单简单、800单复杂，也试乙吗？', '示例“' + draft + '”'):
+            self.assertTrue(draft_deadlines_supported(sentence, [original]), sentence)
+        self.assertTrue(draft_deadlines_supported(draft, [original, '预计下星期有200单和800单。']))
+
     def test_real_must_receive_time_and_separate_pickup_clause_are_not_invented_deadlines(self):
         sources = ['周五早上活动，周四晚上必须拿到。', '甲店写的是周五下午才能取，乙店没变。']
         text = '用户更正“甲店写的是周五下午才能取”，而硬截止是“周四晚上必须拿到”。'

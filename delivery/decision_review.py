@@ -147,9 +147,40 @@ def guard_quoted_deadlines(text, source_texts, *, sources_complete=True):
     return _QUOTED_TIME.sub(qualify, text)
 
 
+_PERIOD = r'下(?:个)?(?:星期|月|季度)|(?:下|本)(?:周|月|季度)|明年|今年|明天|今天'
+_FORECAST = re.compile(rf'({_PERIOD})(?:预计|预估|计划)|(?:预计|预估)({_PERIOD})')
+_COUNT_WITH_UNIT = re.compile(r'(?<![\d.,])\d{1,8}(?:单|件|人|位|份|张|台|册|本|场|箱|次|套|个)(?![/／])')
+
+
+def _forecasts(text):
+    from .decision_questions import unquoted_request
+    for line in re.split(r'[。；;！!\n]', unquoted_request(text)):
+        if _PROPOSAL.search(line) or re.search(r'[?？]|举例|改为|作废|撤回|并非|不是', line):
+            continue
+        sentence = re.sub(r'[ \t]+', '', line)
+        hits = list(_FORECAST.finditer(sentence))
+        if len(hits) != 1:
+            continue
+        hit = hits[0]
+        period = (hit[1] or hit[2]).replace('个', '').replace('星期', '周')
+        counts = set(_COUNT_WITH_UNIT.findall(sentence[hit.end():hit.end()+100]))
+        if len(counts) >= 2:
+            yield period, counts
+
+
+def _forecast_warning(draft, sources):
+    """A matching set of several quantities warrants a check, never an automatic date edit."""
+    for period, counts in _forecasts(draft):
+        related = {when for text in sources for when, original in _forecasts(text) if len(original & counts) >= 2}
+        if len(related) == 1 and period not in related:
+            return f'相同的预计数量在资料里对应“{related.pop()}”，拟稿里写的是“{period}”。请先核对时间再转发。'
+    return ''
+
+
 def draft_deadlines_supported(text, source_texts):
     """A private qualification belongs in the advice, never in a message to the recipient."""
-    return _NEEDS_DATE not in text and text == guard_quoted_deadlines(text, source_texts)
+    return (_NEEDS_DATE not in text and text == guard_quoted_deadlines(text, source_texts)
+            and not _forecast_warning(text, source_texts))
 
 
 def guard_public_deadlines(value, source_texts):
@@ -179,6 +210,12 @@ def guard_public_deadlines(value, source_texts):
     draft = value.get('sendable_text')
     if isinstance(draft, str) and not draft_deadlines_supported(draft, source_texts):
         del value['sendable_text']
+        if 'recommendation' in value and (warning := _forecast_warning(draft, source_texts)):
+            steps = value.setdefault('next_steps', [])
+            if isinstance(steps, list) and len(steps) <= 12 and all(isinstance(s, str) for s in steps):
+                steps[:] = [s for s in steps if s.strip().removeprefix('可原样发送：').strip() != draft.strip()]
+                if len(steps) < 12 and warning not in steps:
+                    steps.append(warning)
         changed = True
     return changed
 

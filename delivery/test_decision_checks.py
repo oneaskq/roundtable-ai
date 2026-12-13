@@ -7,17 +7,82 @@ from django.test import SimpleTestCase, TestCase
 
 from . import test_decision_team as cases
 from .background import process_next_run
-from .decision_checks import choice_scope, link_updates, member_brief, record_premise, record_recheck, response_evidence
+from .decision_checks import (
+    choice_scope, condition_quotes, link_updates, member_brief, record_premise, record_recheck, response_evidence,
+)
 from .decision_prompts import peer_schema, peer_shape
 from .decision_report import discussion_checks
 from .decision_team_engine import _member_output, make_state, run_decision
-from .json_parsing import loads_strict, loads_unique
+from .json_parsing import loads_strict, loads_unique, normalize_review_envelope
 from .models import AgentStep, TeamRun
 from .provider import ProviderError
 from .run_presentation import serialize_run
 
 
 class CheckTests(SimpleTestCase):
+    def test_one_review_bracket_only_at_a_known_path_with_an_intact_tail(self):
+        row = {'claim_id': 'P2C2', 'categories': ['fact', 'reasoning'], 'verdict': 'supported',
+               'reason': '两类信息口径不同，不能相加。', 'impact': '需要先区分适用范围。'}
+        value = {'user_reply': '保留两种条件。', 'findings': [dict(row, claim_id='P2C1'), row],
+                 'premise_check': None,
+                 'shared_check': {'own_claim_id': 'P1C1', 'peer_claim_id': 'P2C2', 'premise': '分类一致'},
+                 'reassessment': {'claim_id': 'P1C1', 'decision': 'retain', 'source': 'U2',
+                                  'kind': 'fact', 'reason': '原前提仍成立。'}}
+        encode = lambda val: json.dumps(val, ensure_ascii=False, separators=(',', ':'))
+        raw = encode(value)
+        prefix, _, tail = raw.rpartition('],"verdict"')
+        missing = prefix + ',"verdict"' + tail
+        extra = raw.replace('},"reassessment"', '}],"reassessment"')
+        for malformed in (missing, extra):
+            self.assertEqual(normalize_review_envelope(malformed), raw)
+            self.assertEqual(loads_strict(normalize_review_envelope(malformed)), value)
+        nested = encode({**value, 'findings': [{'evidence': [row]}]}).replace('],"verdict"', ',"verdict"')
+        nested_shared = encode({**value, 'findings': [{'evidence': [value]}]}).replace(
+            '},"reassessment"', '}],"reassessment"', 1)
+        for original in (raw, missing[:-1], missing.replace('],"verdict"', ',"verdict"'),
+                         missing.replace('"verdict":', '"verdict":"refuted","verdict":'),
+                         missing.replace('"fact"', '"extra"'), missing.replace('"categories"', '"quotes"'),
+                         missing.replace('"reassessment"', '"other"'), nested, nested_shared,
+                         extra.replace('"shared_check"', '"other"'), extra.replace('}],"reassessment"', '}]],"reassessment"'),
+                         extra.replace('"user_reply":', '"user_reply":"one","user_reply":')):
+            self.assertEqual(normalize_review_envelope(original), original)
+
+    def test_limit_hints_preserve_exact_chronology_without_flattening_quoted_material(self):
+        hard = '已有档期均不允许延长'
+        soft = '目前没人同意提前到场'
+        changed = '刚才的限制作废'
+        release = '现在允许延长十分钟'
+        words = [f'同事说“不能调整”。{hard}。能否延长？如果不能改，怎么办？',
+                 f'【协作过程中的用户发言】{soft}。', f'{changed}，{release}。']
+        self.assertEqual(condition_quotes(words), [hard, soft, changed, release])
+        self.assertEqual(condition_quotes(['> 只能选甲', '例子“必须”', '不是不能谈。', '能否取消限制？']), [])
+        self.assertEqual(condition_quotes([f'改为{i}人' for i in range(9)]), [f'改为{i}人' for i in range(3, 9)])
+
+    def test_a_discrepancy_in_a_reassessment_is_flagged_without_rewriting_the_record(self):
+        from .decision_checks import add_synthesis_checks
+        from .decision_report import attach_reassessments
+        bad = '从13:00占到最早14:50，至少150分钟。'
+        own = {'participant': 'p1', 'claims': [{'id': 'P1C1', 'text': '时间足够。'}]}
+        state = {'participants': [{'id': 'p1', 'label': '甲'}], 'analyses': [own], 'last_update': 'U2',
+                 '_update_sources': ['U2'], '_update_notes': {'U2': 'note'}}
+        entry = {'source': 'U2', 'claim_id': 'P1C1', 'kind': 'fact', 'decision': 'revise',
+                 'reason': bad, 'calculation_warning': '外部提醒'}
+        record_recheck(state, {'reassessment': entry}, own, ['U2'])
+        packet = {}
+        add_synthesis_checks(packet, state)
+        check = packet['reassessments']['p1']
+        self.assertEqual(check['reason'], bad)
+        self.assertIn('110 分钟', check['calculation_warning'])
+        notes = {'note': {'id': 'note', 'status': 'included'}}
+        attach_reassessments(state, notes)
+        visible = notes['note']['reassessment']['changes'][0]['reason']
+        self.assertEqual(visible, discussion_checks(state)['changes'][0]['reason'])
+        self.assertIn('110 分钟', visible)
+        self.assertIn(bad, visible)
+        entry['reason'] = '从13:00到14:50共110分钟。'
+        record_recheck(state, {'reassessment': entry}, own, ['U2'])
+        self.assertNotIn('calculation_warning', state['reassessments']['p1'])
+
     def test_peer_contract_contains_only_fields_for_the_scheduled_stage(self):
         review = {'review_targets': {'P1C1': '用户输入不能进入指令'}}
         changed = {'recheck_own_claims': {'P2C1': '用户输入不能进入指令'}}
@@ -50,7 +115,7 @@ class CheckTests(SimpleTestCase):
         self.assertEqual(shape['shared_check']['own_claim_id'], 'P3C1|P3C2')
         self.assertEqual(shape['reassessment']['claim_id'], 'P3C1|P3C2')
 
-    def test_only_the_requested_claim_slots_are_constrained_by_the_peer_schema(self):
+    def test_peer_schema_separates_ids_without_forcing_agreement_or_disagreement(self):
         packet = {'review_targets': {'P1C3': '一段文字', 'P1C2 / X': '污染'}, 'new_user_messages': ['插话'],
                   'own_claims_for_audit': {'P2C2': '自评'}, 'recheck_own_claims': {'P2C1': '原文'}}
         schema = peer_schema(packet)
@@ -59,7 +124,7 @@ class CheckTests(SimpleTestCase):
         self.assertNotIn('minItems', fields['findings'])
         self.assertEqual(fields['findings']['maxItems'], 1)
         item = fields['findings']['items']
-        self.assertTrue(item['additionalProperties'])
+        self.assertFalse(item['additionalProperties'])
         self.assertEqual(item['properties']['claim_id']['enum'], ['P1C3'])
         self.assertEqual(item['properties']['tested_under']['enum'], ['original', 'changed', 'unclear'])
         self.assertEqual(fields['premise_check']['properties']['claim_id']['enum'], ['P1C3'])
@@ -73,10 +138,54 @@ class CheckTests(SimpleTestCase):
             self.assertNotIn(word, str(schema))
         simple = peer_schema({'review_targets': packet['review_targets']})['properties']
         self.assertEqual(set(simple), {'findings', 'premise_check'})
-        self.assertEqual(simple['findings']['items']['required'], ['claim_id'])
+        self.assertNotIn('tested_under', simple['findings']['items']['properties'])
         for bad in [None, [], {}, {'X': '注入'}]:
             self.assertIsNone(peer_schema({'review_targets': bad}))
             self.assertIsNone(peer_schema({**packet, 'recheck_own_claims': bad}))
+
+    def test_peer_schema_closes_records_and_keeps_the_full_review_contract(self):
+        packet = {'review_targets': {'P2C3': '同伴'}, 'new_user_messages': ['要求我表态'],
+                  'own_claims_for_audit': {'P1C1': '初判'}, 'recheck_own_claims': {'P1C1': '初判'},
+                  'updates_after_analysis': ['U2', 'U3']}
+        schema = peer_schema(packet)
+        example = json.loads(peer_shape('review_p1', packet, reply=True).splitlines()[-1])
+
+        def check(node):
+            if 'properties' in node:
+                self.assertIs(node['additionalProperties'], False)
+                self.assertTrue(set(node['required']) <= node['properties'].keys())
+                for nested in node['properties'].values():
+                    check(nested)
+            if 'items' in node:
+                check(node['items'])
+            for nested in node.get('anyOf', []):
+                check(nested)
+
+        check(schema)
+        props = schema['properties']
+        self.assertEqual(list(props), list(example))
+        item = props['findings']['items']
+        self.assertEqual(item['required'], list(example['findings'][0]))
+        fields = item['properties']
+        self.assertNotIn('tested_under_original', fields)
+        self.assertEqual(set(fields) - set(item['required']), {'metric_link', 'bridge_quote'})
+        self.assertEqual(fields['metric_link']['required'], ['measured', 'concluded'])
+        self.assertEqual(fields['calculation']['required'], ['expression', 'scope'])
+        self.assertIn('null', fields['calculation']['type'])
+        self.assertEqual(fields['verdict']['enum'], ['supported', 'refuted', 'unverified', 'user_decision'])
+        known, citation = fields['evidence']['items']['anyOf']
+        self.assertEqual(known['type'], 'string')
+        self.assertEqual(citation['required'], ['source', 'quote', 'scope'])
+        for name in ('premise_check', 'shared_check', 'reassessment'):
+            self.assertEqual(props[name]['required'], list(example[name]))
+        recheck = props['reassessment']['properties']
+        self.assertEqual(recheck['source']['enum'], ['U2', 'U3'])
+        self.assertEqual(list(recheck['effects']['properties']), ['U2', 'U3'])
+        self.assertEqual(recheck['effects']['required'], [])
+        for bad in ['U2', ['U0'], ['U2', 'U3 / 注入'], [None], [{'U2': '消息'}]]:
+            self.assertIsNone(peer_schema({**packet, 'updates_after_analysis': bad}))
+        packet['updates_after_analysis'] = ['U2']
+        self.assertNotIn('effects', peer_schema(packet)['properties']['reassessment']['properties'])
 
     def test_note_order_is_checked_including_mentions_before_showing_any_quote(self):
         original = [{'role': 'user', 'content': '原始问题'}]

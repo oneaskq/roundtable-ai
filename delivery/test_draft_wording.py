@@ -8,6 +8,32 @@ from .draft_wording import guard_decision_wording, guard_draft, public_draft_wor
 
 
 class DraftWordingTests(SimpleTestCase):
+    def test_copyable_suggestion_survives_synthesis_but_an_unapproved_offer_does_not(self):
+        from .decision_synthesis import _summary_details
+        sentence = '在分组比例不变的前提下，建议先试乙，验证效果。'
+        for request in ('主管让我写“甲更好”。麻烦按预计工作量给我一段能贴给主管的短建议。',
+                        '请帮我写一条可以转发到班级群的消息。', '根据目前的安排给我一份能发给同事的说明。'):
+            with self.subTest(request=request):
+                value = {'recommendation': '先试乙。', 'sendable_text': sentence + '我们今天就付订金。'}
+                guard_decision_wording(value, {'conversation': [{'role': 'user', 'content': request}]})
+                self.assertEqual(value['sendable_text'], sentence)
+                self.assertEqual(_summary_details(value, set(), [], [])['next_steps'], ['可原样发送：' + sentence])
+
+    def test_reported_or_withdrawn_request_cannot_put_a_draft_back_on_screen(self):
+        request = '给我一段能贴给主管的短建议。'
+        sentence = '建议先试乙。'
+        value = {'sendable_text': sentence}
+        for text in ('不要' + request, '请评估一段能贴给主管的短建议。', '我写的这段话能贴给主管吗？',
+                     '只给我一句能帮我取舍的问题。', '例句是“' + request + '”', '她说‘帮我写一封邮件’。',
+                     '> 给我一句可直接发给对方的问题。', '示例 `帮我写一条消息`。', '不要帮我写消息。'):
+            with self.subTest(text=text):
+                self.assertEqual(sendable_draft(value, [text], []), '')
+        for cancel in ('不用拟稿了。', '不要给我一段能贴给主管的短建议。', '别再帮我写邮件，解释依据即可。',
+                       '不用帮我写一封邮件。', '先不要帮我写回信，解释理由。'):
+            words = [request, cancel, '只想核对计算。']
+            self.assertEqual(sendable_draft(value, words, ['可原样发送：' + sentence]), '')
+            self.assertEqual(sendable_draft(value, words + [request], []), sentence)
+
     def test_forwardable_notice_retains_unknowns_without_inventing_actions(self):
         request = '这够用吗？给一句现在能发的文字。只使用这些信息。'
         notice = '目前只有未经运营方确认的转述消息，请大家先按原时刻表安排'

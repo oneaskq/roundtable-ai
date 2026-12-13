@@ -100,6 +100,18 @@ class OrderTests(SimpleTestCase):
 
 
 class TotalTests(SimpleTestCase):
+    def test_same_day_span_checks_both_bounds_and_does_not_plan_the_schedule(self):
+        self.assertIn('110 分钟', arithmetic_warning('从13:00占到最早14:50，至少150分钟，时间不够。'))
+        self.assertIn('45 分钟', arithmetic_warning('从 9：30 到 10：15，最多 40 分钟。'))
+        self.assertIn('75 分钟', arithmetic_warning('从8:55至10:10共85分钟。'))
+        for line in ('从13:00到14:50，至少90分钟。', '从13:00到14:50，最多120分钟。',
+                     '从13:00到14:50共110分钟。', '从13:00到14:50，扣除休息后共90分钟。',
+                     '从13:00到14:50，约100分钟。', '从23:30到01:00，至少120分钟。',
+                     '按两个当地时区，从11:00到14:00，历时120分钟。', '从9:70到10:40共50分钟。',
+                     '有人说“从13:00到14:50共150分钟”。', '从13:00到14:50共150分钟？',
+                     '从13:00到14:50，至少150分钟的节目放不下。', '从09:30到10:45，访谈35分钟。'):
+            self.assertFalse(arithmetic_warning(line), line)
+
     def test_exact_integer_totals_work_for_full_width_symbols_and_conditional_prices(self):
         for line in ('按批次，甲为28×23＋60＋23×23＋60＝1293元，乙为28×24＋23×24＝1196元。',
                      '如果单买，28 * 24 + 23 * 24 = 1196 元。'):

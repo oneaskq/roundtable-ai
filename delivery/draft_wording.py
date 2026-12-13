@@ -9,15 +9,27 @@ WORDING_GUIDANCE = (
     '核验他人的话术时也要核对这一点。'
 )
 SENDABLE_INSTRUCTION = (
-    '用户要可直接发给第三方的话时，可在 JSON 的独立字符串字段 sendable_text 给出一段纯正文，'
-    '不含引号、说明或“可原样发送”等前缀。只要一句问题时只给这一句。其余情况省略这个字段。'
+    '用户要可直接发、贴或转给第三方的话时，在 JSON 的独立字符串字段 sendable_text 给出可直接使用的正文，'
+    '不含引号、说明或“可原样发送”等前缀。逐字核对用户所说的时间范围，别把预测的周、月或季度写混。'
+    '只要一句问题时只给这一句。要求简短建议时只写建议、关键数字和必要条件。其余情况省略这个字段。'
     '页面会直接显示这段正文。建议、回应和报告都不要让用户去某个 JSON 字段查看。'
 )
 
-_DRAFT_REQUEST = re.compile(r'原样发|直接发给|可直接发|代写|帮我写.{0,12}(?:消息|回信|邮件)|怎么(?:开口|问对方)|给.{0,12}一句.{0,18}(?:问题|问话|发给)|单独.{0,8}复制')
+_DRAFT_REQUEST = re.compile(
+    r'原样发|直接发给|可直接发|代写|帮我写.{0,12}(?:消息|回信|邮件)|怎么(?:开口|问对方)|'
+    r'给.{0,12}一句.{0,18}(?:问对方|问话|发给)|单独.{0,8}复制')
 _SEND_REQUEST = re.compile(
     r'(?:^|[，,。！？!?；;\n])\s*(?:请|麻烦)?(?:帮我|替我)?(?:给我?|写|拟)(?:一|1)(?:句|段)'
     r'(?:现在|马上|当下)?(?:可(?:以)?|能)(?:直接|原样|马上)?(?:转发|发(?:送)?|发出)的(?:文字|话|通知|消息|文案|内容)')
+_RECIPIENT_REQUEST = re.compile(
+    r'(?:^|[，,。！？!?；;\n])\s*(?:请|麻烦)?(?:你)?(?:(?:按(?:照)?|根据|结合)[^，,。！？!?；;\n]{1,28}?)?'
+    r'(?:给我?|(?:帮我|替我)?(?:写|拟|起草))(?:一|1)(?:段|句|条|份|封)(?:现在|马上)?(?:可(?:以)?|能|方便)?'
+    r'(?:直接|原样)?(?:转发|粘贴|贴|发(?:送)?)(?:给|到)[^，,。！？!?；;\n]{1,16}?的'
+    r'(?:简短|短|正式|简要)?(?:建议|说明|文字|话|通知|消息|邮件|回复|文案)(?=$|[，,。！？!?；;\s])')
+_CANCEL_DRAFT = re.compile(
+    r'(?:不要|不必|不用|无需|别|取消)(?:再)?(?:替我|帮我)?'
+    r'(?:代写|拟稿|起草|写(?:这|一|1)?(?:封|份|段|句|条)?(?:话术|消息|邮件|回信|通知|文案|正文|回复|建议)|'
+    r'(?:给(?:我)?|写|拟)?(?:一[段句条份封])?(?:现在)?(?:可(?:以)?|能)?(?:原样|直接)?(?:发给|转发|贴给|发的))')
 # A separate, unsolicited promise at the end of an otherwise usable notice can
 # be removed without changing the supplied facts or creating a new commitment.
 _NOTIFICATION = re.compile(
@@ -93,14 +105,16 @@ def public_draft_wording(text, draft=''):
     return revised.strip() or draft
 
 
-def _requests_draft(turn):
-    if _DRAFT_REQUEST.search(turn):
-        return True
-    # A request to ask the user a question, or a quoted example, isn't a draft.
-    own = '\n'.join(line for line in turn.splitlines() if not line.lstrip().startswith('>'))
+def _draft_intent(turn):
+    """A quoted example or a request for a question to the user isn't a draft."""
     from .decision_questions import unquoted_request
-    request = unquoted_request(own)
-    return bool(_ASK_RECIPIENT.search(request) or _SEND_REQUEST.search(request))
+    request = re.sub(r'‘[^’\n]*’|`[^`\n]*`', ' ', unquoted_request(turn))
+    cancelled = list(_CANCEL_DRAFT.finditer(request))
+    if cancelled:
+        request = request[cancelled[-1].end():]
+    if any(pattern.search(request) for pattern in (_DRAFT_REQUEST, _ASK_RECIPIENT, _SEND_REQUEST, _RECIPIENT_REQUEST)):
+        return 'request'
+    return 'cancel' if cancelled else ''
 
 
 def requested_reply_question(request, draft):
@@ -126,16 +140,17 @@ def requested_reply_question(request, draft):
     return checked if checked == draft else ''
 
 
-def _draft_words(words):
+def _draft_context(words):
     # A new drafting task cannot inherit a concession made to a previous
     # recipient. Keep subsequent clarifications for the current draft.
-    start, had_request = 0, False
+    start, intent = 0, ''
     for index, turn in enumerate(words):
-        requested = _requests_draft(turn)
-        if _NEW_RECIPIENT.search(turn) or (had_request and requested):
+        current = _draft_intent(turn)
+        if _NEW_RECIPIENT.search(turn) or (intent and current):
             start = index
-        had_request = had_request or requested
-    return words[start:]
+            intent = ''
+        intent = current or intent
+    return words[start:], intent
 
 
 def _draft_label(text):
@@ -223,9 +238,9 @@ def _has_message(body):
 
 
 def guard_draft(text, packet):
-    words = _draft_words(_user_words(packet))
+    words, intent = _draft_context(_user_words(packet))
     label = _draft_label(text)
-    if not label and not any(_requests_draft(turn) for turn in words):
+    if not label and intent != 'request':
         return text
     prefix = text[:label.end()] if label else ''
     body = text[len(prefix):]
@@ -253,8 +268,10 @@ def sendable_draft(value, words, texts):
     For historical answers prefer an explicit label or self-contained draft.
     Never infer a draft from an evidence quotation or a substring of a report.
     """
-    words = _draft_words(words)
-    requested = any(_requests_draft(turn) for turn in words)
+    words, intent = _draft_context(words)
+    if intent == 'cancel':
+        return ''
+    requested = intent == 'request'
     explicit = value.get('sendable_text') if isinstance(value, dict) else None
     candidates = []
     if requested and isinstance(explicit, str) and 0 < len(explicit) <= 1200:

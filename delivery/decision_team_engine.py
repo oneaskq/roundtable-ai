@@ -21,6 +21,7 @@ from .action_claims import (
 from .connections import ProviderConnection
 from .decision_checks import (
     choice_scope,
+    condition_quotes,
     link_updates,
     member_brief,
     needs_recheck,
@@ -230,6 +231,10 @@ def _call(stage, label, connection, packet, instruction, before_step, after_step
         instruction = prompts.ONE_ORDER + '\n' + instruction
     if 'answer_for_review' in packet:
         instruction += prompts.ANSWER_REVIEW
+    # Deliver an outgoing message in a direct reply or in the checked final
+    # synthesis. A reviewer is checking a claim and has a separate JSON shape.
+    if stage in ('clarifier', 'synthesizer') or stage.startswith(('quick_', 'mention_')):
+        instruction += '\n' + prompts.SENDABLE_INSTRUCTION
     encoded = _json(packet)
     if stage.startswith('review_') and len(encoded) > MAX_PACKET_CHARS:
         # At the limit keep the original sources, peer claims and user messages.
@@ -527,9 +532,12 @@ class _Discussion:
     def _scope(self):
         statements = _round_user_statements(self.goal, self.public, self.state, min(len(self.original), len(self.public)))
         order = single_order_quote(statements)
+        conditions = condition_quotes(statements)
         if self.state.get('brief_user_confirmed', True):
             statements.append(self.state['brief'].get('constraints', ''))
         scope = choice_scope(statements, sources_only=self.state.get('round_sources_only'))
+        if conditions:
+            scope['condition_quotes'] = conditions
         if order:
             scope['single_order_quote'] = order
         return scope

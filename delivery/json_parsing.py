@@ -121,8 +121,46 @@ def normalize_reassessment_group(raw, *, accept):
         return raw
 
 
+_UNCLOSED_CATEGORIES = re.compile(
+    r'"categories"\s*:\s*\[\s*"(?:fact|reasoning|preference|information)"'
+    r'(?:\s*,\s*"(?:fact|reasoning|preference|information)"){0,3}\s*(?P<comma>,)\s*"verdict"\s*$')
+
+
+def _review_bracket(raw, pos):
+    """Only fix a bracket at the decoder's exact error, in a known direct field."""
+    if raw[pos:pos + 1] == ':' and (match := _UNCLOSED_CATEGORIES.search(raw, 0, pos)):
+        comma = match.start('comma')
+        # Closing just this prefix proves the path is findings[i].categories,
+        # not a lookalike key inside another field or a quoted excerpt.
+        head = loads_strict(raw[:comma] + ']}]}')
+        if not isinstance(head, dict) or next(reversed(head), None) != 'findings':
+            return raw
+        rows = head['findings']
+        if not isinstance(rows, list) or not rows or not isinstance(rows[-1], dict):
+            return raw
+        if next(reversed(rows[-1]), None) != 'categories' or not rows[-1].get('claim_id'):
+            return raw
+        candidate = raw[:comma] + ']' + raw[comma:]
+    elif re.match(r'\]\s*,\s*"reassessment"\s*:\s*\{', raw[pos:]):
+        # A complete shared check is an object, never an array.
+        head = loads_strict(raw[:pos] + '}')
+        if (not isinstance(head, dict) or next(reversed(head), None) != 'shared_check'
+                or not isinstance(head['shared_check'], dict) or not head['shared_check'].get('own_claim_id')
+                or not head['shared_check'].get('peer_claim_id')):
+            return raw
+        candidate = raw[:pos] + raw[pos + 1:]
+    else:
+        return raw
+    value = loads_strict(candidate)
+    if not isinstance(value, dict) or not isinstance(value.get('findings'), list) or not isinstance(value.get('reassessment'), dict):
+        return raw
+    if not value['reassessment'].get('reason') or not value['reassessment'].get('claim_id'):
+        return raw
+    return candidate
+
+
 def normalize_review_envelope(raw):
-    """Accept one misplaced array delimiter before a separate premise check.
+    """Accept only narrowly identified array delimiter mistakes.
 
     Some providers close the findings list twice, leaving one object open
     before the first bracket. Only move that closing brace and bracket when
@@ -140,7 +178,10 @@ def normalize_review_envelope(raw):
     else:
         return raw
     if not re.match(r'\]\s*,\s*"premise_check"\s*:', raw[pos:]) or not raw[:pos].rstrip().endswith('}'):
-        return raw
+        try:
+            return _review_bracket(raw, pos)
+        except (ValueError, TypeError, RecursionError):
+            return raw
     tail = re.search(r'\]\s*\}\s*$', raw)
     if not tail or tail.start() <= pos:
         return raw

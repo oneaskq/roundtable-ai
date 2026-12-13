@@ -2,6 +2,7 @@
 
 Official protocols checked on 2026-10-26:
 https://api-docs.deepseek.com/api/create-chat-completion/
+https://api-docs.deepseek.com/guides/json_mode/
 https://api-docs.deepseek.com/api/list-models/
 https://platform.kimi.com/docs/api/list-models
 https://platform.kimi.com/docs/api/models-overview
@@ -643,6 +644,11 @@ def generate_reply(messages, connection=None, *, max_output_tokens=None, system_
             response_format = {'type': 'json_schema', 'json_schema': {
                 'name': 'peer_review', 'strict': True, 'schema': decision_schema,
             }}
+    elif (decision_json and decision_schema and connection.provider == 'deepseek'
+          and connection.model == 'deepseek-flash' and not _deepseek_thinking_enabled(connection)):
+        # JSON Output checks the envelope only. Keep the peer validators and
+        # the normal failure path for blank, conflicting or truncated responses.
+        response_format = {'type': 'json_object'}
     payload = _payload(connection, prepared, max_output_tokens, fast_reasoning=fast_reasoning)
     if response_format:
         payload['response_format'] = response_format

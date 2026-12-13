@@ -161,9 +161,10 @@ def synthesis_request(state, reviewed, original, public, discussion, source_map,
     summary_prompt = prompts.SYNTHESIS
     if state.get('discussion_mode') == 'deep':
         summary_prompt += prompts.DEEP_SYNTHESIS
-    if any(item.get('calculation_warning') for item in state['final_opinions']):
-        summary_prompt += ('\n成员意见中的 calculation_warning 来自程序复算。先按 conversation 里的实际约束确定数量、'
-                           '口径和适用方案，再重算总量与差额。不要沿用错误总价、差额或从它们衍生的条件和待办。'
+    revisions = (row for check in current_rechecks(state).values() for row in rechecked_claims(check))
+    if any(item.get('calculation_warning') for item in (*state['final_opinions'], *revisions)):
+        summary_prompt += ('\n成员意见和复评中的 calculation_warning 来自程序复算。先按 conversation 里的实际约束确定数量、'
+                           '口径和适用方案，再重算总量与差额。不要沿用错误时长、总价、差额或从它们衍生的条件和待办。'
                            '算式算对也不代表前提成立。逐项排除重复计数和违反已明确要求的备选方案。')
     if has_updates:
         summary_prompt += ('\n将 brief 的每项假设、未知项和补问与用户后续发言对照。仍会影响判断且尚未回答的部分'

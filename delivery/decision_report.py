@@ -3,7 +3,7 @@
 import re
 
 from .decision_checks import (
-    current_premises, current_rechecks, current_shared_checks, rechecked_claims, update_coverage,
+    checked_reason, current_premises, current_rechecks, current_shared_checks, rechecked_claims, update_coverage,
 )
 from .decision_questions import unique_open_questions
 from .provider import ProviderError
@@ -90,7 +90,7 @@ def attach_reassessments(state, notes):
                     label = '影响'
                 elif 'by_claim' in check:
                     label = '逐项复评'
-                    effect = '　'.join(f"{_CHANGE_LABELS[c['decision']]} · {c['reason']}" for c in check['by_claim'])
+                    effect = '　'.join(f"{_CHANGE_LABELS[c['decision']]} · {checked_reason(c)}" for c in check['by_claim'])
                 else:
                     label = _CHANGE_LABELS[check['decision']]
                 changes.append({'by': name, 'reason': _check_wording(effect, people, updates), 'label': label})
@@ -131,7 +131,7 @@ def discussion_checks(state, notes=None):
                 changes.append({'by': name, 'claim': claims[item['claim_id']]['text'],
                                 'label': _CHANGE_LABELS[item['decision']],
                                 'number': revision['update_number'],
-                                'reason': _check_wording(item['reason'], people, updates)})
+                                'reason': _check_wording(checked_reason(item), people, updates)})
                 if 'by_claim' in revision:
                     changes[-1]['member_id'] = member
                 if note_id and notes and note_id in notes:

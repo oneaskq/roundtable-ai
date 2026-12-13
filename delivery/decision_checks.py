@@ -6,6 +6,7 @@ supply an author, resurrect another round's claim, or assert that a peer agreed.
 import re
 
 from . import decision_prompts as prompts
+from .decision_arithmetic import arithmetic_warning
 from .decision_questions import unquoted_request
 from .json_parsing import normalize_reassessment_group
 
@@ -21,6 +22,27 @@ _CHOICE_LIMIT = re.compile(
 _REPORTED_OR_NEGATED = re.compile(
     r'不要只|不用只|不必只|没有要求|不限制|并非|不是|不想只|是否|能否|别人说|有人说|他说|她说|不只|不要求|不一定'
     r'|(?:do not|don.t|not) only\b', re.I)
+_CONDITION = re.compile(
+    r'不得|不能|不许|不可(?:以)?|不允许|禁止|必须|只能|仅限|不接受|不提供|'
+    r'不再|撤销|撤回|作废|取消限制|更正|放宽|改为|改成|现在允许|现在可以|'
+    r'(?:还没|尚未|没有|没人|已经|已)(?:有|人)?(?:答应|同意|批准|允许)')
+
+
+def condition_quotes(statements):
+    """Surface possible limits and subsequent changes in order, never as commands."""
+    quotes = []
+    for turn in statements:
+        own = re.sub(r'^【协作过程中的用户发言[^】]*】\s*', '', unquoted_request(turn))
+        for part in re.split(r'[，,。；;！!\n]', own):
+            text = part.strip()
+            if (not 2 <= len(text) <= 100 or not _CONDITION.search(text) or text not in turn
+                    or _REPORTED_OR_NEGATED.search(text) or re.search(r'[?？]|假设|假如|如果|举例|例如', text)):
+                continue
+            if text in quotes:
+                quotes.remove(text)
+            quotes.append(text)
+            quotes = quotes[-6:]
+    return quotes
 
 
 def choice_scope(statements, *, sources_only):
@@ -158,6 +180,13 @@ def current_rechecks(state):
             and (check.get('source', fallback) == latest or latest in check.get('effects', {}))}
 
 
+def checked_reason(row):
+    reason = row['reason']
+    if warning := row.get('calculation_warning'):
+        return f'{reason}　程序复核提醒　{warning}'
+    return reason
+
+
 def update_coverage(state):
     """A turn was visible to a member and a turn has a recorded effect are separate facts."""
     checks = {member: check for member, check in state.get('reassessments', {}).items()
@@ -167,7 +196,7 @@ def update_coverage(state):
         effects = {}
         for member, check in checks.items():
             if source == check['source']:
-                effects[member] = '　'.join(row['reason'] for row in rechecked_claims(check))
+                effects[member] = '　'.join(checked_reason(row) for row in rechecked_claims(check))
             elif source in check.get('effects', {}):
                 effects[member] = check['effects'][source]
         result.append({'source': source, 'number': index, 'effects': effects})
@@ -239,6 +268,11 @@ def record_recheck(state, value, own, updates):
         check = _rechecked_claim(item, claim_ids, updates)
     if not check:
         return
+    # Never accept model-supplied warnings. Keep the member's words intact
+    # and attach our own recalculation only after validating the whole group.
+    for row in rechecked_claims(check):
+        if warning := arithmetic_warning(row['reason']):
+            row['calculation_warning'] = warning
     source = check['source']
     effects = item.get('effects') if isinstance(item, dict) else None
     checked = {}

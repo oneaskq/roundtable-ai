@@ -331,6 +331,29 @@ class ProviderTransportTests(SimpleTestCase):
             generate_reply(self.messages, qwen, decision_schema=schema)
         self.opener.assert_not_called()
 
+    def test_deepseek_flash_requests_json_only_for_non_thinking_peer_checks(self):
+        flash = replace(self.connection, provider='deepseek', model='deepseek-flash', reasoning_effort='')
+        options = {'system_instruction': '输出 JSON 对象。', 'decision_json': True}
+        peer = {**options, 'decision_schema': {'type': 'object'}}
+        body = '{"findings":[],"premise_check":null}'
+        self.set_response({'choices': [{'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': body}}]})
+        result = generate_reply(self.messages, flash, **peer)
+        self.assertEqual(result, body)
+        self.assertEqual(self.payload()['response_format'], {'type': 'json_object'})
+        self.assertEqual(result.response_format, self.payload()['response_format'])
+        self.assertEqual(self.payload()['thinking'], {'type': 'disabled'})
+        for selected, params in ((flash, options), (flash, {}), (replace(flash, model='other'), peer),
+                                 (replace(flash, reasoning_effort='low'), peer)):
+            generate_reply(self.messages, selected, **params)
+            self.assertNotIn('response_format', self.payload())
+        for reason, content in (('stop', '   '), ('length', body), ('length', '{"findings":[')):
+            self.opener.reset_mock()
+            self.set_response({'choices': [{'finish_reason': reason,
+                                            'message': {'role': 'assistant', 'content': content}}]})
+            with self.assertRaises(ProviderError):
+                generate_reply(self.messages, flash, **peer)
+            self.assertEqual(self.opener.return_value.open.call_count, 1)
+
     def test_bailian_decision_json_is_explicit_and_does_not_unwrap_a_hanzi_answer(self):
         qwen = ProviderConnection('qwen', 'qwen3.7-plus', 'synthetic-qwen-key', 'cn-beijing', 'low', 'bailian')
         content = '{"answer":"保留整个对象","claims":[]}'
