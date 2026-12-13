@@ -19,17 +19,17 @@ _DRAFT_REQUEST = re.compile(
     r'原样发|直接发给|可直接发|代写|帮我写.{0,12}(?:消息|回信|邮件)|怎么(?:开口|问对方)|'
     r'给.{0,12}一句.{0,18}(?:问对方|问话|发给)|单独.{0,8}复制')
 _SEND_REQUEST = re.compile(
-    r'(?:^|[，,。！？!?；;\n])\s*(?:请|麻烦)?(?:帮我|替我)?(?:给我?|写|拟)(?:一|1)(?:句|段)'
+    r'(?:^|[，,。！？!?；;\n])\s*(?:请|麻烦)?(?:帮我|替我)?(?:给我?|写|拟)(?:一|1)(?:句|小?段)'
     r'(?:现在|马上|当下)?(?:可(?:以)?|能)(?:直接|原样|马上)?(?:转发|发(?:送)?|发出)的(?:文字|话|通知|消息|文案|内容)')
 _RECIPIENT_REQUEST = re.compile(
     r'(?:^|[，,。！？!?；;\n])\s*(?:请|麻烦)?(?:你)?(?:(?:按(?:照)?|根据|结合)[^，,。！？!?；;\n]{1,28}?)?'
-    r'(?:给我?|(?:帮我|替我)?(?:写|拟|起草))(?:一|1)(?:段|句|条|份|封)(?:现在|马上)?(?:可(?:以)?|能|方便)?'
+    r'(?:给我?|(?:帮我|替我)?(?:写|拟|起草))(?:一|1)(?:小?段|句|条|份|封)(?:现在|马上)?(?:可(?:以)?|能|方便)?'
     r'(?:直接|原样)?(?:转发|粘贴|贴|发(?:送)?)(?:给|到)[^，,。！？!?；;\n]{1,16}?的'
     r'(?:简短|短|正式|简要)?(?:建议|说明|文字|话|通知|消息|邮件|回复|文案)(?=$|[，,。！？!?；;\s])')
 _CANCEL_DRAFT = re.compile(
     r'(?:不要|不必|不用|无需|别|取消)(?:再)?(?:替我|帮我)?'
-    r'(?:代写|拟稿|起草|写(?:这|一|1)?(?:封|份|段|句|条)?(?:话术|消息|邮件|回信|通知|文案|正文|回复|建议)|'
-    r'(?:给(?:我)?|写|拟)?(?:一[段句条份封])?(?:现在)?(?:可(?:以)?|能)?(?:原样|直接)?(?:发给|转发|贴给|发的))')
+    r'(?:代写|拟稿|起草|写(?:这|一|1)?(?:封|份|小?段|句|条)?(?:话术|消息|邮件|回信|通知|文案|正文|回复|建议)|'
+    r'(?:给(?:我)?|写|拟)?(?:[一1](?:小?段|[句条份封]))?(?:现在)?(?:可(?:以)?|能)?(?:原样|直接)?(?:发给|转发|贴给|发的))')
 # A separate, unsolicited promise at the end of an otherwise usable notice can
 # be removed without changing the supplied facts or creating a new commitment.
 _NOTIFICATION = re.compile(
@@ -39,6 +39,9 @@ _TRAILING_NOTICE = re.compile(r'[，,](?P<notice>' + _NOTIFICATION.pattern + r')
 _IN_PROGRESS = re.compile(
     r'^(?:我(?:们|方)?|本[\u4e00-\u9fff]{1,6}|[\u4e00-\u9fff]{0,8}(?:社区|园区|公司|团队|主办方|负责人))?'
     r'(?:正在|已经|已)(?:(?:向|跟|和|与)[\u4e00-\u9fff]{1,18}?)?(?P<action>核实|确认|查证|联系|沟通)')
+_FOLLOW_UP = re.compile(
+    r'(?:确认后|之后|接下来|后续(?:的事|事宜|安排)?|剩下的事)?(?:由|交给)?我(?:们|方)?'
+    r'(?:会|将|来|再|负责|另行|及时|尽快|自行|继续|单独){0,4}(?P<action>处理|跟进|落实|办理|安排|协调|对接)')
 _ASK_RECIPIENT = re.compile(
     r'(?:^|[，,。！？!?；;\n])\s*(?:请|麻烦)?(?:帮我|替我)?(?:用|写|拟|给我)[一两二12]句话?[，, ]*'
     r'(?:问(?:一下|问)?|询问|向|跟)(?!我|你|自己|题)(?:对方|[^\s，。！？；,!?;]{1,10}(?:方|店|老师|同事|同学|负责人|客服|经理))')
@@ -198,7 +201,7 @@ def _authorized(statement, whole_sentence, actions, words):
 def _unsupported(sentence, words):
     for clause in _CLAUSES.findall(sentence):
         statement = clause.strip(_PUNCTUATION)
-        progress = _IN_PROGRESS.match(statement)
+        progress = _IN_PROGRESS.match(statement) or _FOLLOW_UP.fullmatch(statement)
         if (progress or _NOTIFICATION.fullmatch(statement)) and not (
                 clause.endswith(('?', '？')) or _ASK.search(statement)
                 or _authorized(statement, sentence, [progress['action']] if progress else ['通知', '告知', '回复', '联系'], words)):

@@ -8,6 +8,48 @@ from .draft_wording import guard_decision_wording, guard_draft, public_draft_wor
 
 
 class DraftWordingTests(SimpleTestCase):
+    def test_one_short_paragraph_is_a_brief_delivery_without_a_new_promise(self):
+        from .decision_questions import requests_short_answer, requests_short_paragraph
+        recommendation = '两班都达标，周三省270元，建议选周三。'
+        request = '按原先定的规则，给我一小段能直接发给他的话，写清人数。'
+        for text in (request, '请帮我写一小段能转发给同事的说明。', '给我1小段可以直接发的文字。'):
+            self.assertTrue(requests_short_paragraph(text))
+            self.assertTrue(requests_short_answer(text))
+            for ending in ('人选周三班后，我另行处理。', '后续由我负责跟进。', '如果确认，我们会尽快安排。'):
+                value = {'sendable_text': recommendation + ending}
+                self.assertEqual(sendable_draft(value, [text], []), recommendation)
+        for text in ('他说“给我一小段话”。', '不要给我一小段能直接发给他的话。',
+                     '给我一小段话，然后详细分析。', '请解释我写的一小段话。', '给我一小段代码。'):
+            self.assertFalse(requests_short_answer(text), text)
+        cancel = '不用给我一小段能直接发给他的话。'
+        self.assertFalse(sendable_draft({'sendable_text': recommendation}, [request, cancel], []))
+
+    def test_follow_up_needs_an_explicit_offer_with_conditions_intact(self):
+        words = ['帮我写一封邮件。']
+        offer = '我另行处理。'
+        conditional = '等负责人确认后，' + offer
+        for text in ('是否由我另行处理？', '我不会另行处理。', '请问后续由谁跟进？', '负责人说他会处理。'):
+            self.assertEqual(sendable_draft({'sendable_text': text}, words, []), text)
+        self.assertEqual(sendable_draft({'sendable_text': offer}, words + [offer], []), offer)
+        self.assertFalse(sendable_draft({'sendable_text': offer}, words + [conditional], []))
+        self.assertEqual(sendable_draft({'sendable_text': conditional}, words + [conditional], []), conditional)
+        self.assertFalse(sendable_draft({'sendable_text': offer}, words + [offer, '撤回之前的承诺。'], []))
+        self.assertEqual(guard_draft(offer, {'conversation': []}), offer)
+
+    def test_archived_sendable_step_keeps_the_advice_without_claiming_a_follow_up(self):
+        from types import SimpleNamespace
+        from .published_reports import display_report, display_summary
+        request = '给我一小段能直接发给他的话。'
+        good = '两班都达标，建议选周三。'
+        step = '可原样发送：' + good + '选定后，我另行处理。'
+        original = {'recommendation': good, 'next_steps': [step]}
+        run = SimpleNamespace(task=SimpleNamespace(goal=request), decision_state={'summary': original}, source_snapshot=[])
+        shown = display_summary(run, [])
+        self.assertEqual(shown['next_steps'], ['可原样发送：' + good])
+        report = f'## 当前建议与条件\n{good}\n\n## 下一步\n- {step}'
+        self.assertNotIn('另行处理', display_report(report, original, shown))
+        self.assertEqual(original['next_steps'], [step])
+
     def test_copyable_suggestion_survives_synthesis_but_an_unapproved_offer_does_not(self):
         from .decision_synthesis import _summary_details
         sentence = '在分组比例不变的前提下，建议先试乙，验证效果。'

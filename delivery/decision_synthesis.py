@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from . import decision_prompts as prompts
 from .decision_arithmetic import arithmetic_warning
 from .decision_checks import add_synthesis_checks, current_rechecks, rechecked_claims, scope_reminder, update_sources
+from .decision_counts import confirmed_overlap
 from .decision_evidence import _evidence, _items, _text
 from .decision_integrity import claim_key
 from .decision_questions import (
@@ -322,6 +323,7 @@ def _match_basis(item, basis, reviewed, conflicting_ids, revised):
 
 
 def _summary_basis(items, state, reviewed, source_map, user_statements):
+    overlap = confirmed_overlap(user_statements)
     conflicting_ids = {key for basis in reviewed.conflicts for key in basis['claim_ids']}
     revised = _revised_ids(current_rechecks(state))
     result = list(reviewed.conflicts)
@@ -352,6 +354,8 @@ def _summary_basis(items, state, reviewed, source_map, user_statements):
         basis = recorded_user_basis(basis, state['evidence'], user_statements)
         if basis['status'] in ('inference', 'unverified') and (warning := arithmetic_warning(basis['text'])):
             basis = {'text': warning + '该算式的适用条件仍需核对。', 'status': 'unverified', 'evidence_ids': []}
+        elif overlap:
+            basis = overlap.checked_basis(basis)
         if basis['status'] != 'user_stated' or basis not in result:
             result.append(basis)
     return result

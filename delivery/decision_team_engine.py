@@ -33,6 +33,7 @@ from .decision_checks import (
     response_evidence,
     review_update_request,
 )
+from .decision_counts import confirmed_overlap, wants_distinct_count
 # Keep existing imports for offline checks and saved-run readers.
 from .decision_evidence import (
     _analysis_result,
@@ -50,6 +51,7 @@ from .decision_evidence import (
     _text,
 )
 from .decision_integrity import DecisionCheck, single_order_quote
+from .decision_questions import requests_short_paragraph
 from .decision_report import (
     render_result,
     report_references as report_references,
@@ -225,8 +227,24 @@ def round_deadline_sources(goal, public, state, original_size):
     return deadline_source_texts(words, state.get('sources'), state.get('evidence'))
 
 
+def _count_inputs(packet, instruction, *, direct=False, check=None):
+    # Reviewers work independently. Only the writer gets a computed cross-check.
+    words = check.statements if check is not None else [
+        row['content'] for row in packet.get('conversation', []) if row.get('role') == 'user']
+    if not wants_distinct_count(words):
+        return packet, instruction, None
+    overlap = check.overlap if check is not None else None
+    if direct:
+        overlap = confirmed_overlap(words)
+    if overlap:
+        packet = {**packet, 'roster_check': overlap.explanation()}
+    return packet, instruction + prompts.DISTINCT_COUNTS, overlap
+
+
 def _call(stage, label, connection, packet, instruction, before_step, after_step, *, skip=(), include_memories=True,
           deadline_sources=None, decision_check=None):
+    direct = stage == 'clarifier' or stage.startswith('quick_')
+    packet, instruction, overlap = _count_inputs(packet, instruction, direct=direct, check=decision_check)
     if packet.get('scope', {}).get('single_order_quote'):
         instruction = prompts.ONE_ORDER + '\n' + instruction
     if stage == 'synthesizer' and decision_check is not None and decision_check.fixed_end:
@@ -237,6 +255,9 @@ def _call(stage, label, connection, packet, instruction, before_step, after_step
     # synthesis. A reviewer is checking a claim and has a separate JSON shape.
     if stage in ('clarifier', 'synthesizer') or stage.startswith(('quick_', 'mention_')):
         instruction += '\n' + prompts.SENDABLE_INSTRUCTION
+        latest = next((row['content'] for row in reversed(packet.get('conversation', [])) if row.get('role') == 'user'), '')
+        if requests_short_paragraph(latest):
+            instruction += prompts.SHORT_PARAGRAPH
     encoded = _json(packet)
     if stage.startswith('review_') and len(encoded) > MAX_PACKET_CHARS:
         # At the limit keep the original sources, peer claims and user messages.
@@ -272,10 +293,16 @@ def _call(stage, label, connection, packet, instruction, before_step, after_step
     changed = guard_public_wording(value, packet, deadline_sources=deadline_sources)
     if decision_check is not None:
         changed = decision_check.prepare_summary(value) or changed
-    if stage == 'clarifier' or stage.startswith('quick_'):
+    if direct:
         from .quick_answers import final_quick_text
         key = 'quick_reply' if stage == 'clarifier' else 'reply'
         revised = final_quick_text(value.get(key))
+        if overlap:
+            warning = overlap.warning(revised) if isinstance(revised, str) and len(revised) <= 2000 else ''
+            if warning or overlap.warning(value.get('sendable_text')):
+                value.pop('sendable_text', None)
+                changed = True
+            revised = warning or revised
         if revised != value.get(key):
             value['original_reply'] = value[key]
             value[key] = revised
@@ -291,6 +318,7 @@ def _parallel_analyses(parts, connections, packet, instruction, before_step, che
     requests = []
     for part in parts:
         member_packet, member_instruction = analysis_input(part, packet, instruction)
+        member_packet, member_instruction, _ = _count_inputs(member_packet, member_instruction)
         if member_packet.get('scope', {}).get('single_order_quote'):
             member_instruction = prompts.ONE_ORDER + '\n' + member_instruction
         if 'answer_for_review' in member_packet:

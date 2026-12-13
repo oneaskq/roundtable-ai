@@ -74,6 +74,24 @@ class QuickChatTests(TestCase):
         self.assertFalse(TeamRun.objects.exists())
 
     @patch('delivery.decision_team_engine.generate_reply')
+    def test_direct_short_draft_keeps_the_explanation_separate_when_reopened(self, generate):
+        from .run_presentation import serialize_run
+        reason = '按约定比较总场租，两边都达标，周三便宜。'
+        draft = '两个班都达到人数要求，周三少270元，建议选周三。'
+        generate.return_value = json.dumps({'reply': reason, 'sendable_text': draft + '选定后，我另行处理。'})
+        self.start('@Kimi，给我一小段能直接发给他的话。', calls=1)
+        process_next_run()
+        run = TeamRun.objects.get()
+        self.assertEqual(run.status, 'completed')
+        self.assertEqual(generate.call_count, 1)
+        for state in (serialize_run(run), serialize_run(TeamRun.objects.get())):
+            item, = state['discussion']
+            self.assertEqual((item['content'], item['sendable_text']), (reason, draft))
+            self.assertTrue(item['draft_first'])
+        run.task.goal = '请详细分析，给我一小段能直接发给他的话。'
+        self.assertNotIn('draft_first', serialize_run(run)['discussion'][0])
+
+    @patch('delivery.decision_team_engine.generate_reply')
     def test_direct_member_failure_does_not_fall_back_or_claim_a_reply(self, generate):
         from .provider import ProviderError
         generate.side_effect = ProviderError('模拟网络超时')

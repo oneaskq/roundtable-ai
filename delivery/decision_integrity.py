@@ -2,6 +2,7 @@
 import re
 
 from .decision_arithmetic import arithmetic_warning, recorded_wait
+from .decision_counts import confirmed_overlap
 from .decision_questions import grounded_tradeoff, unquoted_request
 
 
@@ -244,6 +245,7 @@ class DecisionCheck:
         self.statements = [re.sub(r'^【协作过程中的用户发言[^】]*】\s*', '', item)
                            for item in statements if isinstance(item, str) and item.strip()]
         self.words = [unquoted_request(item) for item in self.statements]
+        self.overlap = confirmed_overlap(self.statements)
         self.counts, self.budgets, self.capacities = [], [], {}
         self.same_room = False
         self.one_order = bool(single_order_quote(self.words))
@@ -298,6 +300,8 @@ class DecisionCheck:
             return ''
         if warning := arithmetic_warning(text):
             return warning + '请按实际条件重新核算后再采用建议。'
+        if self.overlap and (warning := self.overlap.warning(text)):
+            return warning
         if issue := survey_limit(text, self.words):
             return issue
         for sentence in _SENTENCES.findall(unquoted_request(text)):
@@ -337,7 +341,8 @@ class DecisionCheck:
                 or not isinstance(trade, str) or not trade.strip() or len(trade) > 1000
                 or not isinstance(terms, str) or len(terms) > 1000):
             return item
-        if any(arithmetic_warning(part) for part in (name, trade, terms)):
+        if any(arithmetic_warning(part) or (self.overlap and self.overlap.warning(part))
+               for part in (name, trade, terms)):
             return None
         if self.fixed_end and any(_asks_for_more_time(part) for part in (name, trade, terms)):
             return None

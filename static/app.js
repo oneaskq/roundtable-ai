@@ -1499,6 +1499,8 @@ function teamChatMessage(item, run, stage = null, members = [item], answer = nul
   }
   const renderText = value => !isUser && window.RoundtableMessage ? window.RoundtableMessage.render(value) : document.createTextNode(value);
   const turn = window.RoundtableDiscussion?.turnPresentation(item);
+  const draftFirst = !isUser && !turn && item.draft_first === true && item.sendable_text &&
+    typeof window.RoundtableMessage?.shortReply === "function";
   if (turn) {
     const key = JSON.stringify([run.id, item.id || item.role, item.provider, item.created_at]);
     if (turn.reference) text.append(el("details", {class: "turn-reference", dataset: {analysisKey: key + "/source"}}, [
@@ -1516,6 +1518,8 @@ function teamChatMessage(item, run, stage = null, members = [item], answer = nul
     if (turn.detail) text.append(el("details", {class: "full-analysis", dataset: {analysisKey: key}}, [
       el("summary", {text: turn.detailLabel}), el("div", {class: "analysis-original"}, [renderText(turn.detail)]),
     ]));
+  } else if (draftFirst) {
+    text.append(window.RoundtableMessage.shortReply(item.content, item.sendable_text, run.id + "/" + item.id + "/reply"));
   } else if (!isUser && item.sendable_text && window.RoundtableMessage) {
     text.append(window.RoundtableMessage.render(item.content, null, false, item.sendable_text));
   } else text.append(renderText(item.content || ""));
@@ -1539,7 +1543,7 @@ function teamChatMessage(item, run, stage = null, members = [item], answer = nul
   const copyLabel = isUser ? "复制消息" : item.sendable_text ? "复制完整回复" : "复制回复";
   const body = turn?.text && !turn.detail ? [turn.decision, turn.text].filter(Boolean).join("。") : item.content || "";
   const copyText = item.later_user_notes?.length ? "【依据补充前的信息】\n" + body : body;
-  const copy = copyButton(copyLabel, copyText);
+  const copy = draftFirst ? null : copyButton(copyLabel, copyText);
   const review = !isUser && run.status === "completed" && run.decision && typeof answerReviews !== "undefined"
     ? answerReviews.action({kind:"turn", id:run.id, text:item.content,
       role:run.decision.concise_reply === item.content && members.length > 1 ? "concise" : item.role}) : null;

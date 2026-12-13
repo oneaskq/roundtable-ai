@@ -586,6 +586,21 @@
   }
 
   window.RoundtableMessage = Object.freeze({
+    shortReply(text, draft, detailKey) {
+      const result = document.createDocumentFragment();
+      result.append(draftCard(draft));
+      const original = String(text ?? "").replace(/\r\n?/g, "\n");
+      const explanation = withoutTrailingDraft(original, draft).trim();
+      if (explanation) {
+        const detail = node("details", "full-analysis");
+        detail.setAttribute("data-analysis-key", detailKey);
+        const body = node("div", "analysis-original");
+        body.append(blocks(explanation.split("\n")), copyButton(explanation, "复制说明", "sendable-copy"));
+        detail.append(node("summary", "", "查看回复说明"), body);
+        result.append(detail);
+      }
+      return result;
+    },
     sourceDetails(decision, ids) {
       if (!decision || !ids?.length) return [];
       return resolveEvidence(evidenceIndex(decision), ids).map(entry => sourceDetail(entry, true));

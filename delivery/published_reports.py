@@ -2,7 +2,7 @@
 from .decision_integrity import DecisionCheck
 from .decision_questions import compact_report_questions
 from .decision_review import deadline_source_texts, guard_quoted_deadlines
-from .draft_wording import public_draft_wording
+from .draft_wording import guard_draft, public_draft_wording
 from .user_basis import recorded_user_basis
 
 
@@ -12,7 +12,8 @@ def display_summary(run, user_notes):
     if not isinstance(summary, dict):
         return summary
     answers = (state.get('brief') or {}).get('answers', '')
-    sources = deadline_source_texts([run.task.goal, answers, *(text for text, _ in user_notes)], evidence=state.get('evidence', []))
+    words = [run.task.goal, answers, *(text for text, _ in user_notes)]
+    sources = deadline_source_texts(words, evidence=state.get('evidence', []))
     # Completed runs discard full material bodies. An excerpt can positively
     # identify a date but cannot establish its absence from the full document.
     complete = not (run.source_snapshot or (state.get('public_research') or {}).get('sources'))
@@ -20,6 +21,8 @@ def display_summary(run, user_notes):
     def checked(text):
         if not isinstance(text, str):
             return text
+        if text.startswith('可原样发送：'):
+            text = guard_draft(text, {'conversation': [{'role': 'user', 'content': w} for w in words if w]})
         return guard_quoted_deadlines(public_draft_wording(text), sources, sources_complete=complete)
 
     result = dict(summary)
@@ -36,7 +39,9 @@ def display_summary(run, user_notes):
     for field in ('conditions', 'next_steps'):
         if isinstance(summary.get(field), list):
             result[field] = [checked(line) for line in summary[field]]
-    check = DecisionCheck([run.task.goal, answers, *(text for text, _ in user_notes)], state)
+    check = DecisionCheck(words, state)
+    if check.overlap and isinstance(result.get('basis'), list):
+        result['basis'] = [check.overlap.checked_basis(item) for item in result['basis']]
     # Don't interpret the report's own annotated conflict notice as advice.
     prefix, marker, advice = (result.get('recommendation') or '').partition('\n\n')
     notice = marker and prefix.startswith('有 ') and '支持和反驳依据并存，暂无法核实。' in prefix
@@ -52,7 +57,7 @@ _REPORT_START = '## 当前建议与条件\n'
 
 
 def display_report(text, original, displayed):
-    """Replace only identified prose at its original location. Keep citations verbatim."""
+    """Replace only identified prose with its own citations at the original location."""
     if not text.startswith(_REPORT_START) or not isinstance(original, dict) or not isinstance(displayed, dict):
         return text
     advice = original.get('recommendation')
@@ -73,7 +78,10 @@ def display_report(text, original, displayed):
         before, marker, remainder = text.partition('\n\n## 主要依据\n')
         if marker:
             body, end, rest = remainder.partition('\n\n## ')
-            changes = {'- ' + _basis_line(old): '- ' + _basis_line(new) + _citation_suffix(new['evidence_ids'])
+            def line_for(item):
+                return '- ' + _basis_line(item) + _citation_suffix(item.get('evidence_ids', []))
+
+            changes = {line_for(old): line_for(new)
                        for old, new in zip(original['basis'], displayed['basis']) if old != new}
             text = before + marker + '\n'.join(changes.get(line, line) for line in body.split('\n')) + end + rest
     return compact_report_questions(text)

@@ -376,10 +376,14 @@ def _member_turns(run, steps, discussion, goal, user_notes):
                 content = turn['text'] + '\n\n' + content
         if not content.strip():
             continue
+        draft_first = (draft and not turn and not user_notes and run.status == 'completed'
+                       and run.decision_state.get('response_kind') in ('direct_member', 'quick_group')
+                       and (role == 'clarifier' or role.startswith('quick_')) and requests_short_answer(goal))
         discussion.append({'id': str(step.id), 'kind': 'assistant', 'provider': step.provider,
             'role': role, 'label': label, 'model': step.model, 'content': content,
             'created_at': step.updated_at.isoformat(), 'target_provider': '', 'status': step.status,
             'order': step.public_order, **({'turn': turn} if turn is not None else {}),
+            **({'draft_first': True} if draft_first else {}),
             **({'sendable_text': draft} if draft else {})})
     # Historical steps can share a timestamp. Their stored position already
     # supplies the tie-breaker, whereas sorting UUIDs can put a reply first.

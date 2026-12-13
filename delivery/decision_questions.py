@@ -7,6 +7,9 @@ _BRIEF_REQUEST = re.compile(
     r'(?:只(?:要|说|报|告诉我|回(?:复)?|给我?)(?:结论|答案|结果|选哪|哪家|推荐|[一两二12]句)'
     r'|(?:请|用|给我|给|只需|只用|控制在|写成|压缩成)[一两二12]句'
     r'|[一两二12]句话?(?:就(?:好|行|够)|即可|回答|说清|概括))')
+_SHORT_PARAGRAPH = re.compile(
+    r'(?:^|[，,。；;！!？?\n])\s*(?:请|麻烦)?(?:你)?(?:帮我|替我)?(?:给我?|写|拟|起草|压缩成)[一1]小段'
+    r'(?=(?:能|可|直接|原样|转发|发给|给|简短|文字|说明|通知|消息|建议|回复|话))')
 _EXPANDED_REQUEST = re.compile(r'(?:详细|展开|完整)(?:分析|解释|说明|报告|推导)')
 _NEGATED_SHORT = re.compile(r'(?:不要|别|不能|不必|不是|并非)(?:只|(?:给我?|用|写成|限制在)[一两二12]句)')
 _TRADEOFF_SUMMARY = re.compile(
@@ -38,7 +41,12 @@ def requests_tradeoff_summary(text):
 def requests_short_answer(text):
     """Recognize an explicit request for short delivery in the user's own words."""
     wording = _short_request(text)
-    return bool(_BRIEF_REQUEST.search(wording) or _TRADEOFF_SUMMARY.search(wording))
+    return bool(_BRIEF_REQUEST.search(wording) or _TRADEOFF_SUMMARY.search(wording) or _SHORT_PARAGRAPH.search(wording))
+
+
+def requests_short_paragraph(text):
+    """Keep a requested short message distinct from a strict one-sentence limit."""
+    return bool(isinstance(text, str) and '小段' in text and _SHORT_PARAGRAPH.search(_short_request(text)))
 
 
 _PRIORITY = re.compile(r'(?:^|[，,。；;！!\n])\s*(?:(?:我们|我|自己|既|也|又|还|很|同样|更|都|同时)\s*){0,5}'

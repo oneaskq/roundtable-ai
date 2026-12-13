@@ -52,6 +52,40 @@ test('a peer citation on an earlier calculation is never promoted to the current
   assert.equal(view.find('code')[0].textContent, '100*6 = 600');
 });
 
+test('a short direct reply leads with its checked draft and has independent copy targets', async () => {
+  const copied = [];
+  const el = (tag, props = {}, children = []) => {
+    const element = new Element(tag, props.text || '');
+    element.append(...children.filter(Boolean));
+    return element;
+  };
+  const ctx = {document, window:{}, URL, el, dateText: () => '', providerName: name => name,
+    teamChatAvatar: () => el('span'), messageIcon: () => el('span'), memberReplyActions: () => [],
+    navigator: {clipboard: {writeText: async text => copied.push(text)}}, clearTimeout() {}, setTimeout() {}, showToast() {}};
+  const app = read('app.js');
+  vm.runInNewContext(read('message-format.js'), ctx);
+  vm.runInNewContext(read('discussion-presentation.js'), ctx);
+  vm.runInNewContext(app.slice(app.indexOf('function teamChatMessage('), app.indexOf('function teamChatHistory(')), ctx);
+  const draft = '两班都够开班，周三省270元，建议订周三。';
+  const reason = '根据最新名单，15＋16－12＝19人。';
+  const item = {id:'sample', role:'quick_p1', kind:'assistant', provider:'DeepSeek', draft_first:true,
+    sendable_text:draft, content:reason + '可原样发送：' + draft};
+  const run = {id:'instant', status:'completed', decision:{response_kind:'direct_member'}};
+  const view = ctx.teamChatMessage(item, run);
+  assert.equal(view.find('p')[0].textContent, draft);
+  assert.equal(view.find('summary')[0].textContent, '查看回复说明');
+  assert.equal(view.find('details')[0]['data-analysis-key'], 'instant/sample/reply');
+  assert.deepEqual(view.find('button').map(b => b.textContent), ['复制这段话','复制说明']);
+  for (const button of view.find('button')) await button.click();
+  assert.deepEqual(copied, [draft, reason]);
+  const identical = ctx.teamChatMessage({...item, content:draft}, run);
+  assert.equal(identical.find('details').length, 0);
+  assert.equal(identical.find('button').length, 1);
+  const normal = ctx.teamChatMessage({...item, draft_first:false}, run);
+  assert.equal(normal.find('details').length, 0);
+  assert.ok(normal.find('text').some(t => t.textContent === reason));
+});
+
 test('the dedicated copy control contains only the displayed outbound wording', async () => {
   const copied = [];
   const context = {document, window: {}, URL, clearTimeout() {}, setTimeout() {},
