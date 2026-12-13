@@ -150,7 +150,7 @@ button svg, label svg { width: 17px; height: 17px; flex: none; }
   height: 25px;
   flex: none;
   background: currentColor;
-  mask: url("favicon.svg?v=2") center / contain no-repeat;
+  mask: url("favicon.svg?v=3") center / contain no-repeat;
 }
 
 .brand {
