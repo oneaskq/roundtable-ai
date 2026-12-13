@@ -2727,6 +2727,10 @@ $("#artifacts-toggle").addEventListener("click", () => busy($("#artifacts-toggle
 const openMenus = ".conversation-menu[open], .report-menu[open], .account-settings[open], #team-picker[open], #composer-options[open]";
 function dismissMenus(event) {
   if (document.querySelector("dialog[open]")) return;
+  // Clicking text in a label briefly focuses the closest focusable ancestor
+  // (main) before the browser forwards the click to the associated checkbox.
+  // The pointerdown handler already handled genuine outside clicks.
+  if (event.type === "focusin" && event.target === $("#main-content")) return;
   for (const menu of document.querySelectorAll(openMenus)) {
     if (menu.contains(event.target) || $("#ai-consent").contains(event.target)) continue;
     menu.open = false;
