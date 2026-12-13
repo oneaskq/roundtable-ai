@@ -337,6 +337,12 @@ function renderConversationList() {
   $("#sidebar-chats").hidden = !state.conversations.length;
   list.replaceChildren(...conversationLinks(state.conversations));
   const projects = $("#sidebar-projects");
+  const grouped = new Map();
+  for (const chat of state.conversations) {
+    if (!chat.project_id) continue;
+    if (!grouped.has(chat.project_id)) grouped.set(chat.project_id, []);
+    grouped.get(chat.project_id).push(chat);
+  }
   const expanded = new Set([...projects.querySelectorAll("details[open]")].map(row => row.dataset.id));
   projects.replaceChildren(...state.projects.map(project => {
     const row = el("details", {class: "project-group", dataset: {id: project.id}});
@@ -344,8 +350,7 @@ function renderConversationList() {
     const summary = el("summary", {title: project.title}, el("span", {text: project.title, dir: "auto"}));
     summary.prepend($(".sidebar-actions .nav-icon").cloneNode(true));
     const start = button("新对话", () => newConversation({projectId: project.id}), "conversation-item project-start");
-    const chats = state.conversations.filter(item => item.project_id === project.id);
-    row.append(summary, start, ...conversationLinks(chats));
+    row.append(summary, start, ...conversationLinks(grouped.get(project.id) || []));
     return row;
   }));
 }
@@ -386,6 +391,7 @@ function updateChatSearch() {
 }
 function openChatSearch() {
   if (!state.user || isMfaBlocked() || document.querySelector("dialog[open]")) return;
+  closeSidebar();
   $("#conversation-search").value = "";
   $("#chat-search-dialog").showModal();
   updateChatSearch();
@@ -551,6 +557,15 @@ function renderModelControls() {
   scope.disabled = running || Boolean(state.activeSave) || unresolved || clarifying;
   scope.checked = run && ["queued", "running", "awaiting_input"].includes(run.status)
     ? Boolean(run.decision?.round_sources_only) : Boolean(state.roundSourcesOnly);
+  const shortcut = $("#scope-toggle");
+  shortcut.hidden = scope.parentElement.hidden || scope.disabled;
+  shortcut.setAttribute("aria-pressed", String(scope.checked));
+  shortcut.title = scope.checked ? "恢复按需联网检索" : "仅使用本轮资料，不联网检索";
+  const project = $("#composer-project");
+  const title = project.value ? project.selectedOptions[0]?.textContent : "";
+  $("#project-title").hidden = !title;
+  $("#project-title").textContent = title || "";
+  $("#project-title").title = title || "";
   renderClarificationPrompt(clarifying, run);
   $("#message-input").placeholder = budgetWait ? "需要时，可更新你的回答…" : clarifying ? "写下你的回答…" : "有问题，尽管问";
   $("#message-input").maxLength = clarifying ? 2000 : 12000;
@@ -573,6 +588,9 @@ function renderModelControls() {
     edit.title = editReason || "编辑消息";
   });
   renderInterjectionControls();
+  // Keep sending available for new facts while the team is working.
+  const canStop = task?.status === "running" && !waiting && !state.activeSave;
+  $("#stop-round").hidden = !canStop || Boolean($("#message-input").value.trim());
   const budget = activeHourlyBudget();
   if (!running && !clarifying && selectedTeamReady() && budget && budget.remaining < deliveryLimit()) {
     const when = new Date(budget.resets_at).toLocaleTimeString("zh-CN", {hour: "2-digit", minute: "2-digit"});
@@ -1234,9 +1252,10 @@ function renderChat(preserveArtifacts = false) {
     renderMessages(runsForChat, bundles, switched);
     state.messageSignature = signature;
   }
-  $("#task-status").textContent = taskLabel(task); $("#task-controls").hidden = !task;
+  $("#task-status").textContent = taskLabel(task);
   $("#task-status").hidden = !task || task.status === "completed";
   $("#pause-task").hidden = !task || (!["paused", "running"].includes(task.status) && task.runs?.[0]?.status !== "awaiting_input");
+  $("#task-controls").hidden = $("#pause-task").hidden;
   $("#pause-task").textContent = task?.status === "paused" ? "恢复待办" : "停止本轮";
   $("#work-log").hidden = !task;
   $("#team-record").hidden = !task && !runsForChat.length;
@@ -2101,6 +2120,12 @@ $("#auth-form").addEventListener("submit", async (event) => {
 document.querySelectorAll(".nav-item").forEach((node) => node.addEventListener("click", () => switchView(node.dataset.view)));
 $("#new-conversation").addEventListener("click", newConversation);
 $("#new-project").addEventListener("click", createProject);
+$("#return-chat").addEventListener("click", () => switchView("roundtable"));
+$("#scope-toggle").addEventListener("click", () => $("#round-sources-only").click());
+$("#stop-round").addEventListener("click", () => {
+  const stop = $("#pause-task");
+  if (!stop.hidden && currentTask()?.status === "running") stop.click();
+});
 $("#mobile-new").addEventListener("click", newConversation);
 $("#team-manage").addEventListener("click", () => switchView("models"));
 $("#choose-team").addEventListener("click", () => {
@@ -2131,6 +2156,25 @@ $("#open-model-settings")?.addEventListener("click", () => {
   void switchView("models");
 });
 $("#conversation-search").addEventListener("input", updateChatSearch);
+$("#chat-search-dialog").addEventListener("keydown", event => {
+  if (event.isComposing || event.keyCode === 229 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  const input = $("#conversation-search");
+  const results = [...$("#search-results").querySelectorAll(".conversation-item")];
+  if (!results.length) return;
+  if (event.key === "Enter" && event.target === input && input.value.trim()) {
+    event.preventDefault();
+    results[0].click();
+  } else if (["ArrowUp", "ArrowDown"].includes(event.key)) {
+    event.preventDefault();
+    const index = results.indexOf(event.target) + (event.key === "ArrowDown" ? 1 : -1);
+    (index < 0 ? input : results[Math.min(index, results.length - 1)]).focus();
+  }
+});
+$("#chat-search-dialog").addEventListener("click", event => {
+  if (event.target !== event.currentTarget) return;
+  const {left, right, top, bottom} = event.currentTarget.getBoundingClientRect();
+  if (event.clientX < left || event.clientX > right || event.clientY < top || event.clientY > bottom) event.currentTarget.close();
+});
 $("#search-open").addEventListener("click", openChatSearch);
 $("#search-close").addEventListener("click", () => $("#chat-search-dialog").close());
 $("#chat-search-dialog").addEventListener("close", () => { clearTimeout(searchTimer); searchVersion++; });
@@ -2190,6 +2234,7 @@ function promptAIConsent(action, format = null, chooseFormat = false) {
   renderConsentCost();
   $("#ai-consent-save").hidden = action !== "send";
   $("#ai-consent").hidden = false;
+  $(".consent-details").scrollTop = 0;
   $("#composer-options").open = false;
   (chooseAudience ? $("#consent-audience") : $("#ai-consent-confirm")).focus();
 }
@@ -2503,6 +2548,8 @@ document.addEventListener("keydown", event => {
   } else if ($("#sidebar").classList.contains("open")) {
     closeSidebar();
     $("#menu-toggle").focus();
+  } else if (!$("#ai-consent").hidden) {
+    $("#ai-consent-cancel").click();
   }
 });
 function closeDialog() { $("#form-dialog").close(); $("#dialog-fields").replaceChildren(); state.dialogHandler = null; afterDialog = null; }

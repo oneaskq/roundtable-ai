@@ -8,12 +8,10 @@
 
 #clarification-prompt {
   min-width: 0;
-  margin: -4px -4px 10px;
-  padding: 10px 12px 12px;
-  border-radius: 12px;
-  background: var(--surface-subtle, #fafafa);
-  border: 1px solid var(--line, #eaeaed);
-  border-left: 3px solid var(--solid, #141416);
+  margin: 0 0 4px;
+  padding: 10px 14px;
+  border-radius: 18px;
+  background: var(--surface-muted, #f4f4f4);
 }
 #clarification-heading {
   display: block;
@@ -47,3 +45,13 @@
   clip: auto;
 }
 .composer:has(#clarification-prompt:not([hidden])) .send-button svg { display: none; }
+@media (max-width: 460px) {
+  .composer:has(#clarification-prompt:not([hidden])) .send-button {
+    max-width: 32vw;
+    padding-inline: 10px;
+  }
+  .composer:has(#clarification-prompt:not([hidden])) #send-label {
+    white-space: normal;
+    line-height: 1.3;
+  }
+}
