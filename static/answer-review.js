@@ -58,6 +58,8 @@
       original.value = target?.text || "";
       focus.value = saved ? saved.content.slice(QUESTION.length).trim() : focusText;
       focus.readOnly = Boolean(saved);
+      focus.rows = focus.value ? Math.min(6, 1 + focus.value.split("\n").length + Math.floor(focus.value.length / 34)) : 2;
+      focus.setSelectionRange(0, 0);
       $("#review-source-label").textContent = target ? "待审查的原文" : "粘贴一段回答";
       members.replaceChildren(...ready.map(member => {
         const box = el("input", {type: "checkbox", value: member.id});
@@ -76,7 +78,7 @@
       refresh();
       dialog.showModal();
       (saved ? start : target ? focus : original).focus();
-      dialog.scrollTop = 0;
+      focus.scrollTop = original.scrollTop = dialog.scrollTop = 0;
     }
     function action(target) {
       if (!target?.text) return null;

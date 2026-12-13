@@ -475,6 +475,10 @@ input[type="checkbox"][role="switch"]:disabled {
   box-shadow: var(--popover-shadow);
   overflow-wrap: anywhere;
 }
+body:has(.content-view:not([hidden])) .toast:not(.error) {
+  top: auto;
+  bottom: max(24px, env(safe-area-inset-bottom));
+}
 .toast.error {
   border-radius: var(--r-md);
   border-left: 3px solid #a1a1aa;
@@ -2461,6 +2465,7 @@ article.message[data-report-id] { position: relative; }
 }
 .page-heading .button { flex: none; }
 
+.team-chat-message-body > .message-action { vertical-align: middle; }
 .answer-actions { display: inline-flex; gap: 4px; align-items: center; vertical-align: middle; }
 .answer-actions svg { fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .answer-actions .message-action[aria-pressed="true"] { color: var(--ink); background: var(--surface-muted); }

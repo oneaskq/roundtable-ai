@@ -1149,6 +1149,8 @@ async function switchView(view) {
   composerDrafts.remember();
   if (isMfaBlocked() && view !== "security") { showToast("请先完成账号的多因素验证。", true); view = "security"; }
   if (!Object.hasOwn(viewNames, view)) view = "roundtable";
+  if (view !== "decisions") $("#decisions-view").replaceChildren();
+  if (view !== state.view && !$("#toast").classList.contains("error")) $("#toast").hidden = true;
   stopReplyWaiting("navigation"); state.view = view; const version = ++state.viewVersion; closeSidebar();
   $(".account-settings").open = false;
   $("#team-picker").open = false;
