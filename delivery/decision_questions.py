@@ -1,4 +1,4 @@
-"""Keep a review's evidence when a synthesis asks about the very same deadline."""
+"""Respect brief comparison requests and preserve the source of open questions."""
 import re
 
 
@@ -9,6 +9,11 @@ _BRIEF_REQUEST = re.compile(
     r'|[一两二12]句话?(?:就(?:好|行|够)|即可|回答|说清|概括))')
 _EXPANDED_REQUEST = re.compile(r'(?:详细|展开|完整)(?:分析|解释|说明|报告|推导)')
 _NEGATED_SHORT = re.compile(r'(?:不要|别|不能|不必|不是|并非)(?:只|(?:给我?|用|写成|限制在)[一两二12]句)')
+_TRADEOFF_SUMMARY = re.compile(
+    r'(?:^|[，,。；;！!？?\n])\s*(?:请|麻烦)?(?:你)?(?:只|仅)(?:要|需)?(?:给我?|说|写|列出|保留)?'
+    r'[^，,。；;！!？?\n]{0,24}(?:适用条件|各自条件|适用场景|什么情况下|各自的?利弊|各自的?优缺点)'
+    r'(?:[，,]?(?:和|以及|并|再|加|外加|还有|、)){1,2}(?:给我?|问我|提|附上|留)?[一1]个'
+    r'(?:(?:能|可以)?(?:帮我|让我|供我)?(?:做出|做)?(?:取舍|权衡|选择|决定|判断)的?)?(?:关键)?问题')
 
 
 def unquoted_request(text):
@@ -19,11 +24,62 @@ def unquoted_request(text):
     return _QUOTED_REQUEST.sub(' ', split_report_quote(text)[2])
 
 
-def requests_short_answer(text):
-    """Recognize an explicit request for short delivery in the user's own words."""
+def _short_request(text):
     wording = unquoted_request(text)
     wording = re.sub(r'(?:不用|无需|不必|不要|别)(?:再)?' + _EXPANDED_REQUEST.pattern, '', wording)
-    return bool(_BRIEF_REQUEST.search(wording) and not _NEGATED_SHORT.search(wording) and not _EXPANDED_REQUEST.search(wording))
+    return '' if _NEGATED_SHORT.search(wording) or _EXPANDED_REQUEST.search(wording) else wording
+
+
+def requests_tradeoff_summary(text):
+    """A bounded comparison and one question for the user, not a message to send."""
+    return bool(_TRADEOFF_SUMMARY.search(_short_request(text)))
+
+
+def requests_short_answer(text):
+    """Recognize an explicit request for short delivery in the user's own words."""
+    wording = _short_request(text)
+    return bool(_BRIEF_REQUEST.search(wording) or _TRADEOFF_SUMMARY.search(wording))
+
+
+_PRIORITY = re.compile(r'(?:^|[，,。；;！!\n])\s*(?:(?:我们|我|自己|既|也|又|还|很|同样|更|都|同时)\s*){0,5}'
+                       r'(?:看重|在意|在乎|重视|关注|关心|希望保留)(?:的是)?(?P<goal>[^，,。；;！!？?\n]{2,40})(?=[，,。；;！!\n]|$)')
+_REVISED = re.compile(r'改为|改成|改口|撤回|撤销|作废|更正|取消|不再|说错|弄错|有误|纠正|前面.{0,6}不算|其实|放宽|更新')
+
+
+def grounded_tradeoff(pairs, statements):
+    """Only format two user priorities with intact source sentences chosen by the writer."""
+    from .user_basis import basis_quote
+    if not isinstance(pairs, list) or len(pairs) != 2:
+        return ''
+    turns = [s.strip() for s in statements if isinstance(s, str) and s.strip()]
+    if not turns or not requests_tradeoff_summary(turns[-1]) or any(_REVISED.search(t) for t in turns):
+        return ''
+    # Quoted instructions, hypothetical preferences and arbitrary substrings
+    # cannot be promoted to the user's goals. Keep their original order.
+    own = [unquoted_request(t) for t in turns]
+    goals = [m['goal'].strip() for m in _PRIORITY.finditer(own[-1])]
+    if (len(goals) != 2 or len(set(goals)) != 2 or any(goal not in turns[-1] for goal in goals)
+            or re.search('假如|假设|如果|比如|举例', own[-1])):
+        return ''
+    matched = {}
+    for pair in pairs:
+        if not isinstance(pair, dict):
+            return ''
+        goal, offered = pair.get('priority'), pair.get('option_quote')
+        if (goal not in goals or not isinstance(offered, str) or not 4 <= len(offered) <= 180
+                or re.search(r'[\n\r\[\]*#\x60<>「」“”]|https?:|^【', goal + offered)):
+            return ''
+        sentence = basis_quote(offered, own)
+        if (not sentence or sentence.rstrip('。！!.') != offered.strip().rstrip('。！!.')
+                or not any(sentence in source for source in turns)
+                or re.search(r'[。！!？?]|假如|如果|假设|听说|据说|未确认|并非', sentence[:-1])
+                or sentence in matched.values() or _PRIORITY.search(sentence)):
+            return ''
+        matched[goal] = sentence
+    if len(matched) != 2:
+        return ''
+    lines = [f'就「{goal}」而言，{matched[goal]}' for goal in goals]
+    return '\n\n'.join([*lines, '如果这两点不能兼得，你更不愿放弃哪一点？'])
 
 
 def question_key(note):

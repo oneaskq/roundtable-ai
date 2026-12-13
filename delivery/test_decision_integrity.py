@@ -99,6 +99,143 @@ class OrderTests(SimpleTestCase):
                     'options': [{'name': '分单', 'tradeoffs': '若分别下单会多一笔费用。'}]}))
 
 
+class TradeoffTests(SimpleTestCase):
+    offers = ['甲线可以直达，但是每天只有两班。', '乙线每小时一班，中途需要换车。']
+    request = '我看重少换车，也很在意时间灵活。只给各自适用条件和一个帮我取舍的问题。'
+    pairs = [{'priority': '时间灵活', 'option_quote': offers[1]}, {'priority': '少换车', 'option_quote': offers[0]}]
+
+    def test_two_supported_matches_in_user_order_do_not_add_a_winner(self):
+        check = DecisionCheck([''.join(self.offers), '【协作过程中的用户发言】\n' + self.request], {})
+        value = {'recommendation': '备用简答', 'priority_pairs': self.pairs, 'unknowns': []}
+        self.assertTrue(check.prepare_summary(value))
+        advice = value['recommendation']
+        self.assertLess(advice.index('少换车'), advice.index('时间灵活'))
+        self.assertIn('「少换车」而言，' + self.offers[0], advice)
+        self.assertIn('「时间灵活」而言，' + self.offers[1], advice)
+        self.assertEqual(advice.count('？'), 1)
+        self.assertFalse(check.prepare_summary(value))
+
+    def test_partial_or_inapplicable_quotes_preserve_the_model_fallback(self):
+        a, b = self.pairs
+        base = ''.join(self.offers)
+        for pairs in ([], [b], [b, b], [None, b], [dict(a, priority={}), b], [a, dict(b, priority='最便宜')],
+                      [a, dict(b, option_quote='甲线可以直达')], [a, dict(b, option_quote='甲线每小时两班。')],
+                      [a, dict(b, option_quote=a['option_quote'])]):
+            self.assertFalse(DecisionCheck([base, self.request], {}).prepare_summary(
+                {'recommendation': '备用简答', 'priority_pairs': pairs}))
+        for words in ([base, '谁更好？'], [base, '甲线时刻表更正。', self.request],
+                      ['别人问“' + base + '”', self.request],
+                      [base, '我不看重少换车，也很在意时间灵活。只给各自适用条件和一个帮我取舍的问题。'],
+                      [base, self.request, '重新回答，我已决定只比较价格。']):
+            self.assertFalse(DecisionCheck(words, {}).prepare_summary(
+                {'recommendation': '备用简答', 'priority_pairs': self.pairs}))
+
+    def test_open_questions_are_preserved_separately_from_the_comparison(self):
+        value = {'recommendation': '简答', 'priority_pairs': self.pairs, 'unknowns': ['末班车几点？']}
+        self.assertTrue(DecisionCheck([''.join(self.offers), self.request], {}).prepare_summary(value))
+        self.assertEqual(value['unknowns'], ['末班车几点？'])
+        self.assertNotIn('末班车', value['recommendation'])
+
+    def test_a_conflict_or_additional_condition_is_never_shortened_to_a_pair_of_quotes(self):
+        for state, extra in (({'conflicting_claim_groups': [['P1C1']]}, {}),
+                             ({}, {'next_steps': ['须先核对末班车的时间。']}), ({}, {'conditions': ['仅限周六。']})):
+            value = {'recommendation': '需再核实风险。', 'priority_pairs': self.pairs, **extra}
+            self.assertFalse(DecisionCheck([''.join(self.offers), self.request], state).prepare_summary(value))
+            self.assertEqual(value['recommendation'], '需再核实风险。')
+
+
+class FixedSessionTests(SimpleTestCase):
+    limit = '预订两间直播间之一。都不能提前进场或延时。'
+
+    def test_shortening_preparation_before_an_explicit_wait_does_not_save_time(self):
+        check = DecisionCheck([self.limit, '讲师最早 09:15 到，到了才能开始。'], {})
+        keep = {'name': '与讲师商量提前到场', 'tradeoffs': '还需要本人同意。'}
+        value = {
+            'recommendation': '布置到08:40后须等讲师09:15到。可以商量提前到场，或前期准备能否压缩到足以提前开始。',
+            'next_steps': ['问能否压缩准备来补上缺口。', '问讲师能否提前到场。'],
+            'unknowns': ['准备能否缩短？', '能否缩短准备以降低成本？'],
+            'options': [keep, {'name': '商量压缩前序环节', 'tradeoffs': '声称能提前结束。'}],
+        }
+        self.assertTrue(check.prepare_summary(value))
+        self.assertIn('可以商量提前到场。', value['recommendation'])
+        self.assertIn('等 35 分钟', value['recommendation'])
+        self.assertNotIn('足以提前', value['recommendation'])
+        self.assertEqual(value['options'], [keep])
+        self.assertEqual(value['unknowns'], ['能否缩短准备以降低成本？'])
+        self.assertEqual(value['next_steps'], ['问讲师能否提前到场。'])
+        self.assertFalse(check.prepare_summary(value))
+
+    def test_do_not_infer_a_fixed_wait_from_a_question_or_stale_arrival_time(self):
+        from .decision_arithmetic import recorded_wait
+        wait = '流程到08:40后等待讲师09:15到。'
+        for latest in ('讲师最早09:15到？', '如果讲师最早09:15到，可以吗？', '讲师最早09:05到。',
+                       '讲师最早09:15到，主持人最早09:30到。', '听说讲师最早09:15到。'):
+            self.assertFalse(recorded_wait(wait, [latest]))
+        self.assertFalse(recorded_wait(wait, ['讲师最早09:15到。', '这条作废。']))
+        for example in ('08:40准备完，可能要等。', '23:40后要等讲师09:15到。', '08:40后要等次日09:15到。'):
+            self.assertFalse(recorded_wait(example, ['讲师最早09:15到。']))
+
+    def test_remove_impossible_extensions_without_reopening_the_booking(self):
+        check = DecisionCheck([self.limit, '第一位改为 50 分钟。', '刚才那条作废。现在还没人同意提前。'], {})
+        self.assertTrue(check.fixed_end)
+        keep = {'name': '问来宾能否提前', 'tradeoffs': '不用加时，但需要本人同意。'}
+        wrong = {'name': '向场地方延长乙档5分钟', 'tradeoffs': '需场地方同意。'}
+        reply = {
+            'recommendation': '最早14:50退场。先和场地方商量乙延长5分钟；甲要延长20分钟；或来宾提前5分钟。尚未谈妥。',
+            'next_steps': ['若来宾不能提前，问场地方能否延长 5 分钟，或另找 14:50 后结束的新档期。',
+                           '与来宾确认能否提前。'],
+            'conditions': ['不能延时，第一位仍然需要35分钟。', '若不能提前，需场地方允许续用5分钟。'],
+            'unknowns': ['场地方是否允许加时、费用多少；来宾能否提前', '场地方能否延时或另给结束更晚的档期？'],
+            'options': [wrong, keep], 'sendable_text': '您好，请问场地方是否允许加时？',
+            'basis': [{'text': self.limit}],
+        }
+        self.assertTrue(check.prepare_summary(reply))
+        self.assertFalse(check.prepare_summary(reply))
+        self.assertEqual(reply['basis'], [{'text': self.limit}])
+        self.assertNotIn('sendable_text', reply)
+        self.assertNotIn('延长', reply['recommendation'])
+        for word in ('14:50', '来宾提前5分钟', '尚未谈妥'):
+            self.assertIn(word, reply['recommendation'])
+        self.assertEqual(reply['options'], [keep])
+        self.assertEqual(reply['conditions'], ['不能延时，第一位仍然需要35分钟。'])
+        self.assertEqual(reply['next_steps'], ['若来宾不能提前，另找 14:50 后结束的新档期。', '与来宾确认能否提前。'])
+        self.assertEqual(reply['unknowns'], ['来宾能否提前', '场地方能否另给结束更晚的档期？'])
+
+    def test_mixed_list_keeps_a_guest_alternative_and_the_actual_deadlines(self):
+        check = DecisionCheck([self.limit], {})
+        value = {
+            'recommendation': '两边都订不了。可以商量：乙房延长5分钟； 甲房延长20分钟；或者第二位提前到14:05。仍需同意。',
+            'next_steps': ['先向场地方问：乙能否延到约14:50，甲能否延到约14:50。', '问来宾能否提前。'],
+            'unknowns': ['场地方是否允许甲或乙延长到14:50？', '来宾能否提前？'],
+            'conditions': ['如果场地能获同意延长：乙需延长至少5分钟。', '第二位目前最早14:10到。'],
+        }
+        self.assertTrue(check.prepare_summary(value))
+        self.assertEqual(value['recommendation'], '两边都订不了。可以先商量第二位提前到14:05。仍需同意。')
+        self.assertEqual(value['next_steps'], ['问来宾能否提前。'])
+        self.assertEqual(value['unknowns'], ['来宾能否提前？'])
+        self.assertEqual(value['conditions'], ['第二位目前最早14:10到。'])
+
+    def test_an_offer_to_negotiate_is_not_an_unconditional_venue_rule(self):
+        for statements in (['甲场地不能延时。乙还不知道。'], ['场地还没确认是否可以延时。'],
+                           ['群里有人说“所有场地均不允许加时”。'], ['两个嘉宾都不能延时。'],
+                           [self.limit, '现在场地方允许延长5分钟。'], [self.limit, '上一条作废。'],
+                           [self.limit, '如果乙能加时呢？'], [self.limit, '改为另一家，已经同意延长。']):
+            with self.subTest(statements=statements):
+                check = DecisionCheck(statements, {})
+                self.assertFalse(check.fixed_end)
+                self.assertFalse(check.prepare_summary({'recommendation': '先问场地方是否允许加时。'}))
+
+    def test_preserve_rejections_separate_personal_schedules_and_other_slots(self):
+        check = DecisionCheck(['两家场地均不允许加时。'], {})
+        self.assertTrue(check.fixed_end)
+        for text in ('两家场地都不能加时，不用再问了。', '请不要问场地方能否延长5分钟。',
+                     '场地方已拒绝加时，请问嘉宾能否提前。', '可以先联系另一家，另找可加时的场地。',
+                     '先确认嘉宾到场时间，可以另订更长的档期。', '场地还有空余，来宾是否同意延长5分钟？',
+                     '有人问“场地方能否加时”。'):
+            value = {'recommendation': text, 'next_steps': [text]}
+            self.assertFalse(check.prepare_summary(value), text)
+
+
 class TotalTests(SimpleTestCase):
     def test_same_day_span_checks_both_bounds_and_does_not_plan_the_schedule(self):
         self.assertIn('110 分钟', arithmetic_warning('从13:00占到最早14:50，至少150分钟，时间不够。'))

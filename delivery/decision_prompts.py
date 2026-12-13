@@ -72,6 +72,11 @@ ONE_ORDER = '''scope.single_order_quote 是本轮用户明确给出的下单条�
 在该条件下，所有数量合计为一笔订单。不要从日期、场次或交付批次推断出多笔订单。
 即便成员先前提出拆单，也不能把这种额外假设当成待办、备选条件或要用户再确认的问题。'''
 
+FIXED_END = '''
+用户说现有场地不能加时。先对照 conversation 核实范围及后续更正。该要求仍有效时，任何方案都必须按时离场。
+检查调整后实际的结束时间。把原本就能按时完成的准备工作提前，若最后一步仍要等待，就没有缩短总用时。
+只就用户留有余地且确实能弥补缺口的环节提出协商建议。不要提议向原场地争取加时、询价或复核已明确的时限。'''
+
 DISCUSSION = '''先读用户原话。举出几个选项不等于只允许这些选项；用户明确限定范围时遵守。
 scope.only_provided_sources 只限制资料来源。用户要求只依据给定信息，指不编造事实，不限制选择、验证方法或下一步。
 scope.possible_option_limits 是可能限制选择范围的用户原句，须核对语境、后续更正和材料中的实际边界。
@@ -150,6 +155,36 @@ DEEP_SYNTHESIS = '''
 对照双方原始主张复核 shared_checks 中的假设。它们是可检验的猜想，不能作为已经核实的依据。
 先尝试用用户原话和已有材料排除这些猜想。只保留真正影响选择的条件和替代解释。
 若缺口仍在，用通俗的话写清核对什么、哪种结果会改变建议。没有重要分歧时不要安排正反方。'''
+
+OVERLAPPING_REVIEWS = '''
+repeated_review_targets 列出多人核验过的同一主张。核验人数不能证明对错或共识。
+先独立核对这些主张中的限制。在 scope_match 仅列出最影响判断的一组对照事实，不涉及限制就填 null。
+rule_quote 摘录用户的原话。分别写出受约束者及动作和被质疑者及动作。即使后者真的发生，是否必然违反前者？
+主体、动作或阶段不同，须有用户原话将限制扩展到这个做法。把该原话填入 link_quote，没有就填空字符串。
+例如“只和一家签约”约束我签约，不约束对方如何送货。即使对方分两车送，也不必问是否分车才能推荐。
+若另有“一车送完”的要求，则必须遵守，不能再提议谈分车。不要把成员的推断当成新增限制。
+只影响偏好的代价，不能写成违规、资格待确认或淘汰条件。核对后同步更新所有方案、待办和疑问。
+若这改变了建议，在 basis 用一句 inference 说明区别。用户只要一个取舍问题时，把它留给用户未定的偏好。'''
+
+# A comparison helps the writer distinguish scope before publishing a verdict.
+# It cannot create a user statement, clear a peer's dissent or verify a claim.
+SCOPE_PAIR = ('"scope_match":{"rule_quote":"...","bound_actor":"...","bound_action":"...",'
+              '"other_actor":"...","other_action":"...","link_quote":""},')
+
+_TRADEOFF_FIELDS = '''"basis":[{"text":"完整的关键原句","status":"user_stated","evidence_ids":[]}],
+"priority_pairs":[{"priority":"第一个取向","option_quote":"第一个方案整句原文"},{"priority":"第二个取向","option_quote":"第二个方案整句原文"}],
+"recommendation":"若看重……，……更适合，代价是……。若看重……，……更适合，代价是……。在……和……之间，你更不愿放弃哪一项？",
+"relies_on":[],"unknowns":[]}。
+只用上述字段。用户只要各自适用条件和一个自己做取舍的问题，按实际选项数写。问题只对照用户亲自提出的取向，
+不要引入新的前提、假设对方做了未给的承诺、请用户找第三人确认或推荐折中办法。
+先从 conversation 逐字摘录用户明说的取向、各项优势和代价，放进 basis。严格按这些原文写出对应关系。
+若用户指出两个具体取向，且两句用户原文分别包含各自方案和代价，填入两组 priority_pairs，按原话比较。
+逐字复制“看重、在意、在乎”等动词后到下一个标点前的取向到 priority，保留后缀。option_quote 必须是用户的一整句。
+已证实的其他限制或风险会改变这组比较时，priority_pairs 填 []。recommendation 始终写出包含所有必要限制的备用简答。
+尚待核实的事实单列于 unknowns，在完整报告中保留。成员的推测不能导致排除某一方案。
+每项代价必须能在这几句话里直接找到。不要在代价里追加成员猜测的违规情形。
+限制原话只能说明原行为受限，不能再当作限制覆盖另一行为的独立证据。link_quote 不得照抄 rule_quote。
+保留实质分歧。只有未解决且会改变可行性的风险才写入 unknowns，偏好问题不重复列入。'''
 
 REVIEW_LENSES = (
     '先核对问题边界。哪些限制是用户明确给出的？有没有被题目问法排除、值得先验证的一条路？',
@@ -314,7 +349,7 @@ change_basis 为 new_evidence 时，必须在对应回应的 new_evidence 数组
 每条回应只可复用 allowed_evidence_ids 中该 finding_id 对应的 E 编号。要用其他资料，请逐字引用 sources 中的原文。
 只有新依据会实质影响判断时才标记 important_new_evidence 并说明影响。'''
 
-SYNTHESIS = DISCUSSION + '''用用户最后澄清的意思回答原问题。更新早先的假设，不把缺乏依据的猜测当成用户的打算。
+_SYNTHESIS_GUIDANCE = DISCUSSION + '''用用户最后澄清的意思回答原问题。更新早先的假设，不把缺乏依据的猜测当成用户的打算。
 最后再对照用户原话审查整组建议。premise_checks 是成员提出的条件检验，不是新事实。
 如果多位成员都默认了未经确认的限制，放弃该限制并说明它怎样改变选择。保留符合用户要求的可行替代方案。
 用户明确要自己权衡时，按不同目标说明各自适用条件，不代为选择。遵守用户限定的内容和提问数量，省去额外提议。
@@ -351,7 +386,8 @@ final_opinions 仅包含实际回应质疑的成员，不能把未回应者的�
 relies_on 只能选 supported_premise_ids 里直接采用的原主张编号，列表为空时必须填 []。
 原编号始终指最初的原话。用户纠正后的新事实或按新条件重算的结果，直接写进建议和 basis，不要挂在旧编号下。
 归纳时不需要凑主张编号。已被推翻的旧算式，即使在解释变化时提及，也不能写进 relies_on。
-输出 {"recommendation":"...","relies_on":[],
+输出 {'''
+_SYNTHESIS_FIELDS = '''"recommendation":"...","relies_on":[],
 "conditions":["..."],"basis":[{"text":"...","status":"user_stated|supported|refuted|unverified|inference",
 "claim_id":"P1C1","evidence_ids":["E1"]}],"options":[{"name":"方案名称","tradeoffs":"优点与代价",
 "conditions":"适用条件和未知项"}],"next_steps":["..."],"unknowns":["..."]}。
@@ -366,3 +402,12 @@ status 和 evidence_ids 必须与该主张的核验记录相符，系统将展�
 发出前审阅整份回答，包括所有方案、条件与未知项。原话已给定且未撤回的条件，即使成员反复质疑，也直接按原话采用。
 逐项检查：若必须推翻用户原话、另造例外或假设对方不守约才能改变选择，这一项就删掉，别要求用户复核。
 已有信息能确定结果时，在明确结论和决定性理由后停下，conditions、next_steps、unknowns 都返回 []，除非用户另有要求。'''
+
+
+def synthesis_prompt(checks, *, tradeoff_only=False):
+    # Show one matching output shape. A second comparison table invited new
+    # requirements and to-dos even after a request for just one question.
+    fields = _TRADEOFF_FIELDS if tradeoff_only else _SYNTHESIS_FIELDS
+    if checks.get('repeated_review_targets'):
+        return _SYNTHESIS_GUIDANCE + SCOPE_PAIR + fields + OVERLAPPING_REVIEWS
+    return _SYNTHESIS_GUIDANCE + fields

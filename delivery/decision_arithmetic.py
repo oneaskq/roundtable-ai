@@ -69,6 +69,9 @@ _ELAPSED = re.compile(
     + r'[ \t]*[，,]?[ \t]*(?:全程|总时长|历时|耗时|用时)?(?:为|共计|共|合计)?'
     r'(至少|最少|至多|最多)?[ \t]*([0-9]{1,4})[ \t]*分钟(?=[ \t]*(?:$|[，,]))')
 _OTHER_CLOCK = re.compile(r'跨(?:日|天|夜)|次日|翌日|第二天|隔天|明天|时区|当地|夏令|时差|扣除|不计|不含|不算|分摊|休息|约|大概|左右')
+_ARRIVAL = re.compile(r'最早(?:也|要|只能|在)?' + _CLOCK + r'(?:才|才能)?(?:到|抵达|开始)')
+_WAIT = re.compile(_CLOCK + r'(?:后|完成|结束|就绪|为止)?[，,]?(?:还|仍|仍然)?(?:要|须|得|需要|必须)?等(?:待)?(?:到)?'
+                   r'[^，,。；;！？?0-9]{0,10}' + _CLOCK + r'(?!\d)')
 _QUOTES = re.compile(r'‘[^’\n]*’|`[^`\n]*`')
 
 
@@ -97,16 +100,42 @@ def checked_expressions(raw):
     return verified
 
 
+def _minutes(clock):
+    hour, minute = re.split('[:：]', clock)
+    return int(hour) * 60 + int(minute)
+
+
+def recorded_wait(advice, statements):
+    """Intersect an explicitly stated wait with a single current lower bound."""
+    latest = next((s for s in reversed(statements) if s.strip()), '')
+    limits = []
+    for clause in re.split('[。；;！!\n]|(?<=[？?])', re.sub(r'[ \t]', '', latest)):
+        if (_OTHER_CLOCK.search(clause) or _CONTEXT.search(clause)
+                or re.search('如果|假如|假设|撤回|作废|原来|不再|之前|并不|听说|可能|也许|能否', clause)):
+            continue
+        limits.extend(_ARRIVAL.findall(clause))
+    if len(limits) != 1:
+        return ''
+    plain = re.sub(r'[ \t]', '', unquoted_request(advice))
+    waits = [(start, end) for clause in re.split('[。；;！!\n]', plain)
+             if not _OTHER_CLOCK.search(clause) and not _CONTEXT.search(clause)
+             for start, end in _WAIT.findall(clause)]
+    if len(waits) != 1:
+        return ''
+    ready, arrival = waits[0]
+    gap = _minutes(arrival) - _minutes(ready)
+    if gap <= 0 or _minutes(arrival) != _minutes(limits[0]):
+        return ''
+    return (f'按这份排程，{ready} 到 {arrival} 已经要等 {gap} 分钟。'
+            f'只要 {arrival} 这个最早开始时间不变，再压缩前面的准备只会增加等待，不能让结束时间提前。')
+
+
 def _elapsed_warning(clause):
     """A stated span between two clock readings, never a reconstructed schedule."""
-    def minutes(clock):
-        hour, minute = re.split('[:：]', clock)
-        return int(hour) * 60 + int(minute)
-
     if _OTHER_CLOCK.search(clause):
         return ''
     for start, end, bound, number in _ELAPSED.findall(clause):
-        elapsed = minutes(end) - minutes(start)
+        elapsed = _minutes(end) - _minutes(start)
         reported = int(number)
         if elapsed <= 0 or elapsed == reported:
             continue

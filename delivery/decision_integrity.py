@@ -1,8 +1,8 @@
 """Deterministic vetoes for narrow contradictions. No voting or invented evidence."""
 import re
 
-from .decision_arithmetic import arithmetic_warning
-from .decision_questions import unquoted_request
+from .decision_arithmetic import arithmetic_warning, recorded_wait
+from .decision_questions import grounded_tradeoff, unquoted_request
 
 
 # Only collapse a closed set of equivalent predicates. The full prefix,
@@ -81,6 +81,120 @@ _RECONFIRM = re.compile(
     r'(?:能否|可否|是否|前提是|需确认|需核实|可以不可以)[^。；？]{0,35}(?:一次下单|合并下单|一(?:张|笔|个)[^。；？]{0,10}(?:订单|单)|(?<![下每])一单)')
 _KEEP = re.compile(r'无需|不用|不再|不应|不宜|不能|不允许|不建议|不必|不可|禁止|别再|不要|避免|排除|不符合|不适用|违反')
 
+# A restriction for one supplier or guest must never disqualify other venues.
+_SLOT_RULE = re.compile(
+    r'(?P<subject>两(?:间|家|个)?(?:场地|场馆|房间|会议室|直播间|档期|档)|甲乙(?:两档|两家|两间)?|所有(?:场地|档期))?'
+    r'(?:都|均|一律)(?:明确|确认)?(?:不能|不可(?:以)?|不得|不允许|不提供|禁止|不支持)'
+    r'(?P<entry>提前(?:进场|入场|使用)(?:或|和|、))?(?:延时|加时|延长(?:使用时间|档期|时段))$')
+_VENUE_WORD = re.compile(r'场地|场馆|会场|会议室|直播间|房间|档期|[甲乙丙丁AB](?:档|房)')
+_EXTENSION = re.compile(
+    r'延时|加时|续用|(?:延长|延后|多给|多用|延至|延到|继续使用至)(?:到|至)?'
+    r'(?=退场|离场|使用|档期|时段|场地|[甲乙丙丁AB]|至少|约?\d|[一二三四五六七八九十]|[：:])')
+_REOPEN = re.compile(r'能否|是否|可否|可行|商量|问|联系|同意|允许|争取|协调|谈|确认|需|费用|加价|多给|向场地')
+_OTHER_SLOT = re.compile(r'另找|另订|另选|换到|换个|改选|另换|新(?:的)?场地|已排除|不提供|无法')
+_NEXT_ALTERNATIVE = re.compile(r'[，,]或(?=另找|另换|另订|换到|询问|问|联系|第[一二三四五六七八九十\d]+位|缩短|调整)')
+
+
+def _fixed_end_time(words):
+    fixed_at = None
+    for index, turn in enumerate(words):
+        for clause in re.split('[，,。！!；;\n]', re.sub(r'[ \t]+', '', turn)):
+            rule = _SLOT_RULE.fullmatch(clause)
+            if rule and (rule['entry'] or _VENUE_WORD.search(turn) or '档' in clause):
+                fixed_at = index
+            elif fixed_at is not None and (
+                    _EXTENSION.search(clause) or re.search(r'允许延长|同意延长|取消限制|放宽限制|之前的限制|全部作废|推倒重来', clause)
+                    or fixed_at == index - 1 and re.search(r'(?:刚才|上一条).{0,5}(?:撤回|作废|不算)', clause)):
+                # A later exception, new scenario or explicit request to ask
+                # about overtime needs fresh interpretation by the members.
+                fixed_at = None
+    return fixed_at is not None
+
+
+def _asks_for_more_time(text):
+    for clause in re.split('[，,。；;！？!?]', re.sub(r'\s+', '', unquoted_request(text))):
+        if not _VENUE_WORD.search(clause) or not _REOPEN.search(clause):
+            continue
+        for match in _EXTENSION.finditer(clause):
+            before = clause[:match.start()]
+            if (not _KEEP.search(before) and not _OTHER_SLOT.search(before)
+                    and not re.match(r'(?:不可行|不允许|已排除|不适用)', clause[match.end():])):
+                return True
+    return False
+
+
+def _available_slot_terms(text):
+    """Keep complete alternatives, never change a deadline or invent consent."""
+    if not _asks_for_more_time(text):
+        return text
+    kept = []
+    removing = False
+    for part in re.split(r'(?<=[。；;！!？?])', text):
+        continuation = removing and re.match(r'^\s*[甲乙丙丁AB](?:档|房)?(?:要|需|得)?(?:延长|延后|加时|续用)', part)
+        if not continuation and not _asks_for_more_time(part):
+            if removing:
+                part = re.sub(r'^\s*或者?', '可以先商量', part)
+            kept.append(part)
+            removing = False
+            continue
+        removing = part.endswith(('；', ';'))
+        # An independent alternative can share a sentence with the suggestion.
+        # Don't promote anything inside parentheses or quotations to advice.
+        alternative = _NEXT_ALTERNATIVE.search(part)
+        if alternative:
+            prefix = part[:alternative.start()]
+            tail = part[alternative.end():]
+            if (all(prefix.count(a) == prefix.count(b) for a, b in ('（）', '()', '“”', '「」', '‘’'))
+                    and not _asks_for_more_time(tail)):
+                condition = re.match(r'^(?:如果|若)[^，,。；;]{1,32}[，,]', prefix)
+                kept.append((condition[0] if condition and not _EXTENSION.search(condition[0]) else '') + tail)
+                removing = False
+        elif re.search(r'能否(?:延时|加时)或另(?:给|找|换)', part):
+            kept.append(re.sub(r'能否(?:延时|加时)或另', '能否另', part))
+            removing = False
+    return ''.join(kept).strip().rstrip('；;')
+
+
+_PREPARATION = r'(?:前期|前置|前序|前面|准备|换场|开场前)'
+_CUT_PREPARATION = re.compile(
+    rf'(?:压缩|缩短){_PREPARATION}|{_PREPARATION}[^。；，,]{{0,18}}(?:压缩|缩短)')
+
+
+def _earlier_only(text):
+    """Don't veto a change to arrival itself or a cut for a different goal."""
+    if not isinstance(text, str) or not 0 < len(text) <= 1000:
+        return False
+    clause = unquoted_request(text)
+    return bool(_CUT_PREPARATION.search(clause) and not _KEEP.search(clause)
+                and not re.search(r'提前到|提前抵达|到场|推迟|节省费用|成本|预算|省钱|无效|没用|不会|反而|增加等待', clause))
+
+
+def _check_idle_time(value, statements):
+    """A shorter setup cannot close a gap after a fixed, later start."""
+    advice = value['recommendation']
+    if '等' not in advice or not (notice := recorded_wait(advice, statements)) or notice in advice:
+        return False
+    retained = {}
+    for key in ('next_steps', 'unknowns', 'options'):
+        rows = value.get(key)
+        if isinstance(rows, list) and len(rows) <= (8 if key == 'options' else 12):
+            kept = [item for item in rows if not _earlier_only(
+                item.get('name') if key == 'options' and isinstance(item, dict) else item)]
+            if len(kept) != len(rows):
+                retained[key] = kept
+    # Drop only an independent alternative. Keep the numerical timeline and
+    # annotate it if the proposed change is part of a larger sentence.
+    revised = advice
+    if advice == unquoted_request(advice) and not re.search(r'[「」“”‘’]', advice):
+        revised = re.sub(r'[，,]或者?([^；;。!?！？\n()（）]{2,100})(?=[；;。]|$)',
+                         lambda m: '' if _earlier_only(m[1]) else m[0], advice)
+    if revised == advice and not retained and not any(_earlier_only(c) for c in re.split('[。；;]', advice)):
+        return False
+    if len(revised) + len(notice) + 2 > 3000:
+        return False
+    value.update(retained, recommendation=revised + '\n\n' + notice)
+    return True
+
 
 def single_order_quote(statements):
     """Return a literal current instruction. A draft brief cannot create this restriction."""
@@ -127,11 +241,13 @@ class DecisionCheck:
     """Use user statements in order, with no model brief, memory or voting."""
 
     def __init__(self, statements, state):
-        self.words = [re.sub(r'^【协作过程中的用户发言[^】]*】\s*', '', unquoted_request(item))
-                      for item in statements if item]
+        self.statements = [re.sub(r'^【协作过程中的用户发言[^】]*】\s*', '', item)
+                           for item in statements if isinstance(item, str) and item.strip()]
+        self.words = [unquoted_request(item) for item in self.statements]
         self.counts, self.budgets, self.capacities = [], [], {}
         self.same_room = False
         self.one_order = bool(single_order_quote(self.words))
+        self.fixed_end = _fixed_end_time(self.words)
         for turn in self.words:
             for part in re.split('[，,。；;！!\n]', turn):
                 if _RELEASE.search(part):
@@ -150,6 +266,7 @@ class DecisionCheck:
         for basis in (state.get('summary') or {}).get('basis', []):
             if isinstance(basis, dict) and basis.get('evidence_by_verdict'):
                 conflicts.update(basis.get('claim_ids', []))
+        self.has_conflict = bool(conflicts)
         disputed = {f.get('claim_id') for f in state.get('reviews', []) if f.get('unproven_metric_link')}
         self.blocked = {}
         for analysis in state.get('analyses', []):
@@ -203,6 +320,8 @@ class DecisionCheck:
     def draft_issue(self, draft, advice=''):
         if self.issue(draft) or arithmetic_warning(advice):
             return True
+        if self.fixed_end and _asks_for_more_time(draft):
+            return True
         if not isinstance(advice, str) or _CONDITIONAL.search(advice):
             return False
         # A follow-up question to another supplier is not a booking.
@@ -220,6 +339,8 @@ class DecisionCheck:
             return item
         if any(arithmetic_warning(part) for part in (name, trade, terms)):
             return None
+        if self.fixed_end and any(_asks_for_more_time(part) for part in (name, trade, terms)):
+            return None
         if not self.one_order:
             return item
         trade = _active_terms(trade)
@@ -231,6 +352,22 @@ class DecisionCheck:
         """Check new comparisons before saving. Preserve the original discussion."""
         changed = False
         advice = value.get('recommendation')
+        # Preserve conflicts and additional conditions in the normal answer.
+        # Questions remain in the full report, separate from the two facts.
+        if (not self.has_conflict and value.get('priority_pairs')
+                and not any(value.get(k) for k in ('conditions', 'next_steps', 'sendable_text', 'options'))
+                and isinstance(advice, str) and 0 < len(advice) <= 3000
+                and (paired := grounded_tradeoff(value['priority_pairs'], self.statements)) and paired != advice):
+            advice = value['recommendation'] = paired
+            changed = True
+        if self.fixed_end and isinstance(advice, str) and 0 < len(advice) <= 3000:
+            usable = _available_slot_terms(advice)
+            if usable != advice:
+                advice = value['recommendation'] = usable or '你已说明现有档期不能延时。请按原定退场时间核对可行性。'
+                changed = True
+            if _check_idle_time(value, self.words):
+                advice = value['recommendation']
+                changed = True
         if self.one_order and isinstance(advice, str) and 0 < len(advice) <= 3000:
             # Only drop a separate trailing hypothetical after an actual choice.
             lead, end, tail = advice.rstrip('。').rpartition('。')
@@ -250,6 +387,10 @@ class DecisionCheck:
                 elif field != 'options' and isinstance(item, str) and item.strip() and len(item) <= 1000:
                     if field == 'unknowns' and arithmetic_warning(item):
                         continue
+                    if self.fixed_end:
+                        item = _available_slot_terms(item)
+                        if not item:
+                            continue
                     if self.one_order:
                         item = _active_terms(item)
                         if not item:

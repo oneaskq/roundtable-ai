@@ -5,12 +5,13 @@ from dataclasses import dataclass
 
 from . import decision_prompts as prompts
 from .decision_arithmetic import arithmetic_warning
-from .decision_checks import add_synthesis_checks, current_rechecks, rechecked_claims, update_sources
+from .decision_checks import add_synthesis_checks, current_rechecks, rechecked_claims, scope_reminder, update_sources
 from .decision_evidence import _evidence, _items, _text
 from .decision_integrity import claim_key
 from .decision_questions import (
     question_key,
     requests_short_answer,
+    requests_tradeoff_summary,
     unique_open_questions,
 )
 from .provider import ProviderError
@@ -158,7 +159,10 @@ def _revised_ids(checks):
 def synthesis_request(state, reviewed, original, public, discussion, source_map, has_updates):
     last_user_text = next((turn['content'] for turn in reversed(public) if turn.get('role') == 'user'), '')
     short_delivery = requests_short_answer(last_user_text)
-    summary_prompt = prompts.SYNTHESIS
+    review_checks = {}
+    add_synthesis_checks(review_checks, state)
+    tradeoff_only = requests_tradeoff_summary(last_user_text)
+    summary_prompt = prompts.synthesis_prompt(review_checks, tradeoff_only=tradeoff_only)
     if state.get('discussion_mode') == 'deep':
         summary_prompt += prompts.DEEP_SYNTHESIS
     revisions = (row for check in current_rechecks(state).values() for row in rechecked_claims(check))
@@ -170,7 +174,7 @@ def synthesis_request(state, reviewed, original, public, discussion, source_map,
         summary_prompt += ('\n将 brief 的每项假设、未知项和补问与用户后续发言对照。仍会影响判断且尚未回答的部分'
                            '逐项保留在 unknowns；日常插话或对其他事项的回答不能解决这些问题。')
     synthesis_brief = state['brief']
-    if short_delivery:
+    if short_delivery and not tradeoff_only:
         summary_prompt += ('\n用户要简短交付。recommendation 直接给出结论和决定性理由；如要求转发，把限定句数的成稿'
                            '放进 sendable_text，省去转发说明及重复的下一步。逐项问：在用户最新明确的标准下，'
                            '这个未知量的哪种答案会改变选择？仅把能这样说明的缺口列入 unknowns。'
@@ -201,8 +205,8 @@ def synthesis_request(state, reviewed, original, public, discussion, source_map,
         'unlinked_review_counts': state.get('unlinked_review_counts', {}),
         'extra_round': state['extra_round'], 'evidence': state['evidence'],
         'discussion': _compact_discussion(discussion, drop_roles=('独立分析', '交叉核验', '回应质疑')),
+        **review_checks,
     }
-    add_synthesis_checks(packet, state)
     # Historical claim IDs identify the original wording, not the corrected
     # figures in later replies. Give the writer a closed list of usable IDs.
     checks = packet.get('reassessments', {})
@@ -213,6 +217,10 @@ def synthesis_request(state, reviewed, original, public, discussion, source_map,
         key for key, claim in reviewed.claims.items()
         if claim.get('verification_status') == 'supported' and key not in revised
     ]
+    if tradeoff_only:
+        # Give the writer the original preferences after all interpretations
+        # without duplicating user input or suppressing a minority view.
+        packet['conversation'] = packet.pop('conversation')
     archive_brief = has_updates or (short_delivery and state.get('brief_user_confirmed') is False)
     return SynthesisRequest(packet, summary_prompt, candidates, archive_brief)
 
@@ -382,5 +390,8 @@ def record_summary(state, reviewed, request, value, *, source_map, user_statemen
         state['unresolved'] = [note for note in state['unresolved']
                                if note != '独立分析基于插话前的条件；如果补充改变了目标或硬约束，需要重新开展独立分析。']
     state['unresolved'] = unique_open_questions(state['unresolved'])
+    if state['unresolved'] and request.packet.get('repeated_review_targets'):
+        if quote := scope_reminder(value.get('scope_match'), user_statements):
+            summary['scope_quote'] = quote
     # Evidence links use the heading that was actually saved with this report.
     state['review_section_title'] = '成员核验记录'

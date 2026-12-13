@@ -627,7 +627,9 @@
           }
           const detail = node("details", "report-details");
           detail.open = expanded;
-          detail.append(node("summary", "", "查看完整报告"), full);
+          const pending = decision.short_delivery && [decision.summary.unknowns, decision.unresolved]
+            .some(rows => Array.isArray(rows) && rows.some(row => typeof row === "string" && row.trim()));
+          detail.append(node("summary", "", pending ? "查看完整报告 · 含待确认事项" : "查看完整报告"), full);
           result.append(detail);
           return result;
         }

@@ -140,6 +140,19 @@ test('a short conclusion copies only the requested answer, while the report stay
   assert.equal(show('另一条消息', d).find('button').length, 0);
 });
 
+test('a bounded comparison keeps the full report and signals open questions without adding them to the answer', () => {
+  const recommendation = '就「时间灵活」而言，乙线每小时一班。\n\n你更不愿放弃哪一点？';
+  const report = '## 当前建议与条件\n' + recommendation + '\n\n## 未决问题\n- 末班车几点？';
+  for (const extra of [{unknowns:['末班车几点？']}, {unresolved:['末班车几点？']}, {unknowns:[]}, {unknowns:['   ']}]) {
+    const d = {short_delivery:true, summary:{recommendation, unknowns:extra.unknowns}, unresolved:extra.unresolved};
+    const result = render(report, d);
+    const pending = Boolean(extra.unresolved || extra.unknowns[0]?.trim());
+    assert.equal(result.find('summary')[0].textContent, pending ? '查看完整报告 · 含待确认事项' : '查看完整报告');
+    assert.equal(result.find('button')[0].textContent, '复制结论');
+    assert.ok(result.find('details')[0].find('text').some(node => node.textContent.includes('末班车几点')));
+  }
+});
+
 test('reviews link the actual note, prior claim and peer check without inferring consensus', () => {
   const raw = '<img src=invalid> [点此](https://example.invalid)';
   const change = {by:'甲', claim:'原来选乙', note:raw, number:2, reason:'总价已变', label:'修正判断'};

@@ -229,6 +229,8 @@ def _call(stage, label, connection, packet, instruction, before_step, after_step
           deadline_sources=None, decision_check=None):
     if packet.get('scope', {}).get('single_order_quote'):
         instruction = prompts.ONE_ORDER + '\n' + instruction
+    if stage == 'synthesizer' and decision_check is not None and decision_check.fixed_end:
+        instruction += prompts.FIXED_END
     if 'answer_for_review' in packet:
         instruction += prompts.ANSWER_REVIEW
     # Deliver an outgoing message in a direct reply or in the checked final

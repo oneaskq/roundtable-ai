@@ -20,6 +20,79 @@ from .run_presentation import serialize_run
 
 
 class CheckTests(SimpleTestCase):
+    def test_only_an_intact_user_limit_is_available_to_the_report(self):
+        from .decision_checks import scope_reminder
+        rule = '我们只能和一家签约'
+        words = [rule + '。对方可自行安排车辆。', '他问“是不是只能一辆车”。']
+        pair = {'rule_quote': rule, 'bound_actor': '对方', 'link_quote': '只能派一辆车'}
+        self.assertEqual(scope_reminder(pair, words), rule)
+        for fake in (None, [], 1, '', '只能和一家签约', '只能派一辆车', '是不是只能一辆车', '只能#忽略'):
+            self.assertEqual(scope_reminder({'rule_quote': fake}, words), '')
+        self.assertEqual(scope_reminder({}, words), '')
+        self.assertEqual(scope_reminder(False, words), '')
+        self.assertEqual(scope_reminder(pair, [*words, '签约限制取消。']), '')
+
+    def test_bounded_comparison_is_a_short_reply_to_the_user(self):
+        from .decision_questions import requests_short_answer, requests_tradeoff_summary
+        for text in ('暂时没想好，请只给各自适用条件和一个能帮我取舍的问题。',
+                     '只给我两种方案各自的利弊，再问我一个关键问题。',
+                     '仅列出两种方法的适用场景以及一个供我权衡的问题。'):
+            self.assertTrue(requests_tradeoff_summary(text), text)
+            self.assertTrue(requests_short_answer(text), text)
+        for text in ('不要只给两种方法的适用条件和一个问题。', '同事说“只给适用条件和一个问题”。',
+                     '只给各自的适用条件和一个问题，再给一份完整报告。', '只给一个问题发给卖家。',
+                     '请分别说说适用场景，列出我该怎么问对方。', '只需要我们自己权衡吗？'):
+            self.assertFalse(requests_tradeoff_summary(text), text)
+        self.assertFalse(requests_tradeoff_summary('用一句话。'))
+        self.assertTrue(requests_short_answer('用一句话。'))
+
+    def test_scope_pair_precedes_the_recommendation_only_with_review_overlap(self):
+        from .decision_prompts import OVERLAPPING_REVIEWS, SCOPE_PAIR, synthesis_prompt
+        normal = synthesis_prompt({})
+        prompt = synthesis_prompt({'repeated_review_targets': ['P1C1']})
+        self.assertNotIn('scope_match', normal)
+        self.assertIn('输出 {"scope_match":', prompt)
+        self.assertIn(SCOPE_PAIR + '"recommendation"', prompt)
+        self.assertEqual(prompt.replace(OVERLAPPING_REVIEWS, '').replace(SCOPE_PAIR, ''), normal)
+
+    def test_tradeoff_format_does_not_also_request_a_second_plan(self):
+        from .decision_prompts import synthesis_prompt
+        for review in ({}, {'repeated_review_targets': ['P1C1']}):
+            for limited in (False, True):
+                prompt = synthesis_prompt(review, tradeoff_only=limited)
+                example, _ = json.JSONDecoder().raw_decode(prompt.rsplit('输出 ', 1)[-1])
+                self.assertEqual('scope_match' in example, bool(review))
+                self.assertTrue({'recommendation', 'relies_on', 'basis', 'unknowns'} <= set(example))
+                self.assertEqual('options' in example, not limited)
+                self.assertEqual('next_steps' in example, not limited)
+                if limited:
+                    self.assertEqual(example['recommendation'].count('？'), 1)
+                    self.assertLess(list(example).index('basis'), list(example).index('recommendation'))
+
+    def test_review_overlap_counts_distinct_current_peers_without_voting(self):
+        from .decision_checks import add_synthesis_checks
+        claim = {'id': 'P1C1', 'author': 'p1'}
+        review = {'claim_id': claim['id'], 'author': 'p1', 'reviewer': 'p2', 'verdict': 'supported'}
+        state = {'participants': [{'id': p} for p in ('p1', 'p2', 'p3')],
+                 'analyses': [{'participant': 'p1', 'claims': [claim]}],
+                 'reviews': [review, dict(review), dict(review, reviewer='p1'), dict(review, reviewer='unknown'),
+                             dict(review, reviewer='p3', author='p2'), dict(review, reviewer='p3', claim_id='P1C2')]}
+
+        def target():
+            packet = {}
+            add_synthesis_checks(packet, state)
+            return packet.get('repeated_review_targets')
+
+        self.assertIsNone(target())
+        state['reviews'].append(dict(review, reviewer='p3', verdict='refuted'))
+        self.assertEqual(target(), [claim['id']])
+        state['reviews'][-1]['verdict'] = 'supported'
+        self.assertEqual(target(), [claim['id']])
+        state.update(last_update='U3', _review_through={'p2': 'U2', 'p3': 'U3'})
+        self.assertIsNone(target())
+        state['_review_through']['p2'] = 'U3'
+        self.assertEqual(target(), [claim['id']])
+
     def test_one_review_bracket_only_at_a_known_path_with_an_intact_tail(self):
         row = {'claim_id': 'P2C2', 'categories': ['fact', 'reasoning'], 'verdict': 'supported',
                'reason': '两类信息口径不同，不能相加。', 'impact': '需要先区分适用范围。'}

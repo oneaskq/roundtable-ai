@@ -317,7 +317,46 @@ def current_premises(state):
             if check.get('through') == state.get('last_update')}
 
 
+def repeated_review_targets(state):
+    """Locate overlap in attention, without treating it as agreement or error."""
+    authors = {claim['id']: analysis['participant'] for analysis in state.get('analyses', [])
+               for claim in analysis.get('claims', []) if claim.get('id') and analysis.get('participant')}
+    members = {part['id'] for part in state.get('participants', [])}
+    through = state.get('_review_through', {})
+    last = state.get('last_update')
+    reviewers = {}
+    for row in state.get('reviews', []):
+        key, reviewer, author = row.get('claim_id'), row.get('reviewer'), row.get('author')
+        if (reviewer not in members or author not in members or author == reviewer or authors.get(key) != author
+                or through.get(reviewer) != last):
+            continue
+        reviewers.setdefault(key, set()).add(reviewer)
+    return [key for key in authors if len(reviewers.get(key, ())) > 1]
+
+
+def scope_reminder(pair, statements):
+    """Return just the user's own rule. The writer's action labels are not evidence."""
+    if not isinstance(pair, dict):
+        return ''
+    statements = [text for text in statements if isinstance(text, str)]
+    rule = pair.get('rule_quote')
+    if (not isinstance(rule, str) or not 2 <= len(rule) <= 64
+            or not re.search(r'不得|不能|不许|不可|不允许|禁止|必须|只能|仅限', rule)
+            or re.search(r'[^\w，、：:. -]|不再|撤销|撤回|作废|更正|放宽|取消', rule)
+            or rule not in condition_quotes(statements)):
+        return ''
+    # A reminder beside unresolved questions must not revive a withdrawn
+    # condition. Skip it when the affected requirement is ambiguous.
+    current = next(i for i in range(len(statements) - 1, -1, -1) if rule in statements[i])
+    later = [statements[current].rsplit(rule, 1)[1], *statements[current + 1:]]
+    if any(re.search(r'作废|撤回|撤销|更正|取消|放宽|不再|现在允许|现在可以', unquoted_request(t)) for t in later):
+        return ''
+    return rule
+
+
 def add_synthesis_checks(packet, state):
+    if targets := repeated_review_targets(state):
+        packet['repeated_review_targets'] = targets
     if shared := current_shared_checks(state):
         packet['shared_checks'] = shared
     checks = current_premises(state)

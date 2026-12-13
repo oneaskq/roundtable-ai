@@ -278,7 +278,11 @@ def render_result(state):
     else:
         lines.append('- 交叉审查未记录重要质疑；独立建议仍可能不同，结论也未必经过外部核实。')
     if state['unresolved']:
-        lines += ['\n未决事项：'] + ['- ' + x for x in unique_open_questions(state['unresolved'])]
+        lines.append('\n未决事项：')
+        if quote := summary.get('scope_quote'):
+            lines.append(f'你曾提到「{quote}」。核对下面的推断时，先看这句话限制的是谁、哪一步。'
+                         '把限制延伸到其他人或后续做法，需要另外的依据。')
+        lines += ['- ' + x for x in unique_open_questions(state['unresolved'])]
     if state.get('initial_brief_notes'):
         lines += ['\n## 插话前的问题说明', '以下是补充前的记录，其中仍可能有未解决的问题，请对照最新条件和本轮未决事项。']
         lines.extend('- ' + note for note in state['initial_brief_notes'])
