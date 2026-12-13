@@ -1,5 +1,6 @@
 """JSON field checks shared by model replies and generated files."""
 import json
+import re
 
 
 class DuplicateField(ValueError):
@@ -46,6 +47,44 @@ def loads_decision(raw):
         if any(not any(item is value for value in allowed) for item in padded):
             raise DuplicateField('duplicate field')
     return result
+
+
+def normalize_review_envelope(raw):
+    """Accept one misplaced array delimiter before a separate premise check.
+
+    Some providers close the findings list twice, leaving one object open
+    before the first bracket. Only move that closing brace and bracket when
+    the single finding and its sibling are complete. Never guess missing text,
+    drop duplicate fields, repair truncated output or rewrite quoted values.
+    """
+    if not raw.rstrip().endswith('}') or '"premise_check"' not in raw:
+        return raw
+    try:
+        loads_strict(raw)
+    except json.JSONDecodeError as exc:
+        pos = exc.pos
+    except (ValueError, TypeError, RecursionError):
+        return raw
+    else:
+        return raw
+    if not re.match(r'\]\s*,\s*"premise_check"\s*:', raw[pos:]) or not raw[:pos].rstrip().endswith('}'):
+        return raw
+    tail = re.search(r'\]\s*\}\s*$', raw)
+    if not tail or tail.start() <= pos:
+        return raw
+    candidate = raw[:pos] + '}' + raw[pos:tail.start()]
+    try:
+        parsed = loads_strict(candidate)
+    except (ValueError, TypeError, RecursionError):
+        return raw
+    if not isinstance(parsed, dict) or set(parsed) != {'findings', 'premise_check'}:
+        return raw
+    findings = parsed['findings']
+    if not (isinstance(findings, list) and len(findings) == 1 and isinstance(findings[0], dict)
+            and isinstance(parsed['premise_check'], dict)
+            and findings[0].get('claim_id') and findings[0]['claim_id'] == parsed['premise_check'].get('claim_id')):
+        return raw
+    return candidate
 
 
 def loads_strict(raw):

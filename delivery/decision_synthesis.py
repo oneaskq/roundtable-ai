@@ -192,6 +192,14 @@ def synthesis_request(state, reviewed, original, public, discussion, source_map,
         'discussion': _compact_discussion(discussion, drop_roles=('独立分析', '交叉核验', '回应质疑')),
     }
     add_synthesis_checks(packet, state)
+    # Historical claim IDs identify the original wording, not the corrected
+    # figures in later replies. Give the writer a closed list of usable IDs.
+    revised = {item['claim_id'] for item in packet.get('reassessments', {}).values()
+               if item.get('claim_id') and item.get('decision') in ('revise', 'open')}
+    packet['supported_premise_ids'] = [
+        key for key, claim in reviewed.claims.items()
+        if claim.get('verification_status') == 'supported' and key not in revised
+    ]
     archive_brief = has_updates or (short_delivery and state.get('brief_user_confirmed') is False)
     return SynthesisRequest(packet, summary_prompt, candidates, archive_brief)
 

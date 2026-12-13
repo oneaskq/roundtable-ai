@@ -89,7 +89,8 @@ recommendation 用一两句直接回应用户关心的具体事：说出你倾�
 单独核对这个问题的问法是否遗漏了实际可行的选择，或误把一个指标当作目标。若存在能改变决定的可逆尝试，
 说明如何验证和何时改变建议，不假设它一定可行。用户已限定可选范围时不要另外造选项。
 把每次、每天和每周分开，缺少频次时保留变量。单位换算、直接比较以及指出证据不足时，metric_link 填 null。
-只有从一个指标推断另一个指标时，才在对应主张内将它换成对象，填写 measured（测量指标）和 concluded（决策指标）。
+只有从一个指标推断另一个指标时，才在对应主张内将它换成对象，填写 measured 和 concluded 两个指标名。
+例如由点击推断满意度需要额外依据。比较同种费用的高低、用数量计算比例都留 null，算式、结果和方案名不要填成指标。
 尽量使用来源原文的词。只有前提的证据不能证明两者之间的因果关系。
 输出 {"recommendation":"...", "stance":"support|oppose|conditional", "stance_reason":"...",
 "claims":[{"text":"...","proposal":"...","metric":"...","metric_link":null,
@@ -99,7 +100,8 @@ recommendation 用一两句直接回应用户关心的具体事：说出你倾�
 REVIEW = DISCUSSION + '''从 review_targets 选对方最影响决定的一条主张。即使结论合理，也要对照原文复核标准、依据和推论。
 findings 只记这项核验。reason 直接答对方，认可说清理由和条件，质疑指出哪一步会改变建议。无实质补充可留空数组。
 按主张的 evidence_ids 核对实际收到的引文和范围。evidence 可直接列对应 E 编号。新引文要逐字摘录并写明范围。
-需计算时填含 expression（纯算式）和 scope（范围）的 calculation 对象。普通正向核对附依据，important 填 false。
+需计算时填含 expression（纯算式）和 scope（范围）的 calculation 对象。
+important 表示需要对方再回应。已经有依据且无实质遗漏的认可，即使问题很重要也填 false。
 违反硬约束、足以改变选择的遗漏或推理错误填 true。无依据用 unverified。只有尚未决定的取舍才用 user_decision。
 目标改变时复核推论。原来算对的数字不算未决。open_question 只留一个会改变选择且尚未回答的问题，否则留空字符串。
 发现跨指标推断时补出 metric_link 的 measured、concluded。支持该推断须用 bridge_quote 逐字引用 evidence 中
@@ -227,7 +229,9 @@ unknowns 仅留一两个会改变判断且确实没有答案的问题。部分�
 final_opinions 仅包含实际回应质疑的成员，不能把未回应者的初始意见当成其最终立场或认同。
 若 unlinked_review_counts 中有记录，这些核验未能对应可用主张，不能归到任何人名下或据此推断共识。
 独立建议不同但无人提出质疑时仍应反映这些不同建议及未解决的取舍。
-relies_on 只列在建议中直接当作成立前提的主张编号。反例、假设、待核实项和只在报告中讨论的主张不列入。
+relies_on 只能选 supported_premise_ids 里直接采用的原主张编号，列表为空时必须填 []。
+原编号始终指最初的原话。用户纠正后的新事实或按新条件重算的结果，直接写进建议和 basis，不要挂在旧编号下。
+归纳时不需要凑主张编号。已被推翻的旧算式，即使在解释变化时提及，也不能写进 relies_on。
 输出 {"recommendation":"...","relies_on":[],
 "conditions":["..."],"basis":[{"text":"...","status":"user_stated|supported|refuted|unverified|inference",
 "claim_id":"P1C1","evidence_ids":["E1"]}],"options":[{"name":"方案名称","tradeoffs":"优点与代价",

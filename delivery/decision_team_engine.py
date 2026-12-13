@@ -65,7 +65,7 @@ from .decision_synthesis import (
     synthesis_request,
 )
 from .draft_wording import guard_decision_wording
-from .json_parsing import DuplicateField, loads_decision
+from .json_parsing import DuplicateField, loads_decision, normalize_review_envelope
 from .provider import ProviderError, generate_reply
 from .public_research import (
     declines_public_search,
@@ -245,6 +245,8 @@ def _call(stage, label, connection, packet, instruction, before_step, after_step
     output = _public_output(generate_reply([{'role': 'user', 'content': encoded}], **call_kwargs))
     # A model may still ignore the prompt. Do not publish its unsupported claim
     # that an unavailable external operation or human review was performed.
+    if stage.startswith('review_'):
+        output = normalize_review_envelope(_strip_fence(output))
     value = _member_output(output, label, skip)
     changed = guard_public_wording(value, packet, deadline_sources=deadline_sources)
     if decision_check is not None:
@@ -764,9 +766,13 @@ class _Discussion:
             by_author.setdefault(member, [])
         # A supported, non-material check already includes an explanation and
         # evidence. Don't buy an echo or infer a final opinion from silence.
-        if planning and not self.has_updates and not state.get('unlinked_review_counts') and not pending:
-            for member, items in list(by_author.items()):
-                if ordinary_agreements(items):
+        if planning and not state.get('unlinked_review_counts') and not pending:
+            for member, items in by_author.items():
+                covered = not self.has_updates or (
+                    self.updates and state.get('discussion_mode') and state.get('_update_sources') == self.updates
+                    and state.get('_review_through', {}).get(member) == self.updates[-1]
+                    and not needs_recheck(state, member))
+                if covered and ordinary_agreements(items) and member not in state.get('skipped_agreements', []):
                     state.setdefault('skipped_agreements', []).append(member)
         # A checkpoint can follow a skipped step, which has no completed call
         # to reuse. Respect the original schedule rather than calling it now.
