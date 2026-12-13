@@ -138,7 +138,8 @@ REVIEW_LENSES = (
 )
 
 RECHECK = '''
-最后复评自己的关键主张。按 updates_after_analysis 的顺序查 sources 中每条补充，只给一份当前 reassessment。
+从 recheck_own_claims 中只选最影响当前建议的一条主张复评。按 updates_after_analysis 的顺序查 sources 中每条补充。
+只给一个 reassessment 对象，claim_id、source、kind、decision、reason 各写一次。
 有多条补充时，把除 source 以外每条补充的编号作为 effects 的键，逐条写明对判断的影响。
 即使只是追问或已由下一条替换，也说清保留或替换了什么。不得把用户的催促算成新事实。
 source 选其中最影响判断的一条。kind 只选一个，事实更正用 fact，改变取舍用 priority，单纯质疑或要求同意用 challenge，
@@ -182,7 +183,7 @@ def peer_shape(stage, packet, *, reply):
         }
     if 'recheck_own_claims' in packet:
         example['reassessment'] = {
-            'claim_id': 'recheck_own_claims 中自己的主张编号', 'source': '决定性补充的U编号',
+            'claim_id': '只选自己最关键的一条主张编号', 'source': '决定性补充的U编号',
             'kind': 'fact|priority|challenge|request|reasoning', 'decision': 'revise|retain|open',
             'reason': '哪条原判断改变或仍成立，为什么，现在如何选',
         }

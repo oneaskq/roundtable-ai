@@ -324,7 +324,7 @@ def guard_decision_wording(value, packet):
     # stance or review instead of the intended user_reply field. Leave source
     # excerpts, claims and any reported speech intact.
     explanations = [value, *(value[k] for k in ('premise_check', 'reassessment') if isinstance(value.get(k), dict))]
-    for field in ('findings', 'responses'):
+    for field in ('findings', 'responses', 'reassessment'):
         if isinstance(value.get(field), list):
             explanations.extend(item for item in value[field] if isinstance(item, dict))
     for item in explanations:

@@ -55,10 +55,10 @@ class CheckTests(SimpleTestCase):
         label = state['participants'][1]['label']
         premise = '我和 P2 都默认“P2 也支持”，需要核对 P2 型号。'
         state['premise_checks']['p1']['premise'] = premise
-        state['reassessments']['p1']['reason'] = 'U2说明可以用，U3不明。'
+        state['reassessments']['p1']['reason'] = 'U2说明可以用，U3不明。根据U2，保留“根据U2，型号有效”和 U2 型号。'
         trace = discussion_checks(state)
         self.assertEqual(trace['premises'][0]['premise'], premise.replace('P2 都', label + ' 都'))
-        self.assertEqual(trace['changes'][0]['reason'], '第1条补充说明可以用，U3不明。')
+        self.assertEqual(trace['changes'][0]['reason'], '第1条补充说明可以用，U3不明。根据第1条补充，保留“根据U2，型号有效”和 U2 型号。')
         self.assertEqual(state['premise_checks']['p1']['premise'], premise)
 
     def test_only_nameless_empty_padding_in_a_top_level_optional_check_can_be_ignored(self):

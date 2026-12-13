@@ -171,7 +171,8 @@ def guard_public_deadlines(value, source_texts):
     for key in ('premise_check', 'reassessment'):
         if isinstance(value.get(key), dict):
             check(value[key], ('premise', 'effect', 'reason'))
-    for key, fields in (('options', ('tradeoffs', 'conditions')), ('responses', ('reason',)), ('findings', ('reason',))):
+    for key, fields in (('options', ('tradeoffs', 'conditions')), ('responses', ('reason',)),
+                        ('findings', ('reason',)), ('reassessment', ('reason',))):
         for item in value.get(key, []) if isinstance(value.get(key), list) else ():
             if isinstance(item, dict):
                 check(item, fields)
@@ -370,7 +371,7 @@ def guard_metric_wording(value, packet):
         del value['sendable_text']
         changed = True
     for key, fields in (('responses', ('reason',)), ('findings', ('reason',)),
-                        ('options', ('tradeoffs', 'conditions'))):
+                        ('reassessment', ('reason',)), ('options', ('tradeoffs', 'conditions'))):
         rows = value.get(key)
         if isinstance(rows, list):
             for row in rows:

@@ -87,6 +87,40 @@ def normalize_analysis_proposals(raw):
         return raw
 
 
+def normalize_reassessment_group(raw, *, accept):
+    """Separate complete, adjacent rows only in the requested top-level check.
+
+    A provider occasionally runs the five fields together without row
+    delimiters. Never prefer one value to another. All other objects still
+    require unique fields, and the caller must verify the entire group.
+    Allow one redundant closing brace only directly after this final field.
+    """
+    if not isinstance(raw, str) or raw.count('"claim_id"') < 2 or '"reassessment"' not in raw:
+        return raw
+    fields = ('claim_id', 'source', 'kind', 'decision', 'reason')
+    groups = []
+
+    def read(pairs):
+        keys = tuple(name for name, _ in pairs)
+        if keys not in (fields * 2, fields * 3):
+            return _unique_object(pairs)
+        rows = [dict(pairs[i:i + len(fields)]) for i in range(0, len(pairs), len(fields))]
+        groups.append(rows)
+        return rows
+
+    try:
+        decoder = json.JSONDecoder(object_pairs_hook=read, parse_constant=_reject_constant)
+        value, end = decoder.raw_decode(raw)
+        tail = raw[end:].strip()
+        if (len(groups) != 1 or not isinstance(value, dict) or value.get('reassessment') is not groups[0]
+                or (tail and (tail != '}' or next(reversed(value)) != 'reassessment'))
+                or not accept(groups[0])):
+            return raw
+        return json.dumps(value, ensure_ascii=False, allow_nan=False)
+    except (ValueError, TypeError, RecursionError):
+        return raw
+
+
 def normalize_review_envelope(raw):
     """Accept one misplaced array delimiter before a separate premise check.
 

@@ -7,6 +7,7 @@ import re
 
 from . import decision_prompts as prompts
 from .decision_questions import unquoted_request
+from .json_parsing import normalize_reassessment_group
 
 
 # These are hints to verify against the original wording, not an exhaustive
@@ -166,7 +167,7 @@ def update_coverage(state):
         effects = {}
         for member, check in checks.items():
             if source == check['source']:
-                effects[member] = check['reason']
+                effects[member] = '　'.join(row['reason'] for row in rechecked_claims(check))
             elif source in check.get('effects', {}):
                 effects[member] = check['effects'][source]
         result.append({'source': source, 'number': index, 'effects': effects})
@@ -182,21 +183,64 @@ def needs_recheck(state, member):
     return any(member not in row['effects'] for row in update_coverage(state))
 
 
-def record_recheck(state, value, own, updates):
-    """A self-assessment belongs to one of this author's claims and a real new user turn."""
-    item = value.get('reassessment')
-    if not isinstance(item, dict) or not updates:
-        return
+def _rechecked_claim(item, claim_ids, updates):
+    if not isinstance(item, dict):
+        return None
     claim_id = _line(item.get('claim_id'), 12).upper()
     source = _line(item.get('source'), 12).upper()
     kind, decision = item.get('kind'), item.get('decision')
     reason = _line(item.get('reason'), 360)
-    if (source not in updates or not reason or claim_id not in {claim['id'] for claim in own['claims']}
+    if (source not in updates or not reason or claim_id not in claim_ids
             or kind not in ('fact', 'priority', 'challenge', 'request', 'reasoning')
             or decision not in ('revise', 'retain', 'open')
             or decision == 'revise' and kind in ('challenge', 'request')):
+        return None
+    return {'claim_id': claim_id, 'source': source, 'kind': kind, 'decision': decision, 'reason': reason}
+
+
+def _check_group(items, claim_ids, updates):
+    """One member, one update, a distinct decision for each identified claim."""
+    if len(updates) != 1 or not 2 <= len(items) <= 3:
+        return None
+    claims = []
+    for item in items:
+        claim = _rechecked_claim(item, claim_ids, updates)
+        if not claim or set(item) != set(claim):
+            return None
+        del claim['source']
+        claims.append(claim)
+    if len({c['claim_id'] for c in claims}) != len(items):
+        return None
+    return {'source': updates[0], 'by_claim': claims}
+
+
+def normalize_reassessment(raw, packet):
+    updates = packet.get('updates_after_analysis', [])
+    claim_ids = packet.get('recheck_own_claims', {})
+    if len(updates) != 1 or len(claim_ids) < 2:
+        return raw
+    return normalize_reassessment_group(raw, accept=lambda items: _check_group(items, claim_ids, updates))
+
+
+def rechecked_claims(check):
+    """Single-claim checkpoints and archived discussions keep their original shape."""
+    return check.get('by_claim') or (check,)
+
+
+def record_recheck(state, value, own, updates):
+    """Attribute each decision to its own claim without counting an author twice."""
+    item = value.get('reassessment')
+    if not updates:
         return
-    effects = item.get('effects')
+    claim_ids = {claim['id'] for claim in own['claims']}
+    if isinstance(item, list):
+        check = _check_group(item, claim_ids, updates)
+    else:
+        check = _rechecked_claim(item, claim_ids, updates)
+    if not check:
+        return
+    source = check['source']
+    effects = item.get('effects') if isinstance(item, dict) else None
     checked = {}
     if isinstance(effects, dict):
         for key in updates:
@@ -209,9 +253,7 @@ def record_recheck(state, value, own, updates):
         if not {previous['source'], *previous.get('effects', {})} <= {source, *checked}:
             return
     state.setdefault('reassessments', {})[own['participant']] = {
-        'claim_id': claim_id, 'source': source, 'through': updates[-1],
-        'update_number': updates.index(source) + 1,
-        'kind': kind, 'decision': decision, 'reason': reason,
+        **check, 'through': updates[-1], 'update_number': updates.index(source) + 1,
         **({'effects': checked} if checked else {}),
     }
 

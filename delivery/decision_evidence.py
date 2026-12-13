@@ -7,7 +7,7 @@ from decimal import Decimal, DivisionByZero, InvalidOperation, localcontext
 
 from django.utils import timezone
 
-from .decision_checks import answer_required, current_rechecks
+from .decision_checks import answer_required, current_rechecks, rechecked_claims
 from .decision_integrity import survey_limit
 from .decision_review import bridge_is_cited, metric_link, review_contact_inference
 from .provider import ProviderError
@@ -326,9 +326,9 @@ def _confirmed_correction(value, finding, state, source_map):
     addressee across multiple findings.
     """
     revision = current_rechecks(state).get(finding['author'])
-    if (not revision or revision['decision'] != 'revise' or revision['claim_id'] != finding['claim_id']
-            or revision['kind'] not in ('fact', 'priority') or revision['source'] != state.get('last_update')
-            or finding.get('verdict') != 'refuted'):
+    if (not revision or revision['source'] != state.get('last_update') or finding.get('verdict') != 'refuted'
+            or not any(item['decision'] == 'revise' and item['claim_id'] == finding['claim_id']
+                       and item['kind'] in ('fact', 'priority') for item in rechecked_claims(revision))):
         return []
     allowed = {e['id']: e for e in state['evidence'] if e['id'] in finding['evidence_ids'] and e['type'] == 'user'}
     if 'evidence' not in value:

@@ -4,7 +4,7 @@ import re
 from dataclasses import dataclass
 
 from . import decision_prompts as prompts
-from .decision_checks import add_synthesis_checks, update_sources
+from .decision_checks import add_synthesis_checks, rechecked_claims, update_sources
 from .decision_evidence import _evidence, _items, _text
 from .decision_integrity import claim_key
 from .decision_questions import (
@@ -194,7 +194,10 @@ def synthesis_request(state, reviewed, original, public, discussion, source_map,
     add_synthesis_checks(packet, state)
     # Historical claim IDs identify the original wording, not the corrected
     # figures in later replies. Give the writer a closed list of usable IDs.
-    revised = {item['claim_id'] for item in packet.get('reassessments', {}).values()
+    checks = packet.get('reassessments', {})
+    if any('by_claim' in check for check in checks.values()):
+        summary_prompt += '\nby_claim 列出同一成员针对不同主张的复评。逐条核对，不要算成多位成员的意见。'
+    revised = {item['claim_id'] for check in checks.values() for item in rechecked_claims(check)
                if item.get('claim_id') and item.get('decision') in ('revise', 'open')}
     packet['supported_premise_ids'] = [
         key for key, claim in reviewed.claims.items()

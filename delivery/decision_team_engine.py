@@ -24,6 +24,7 @@ from .decision_checks import (
     link_updates,
     member_brief,
     needs_recheck,
+    normalize_reassessment,
     ordinary_agreements,
     record_premise,
     record_recheck,
@@ -249,6 +250,8 @@ def _call(stage, label, connection, packet, instruction, before_step, after_step
         output = normalize_review_envelope(_strip_fence(output))
     elif stage.startswith('analysis_'):
         output = normalize_analysis_proposals(_strip_fence(output))
+    if 'recheck_own_claims' in packet and stage.startswith(('review_', 'response_', 'reassess_')):
+        output = normalize_reassessment(_strip_fence(output), packet)
     value = _member_output(output, label, skip)
     changed = guard_public_wording(value, packet, deadline_sources=deadline_sources)
     if decision_check is not None:

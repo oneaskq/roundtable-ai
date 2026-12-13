@@ -5,9 +5,12 @@ from unittest.mock import Mock, patch
 
 from django.test import SimpleTestCase
 
+from .decision_checks import needs_recheck, record_recheck
 from .decision_integrity import DecisionCheck
+from .decision_report import attach_reassessments, discussion_checks
 from .decision_synthesis import ReviewedClaims, synthesis_request
 from .decision_team_engine import _call, _Discussion
+from .json_parsing import loads_strict
 from .provider import ProviderError
 
 
@@ -40,6 +43,101 @@ class ReviewFormatTests(SimpleTestCase):
         ):
             with self.subTest(raw=raw), self.assertRaises(ProviderError):
                 self.complete(raw)
+
+
+class GroupedRecheckTests(SimpleTestCase):
+    def setUp(self):
+        self.items = [
+            {'claim_id': 'P1C1', 'source': 'U2', 'kind': 'fact', 'decision': 'revise', 'reason': '不再按整天计算。'},
+            {'claim_id': 'P1C2', 'source': 'U2', 'kind': 'reasoning', 'decision': 'retain', 'reason': '仍能分开买。'},
+            {'claim_id': 'P1C3', 'source': 'U2', 'kind': 'fact', 'decision': 'open', 'reason': '附加费尚未确认。'},
+        ]
+        self.claims = {'P1C1': '两天包场', 'P1C2': '可分开买', 'P1C3': '免附加费'}
+        self.packet = {'recheck_own_claims': self.claims, 'updates_after_analysis': ['U2']}
+        self.own = {'participant': 'p1', 'claims': [
+            {'id': key, 'text': text, 'verification_status': 'supported'} for key, text in self.claims.items()]}
+        self.state = {'participants': [{'id': 'p1', 'label': '成员甲'}],
+                      'last_update': 'U2', '_update_sources': ['U2'], '_update_notes': {'U2': 'note'},
+                      'discussion_mode': 'deep', 'brief': {}, 'analyses': [self.own], 'responses': [],
+                      'final_opinions': [], 'extra_round': None, 'reviews': [], 'evidence': []}
+
+    @staticmethod
+    def combined(rows):
+        body = ','.join(json.dumps(item, ensure_ascii=False)[1:-1] for item in rows)
+        return '{"findings":[],"reassessment":{' + body + '}}'
+
+    def ask(self, raw, *, packet=None, stage='review_p1'):
+        saved = Mock()
+        with patch('delivery.decision_team_engine.generate_reply', return_value=raw) as generate:
+            value = _call(stage, '核对', None, self.packet if packet is None else packet, '', Mock(), saved,
+                          deadline_sources=())
+        generate.assert_called_once()
+        self.assertEqual(loads_strict(saved.call_args.args[1]), value)
+        return value
+
+    def test_distinct_decisions_survive_replay_and_summary_without_extra_votes_or_retries(self):
+        value = self.ask(self.combined(self.items) + '}')
+        self.assertEqual(value['reassessment'], self.items)
+        record_recheck(self.state, value, self.own, ['U2'])
+        self.assertFalse(needs_recheck(self.state, 'p1'))
+        notes = {'note': {'id': 'note'}}
+        attach_reassessments(self.state, notes)
+        rows = notes['note']['reassessment']['changes']
+        self.assertEqual(len(rows), 1)
+        for item in self.items:
+            self.assertIn(item['reason'], rows[0]['reason'])
+        result = discussion_checks(self.state, {'note': '第二天只用一小时。'})
+        self.assertEqual([r['claim'] for r in result['changes']], list(self.claims.values()))
+        self.assertEqual([r['label'] for r in result['changes']], ['修正原主张', '维持原主张', '原主张待定'])
+        self.assertTrue(all(r['note'] == '第二天只用一小时。' for r in result['changes']))
+        reviewed = ReviewedClaims({c['id']: c for c in self.own['claims']}, [], [], [])
+        original = [{'role': 'user', 'content': '按两天算。'}]
+        packet = synthesis_request(self.state, reviewed, original,
+                                   original + [{'role': 'user', 'content': '第二天只用一小时。'}], [], {}, True).packet
+        self.assertEqual(packet['supported_premise_ids'], ['P1C2'])
+        self.assertEqual(list(packet['reassessments']), ['p1'])
+        self.assertEqual(len(packet['reassessments']['p1']['by_claim']), 3)
+        self.state.update(last_update='U3', _update_sources=['U2', 'U3'])
+        self.assertTrue(needs_recheck(self.state, 'p1'))
+        self.assertEqual(discussion_checks(self.state)['changes'], [])
+
+    def test_all_rows_receive_action_and_deadline_checks_before_saving(self):
+        rows = self.items[:2]
+        rows[0]['reason'] = '我已联网搜索并查到结果。'
+        with self.assertRaises(ProviderError):
+            self.ask(self.combined(rows))
+        rows[0]['reason'] = '确认“28号前”免费取消的具体时刻。'
+        rows[1]['reason'] = '仍能分开买。保留引用“}”和“]”。'
+        for stage in ('review_p1', 'response_p1', 'reassess_p1_U2'):
+            with self.subTest(stage=stage):
+                result = self.ask(self.combined(rows), stage=stage)['reassessment']
+                self.assertIn('尚不能确认这项截止时间', result[0]['reason'])
+                self.assertEqual(result[1], rows[1])
+
+    def test_no_guessing_ownership_update_boundaries_or_conflicting_decisions(self):
+        first, second, third = self.items
+        raw = self.combined([first, second])
+        for change in ({'claim_id': 'p1c1'}, {'claim_id': 'P2C2'}, {'kind': 'challenge', 'decision': 'revise'},
+                       {'reason': ' '}, {'reason': 'x' * 361}, {'source': 'U1'}, {'effects': {}}, {'decision': 'ok'}):
+            rows = [first, {**second, **change}]
+            with self.subTest(change=change):
+                with self.assertRaises(ProviderError):
+                    self.ask(self.combined(rows))
+                record_recheck(self.state, {'reassessment': rows}, self.own, ['U2'])
+                self.assertNotIn('reassessments', self.state)
+        for invalid in (raw[:-1], raw + '}}', raw + '{}', raw + ' trailing', raw.replace('reassessment', 'other'),
+                        '{"evidence":' + raw + '}', raw.replace('[]', '[{"x":1,"x":1}]'),
+                        self.combined([first, second, third, dict(third, claim_id='P1C4')]),
+                        self.combined([first, dict(reversed(list(second.items())))]),
+                        raw.replace('"reason":', '"source":"U2","reason":', 1),
+                        raw.replace('"reassessment":', '"reassessment":{},"reassessment":')):
+            with self.subTest(invalid=invalid), self.assertRaises(ProviderError):
+                self.ask(invalid)
+        for packet in ({}, {**self.packet, 'updates_after_analysis': ['U2', 'U3']}):
+            with self.assertRaises(ProviderError):
+                self.ask(raw, packet=packet)
+        with self.assertRaises(ProviderError):
+            self.ask(raw, stage='synthesizer')
 
 
 class UpdatedEvidenceTests(SimpleTestCase):

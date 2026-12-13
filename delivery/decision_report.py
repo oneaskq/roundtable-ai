@@ -2,7 +2,9 @@
 
 import re
 
-from .decision_checks import current_premises, current_rechecks, current_shared_checks, update_coverage
+from .decision_checks import (
+    current_premises, current_rechecks, current_shared_checks, rechecked_claims, update_coverage,
+)
 from .decision_questions import unique_open_questions
 from .provider import ProviderError
 from .public_research import research_note
@@ -39,6 +41,7 @@ def _citation_suffix(refs):
 _CHECK_REFERENCE = re.compile(
     r'“[^”]*”|「[^」]*」|"[^"]*"|‘[^’]*’|『[^』]*』'
     r'|(?<![a-zA-Z0-9_])(?P<member>p[1-3])(?=\s*(?:都|也|共同|的(?:主张|建议|判断|分析)|认为|提出|指出|默认|假设))'
+    r'|(?P<given>(?:根据|依据|结合)\s*)(?P<cited>U\d+)(?=\s*[,，])'
     r'|(?<![a-zA-Z0-9_])(?P<update>U\d+)(?=\s*(?:又|已|说明|明确|更正|纠正|补充|确认|要求))', re.I)
 
 
@@ -47,6 +50,8 @@ def _check_wording(text, people, updates):
     def readable(match):
         if member := match['member']:
             return people.get(member.lower(), member)
+        if cited := match['cited']:
+            return match['given'] + updates.get(cited.upper(), cited)
         if update := match['update']:
             return updates.get(update.upper(), update)
         return match[0]
@@ -73,8 +78,14 @@ def attach_reassessments(state, notes):
         for member, name in people.items():
             if effect := row['effects'].get(member):
                 check = state['reassessments'][member]
-                changes.append({'by': name, 'reason': _check_wording(effect, people, updates),
-                                'label': _CHANGE_LABELS[check['decision']] if check['source'] == source else '影响'})
+                if source != check['source']:
+                    label = '影响'
+                elif 'by_claim' in check:
+                    label = '逐项复评'
+                    effect = '　'.join(f"{_CHANGE_LABELS[c['decision']]} · {c['reason']}" for c in check['by_claim'])
+                else:
+                    label = _CHANGE_LABELS[check['decision']]
+                changes.append({'by': name, 'reason': _check_wording(effect, people, updates), 'label': label})
             else:
                 missing.append(name)
         note['reassessment'] = {'changes': changes, 'missing': missing}
@@ -107,13 +118,14 @@ def discussion_checks(state, notes=None):
                              'premise': _check_wording(check['premise'], people, updates),
                              'effect': _check_wording(check['effect'], people, updates)})
         if revision := revisions.get(member):
-            changes.append({'by': name, 'claim': claims[revision['claim_id']]['text'],
-                            'label': _CHANGE_LABELS[revision['decision']],
-                            'number': revision['update_number'],
-                            'reason': _check_wording(revision['reason'], people, updates)})
             note_id = state.get('_update_notes', {}).get(revision['source'])
-            if note_id and notes and note_id in notes:
-                changes[-1]['note'] = notes[note_id]
+            for item in rechecked_claims(revision):
+                changes.append({'by': name, 'claim': claims[item['claim_id']]['text'],
+                                'label': _CHANGE_LABELS[item['decision']],
+                                'number': revision['update_number'],
+                                'reason': _check_wording(item['reason'], people, updates)})
+                if note_id and notes and note_id in notes:
+                    changes[-1]['note'] = notes[note_id]
         elif state.get('last_update'):
             missing.append(name)
     result = {'premises': premises, 'changes': changes, 'missing': missing}

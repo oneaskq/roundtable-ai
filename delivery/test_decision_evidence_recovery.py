@@ -118,6 +118,13 @@ class RecordedCitationTests(SimpleTestCase):
             return _responses({'responses': [reply]}, 'p1', [finding], self.state, self.sources)[0]
 
         self.assertEqual(accept(self.finding)['new_evidence_ids'], ['E9'])
+        grouped = {'through': 'U3', 'source': 'U3', 'by_claim': [
+            {'claim_id': 'P1C2', 'decision': 'retain', 'kind': 'fact'},
+            {'claim_id': 'P1C1', 'decision': 'revise', 'kind': 'fact'}]}
+        with patch.dict(self.state['reassessments'], {'p1': grouped}):
+            self.assertEqual(accept(self.finding)['new_evidence_ids'], ['E9'])
+            with self.assertRaises(ProviderError):
+                accept(dict(self.finding, claim_id='P1C2'))
         # An optional acknowledgement of another claim cannot receive this
         # citation. The author explicitly answered R3 and only R3.
         optional = dict(self.finding, id='R4', claim_id='P1C2', verdict='supported', important=False)
