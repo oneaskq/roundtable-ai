@@ -5,7 +5,7 @@ import re
 
 from django.utils import timezone
 
-from .decision_arithmetic import arithmetic_warning, calculate
+from .decision_arithmetic import arithmetic_warning, calculate, checked_expressions
 from .decision_checks import answer_required, current_rechecks, rechecked_claims
 from .decision_integrity import survey_limit
 from .decision_review import bridge_is_cited, metric_link, review_contact_inference
@@ -199,10 +199,19 @@ def _analysis_result(part, value, state, source_map):
 def _review_evidence(item, field, related_ids, state, source_map):
     """Apply identical citation and calculation rules to challenges and replies."""
     refs = _evidence(item.get(field, []), state, source_map, related_ids=related_ids)
-    calculation = _calculation(item.get('calculation'), state)
-    if calculation and calculation['status'] == 'executed':
-        refs.append(calculation['id'])
-    return refs
+    value = item.get('calculation')
+    if value is None:
+        return refs, False
+    expressions = checked_expressions(value.get('expression')) if isinstance(value, dict) else []
+    if not expressions:
+        # Preserve a failed attempt for the report. Never attach a successful
+        # prefix of a broken series, even if the reviewer also cited a source.
+        _calculation(value, state)
+        return refs, True
+    records = [_calculation({**value, 'expression': expression}, state) for expression in expressions]
+    if not all(entry and entry['status'] == 'executed' for entry in records):
+        return refs, True
+    return list(dict.fromkeys(refs + [entry['id'] for entry in records])), False
 
 
 def _finding(item, reviewer, claim, state, source_map, sequence):
@@ -214,7 +223,7 @@ def _finding(item, reviewer, claim, state, source_map, sequence):
         raise ProviderError('交叉核验状态无效，本轮未标记完成。')
     reason = _text(item.get('reason', ''), '质疑理由', 1200, required=True)
     impact = _text(item.get('impact', ''), '受影响指标', 600, required=True)
-    refs = _review_evidence(item, 'evidence', claim['evidence_ids'], state, source_map)
+    refs, failed_calculation = _review_evidence(item, 'evidence', claim['evidence_ids'], state, source_map)
     # A model's agreement, invented quote or unexecuted calculation is not evidence.
     requested_support = verdict == 'supported'
     target = ''
@@ -228,6 +237,12 @@ def _finding(item, reviewer, claim, state, source_map, sequence):
             target = quote
         else:
             verdict = 'unverified'
+    if verdict in ('supported', 'refuted') and item.get('tested_under', 'original') != 'original':
+        verdict = 'unverified'
+        reason = '这次核验没有确认采用原主张的条件，暂时不能据此支持或反驳原判断。'
+    if failed_calculation and verdict in ('supported', 'refuted'):
+        verdict = 'unverified'
+        reason = '提交的算式未能完整核实，所引材料只能用来核对原始条件。' if refs else '提交的算式未能完整核实。'
     if verdict in ('supported', 'refuted') and not refs:
         verdict = 'unverified'
     link = claim.get('metric_link') or metric_link(item.get('metric_link'))
@@ -351,7 +366,7 @@ def _responses(value, author, findings, state, source_map, *, claims=None):
         finding = expected[item['finding_id']]
         claim = (claims or {}).get(finding['claim_id'], {})
         related_ids = set(finding['evidence_ids']) | set(claim.get('evidence_ids', []))
-        refs = _review_evidence(item, 'new_evidence', related_ids, state, source_map)
+        refs, _ = _review_evidence(item, 'new_evidence', related_ids, state, source_map)
         change_basis = item.get('change_basis', 'none')
         reused_correction = False
         if (changed and change_basis == 'new_evidence' and decision == 'accept'

@@ -106,13 +106,18 @@ recommendation 用一两句直接回应用户关心的具体事：说出你倾�
 "unknowns":["..."]}。没有原始依据时 evidence 留空，未知偏好不得自行决定。'''
 
 REVIEW = DISCUSSION + '''从 review_targets 选对方最影响决定的一条主张。即使结论合理，也要对照原文复核标准、依据和推论。
-findings 只记这项核验。reason 直接答对方，认可说清理由和条件，质疑指出哪一步会改变建议。无实质补充可留空数组。
+findings 只记这项核验，编号必须属于 review_targets，不得填写自己的主张编号。
+reason 直接答对方，认可说清理由和条件，质疑指出哪一步会改变建议。无实质补充可留空数组。
 按主张的 evidence_ids 核对实际收到的引文和范围。evidence 可直接列对应 E 编号。新引文要逐字摘录并写明范围。
-需计算时填含 expression（纯算式）和 scope（范围）的 calculation 对象。
+需计算时填含 expression（仅一条纯数字算式，可用 + - * / 和括号）和 scope（适用条件）的 calculation。
+比较两笔费用可用括号相减，只填算式，不写等号、单位、文字或结果。不要把不同条件的两笔金额相减。
+先用原主张的条件重算，再看是否适用于现在。分段规则只在各自区间内有效，代数求得的交点落到区间外就舍弃。
 先对照同一成员的几条主张与建议。若相同条件下结论相反，核对原文或重算，把判断有误的那条列为核验对象。
 反驳必须指出被证据否定的事实，或举出满足对方原条件、结果却相反的反例。写 refuted 时，把被否定的那一部分
 逐字复制到 refuted_quote，保留必要条件，在 reason 交代相反依据。其他状态的 refuted_quote 留空。
 条件句的前提没有发生、用户后来选了另一个分支、对方省略推导，都不能据此反驳原条件句。
+若原句是“在某个数量下甲更省”，必须在这个数量下证明甲不更省才能反驳。用别的数量算得相反答案，
+只能说明现在要改建议。此时在 reason 中说明原条件下是否成立，最新情况写入 impact 和自己的复评。
 两边算出相同结果时说清为什么成立。能核实就用 supported，推导不足且无法确认用 unverified。
 important 表示需要对方再回应。已经有依据且无实质遗漏的认可，即使问题很重要也填 false。
 违反硬约束、足以改变选择的遗漏或推理错误填 true。无依据用 unverified。只有尚未决定的取舍才用 user_decision。
@@ -148,6 +153,9 @@ REVIEW_LENSES = (
 )
 
 RECHECK = '''
+如有 findings，每条用 tested_under 标明核验的是原主张本身（original）、另一条件（changed）还是无法判断（unclear）。
+用户纠正了某个事实，可以据此否定原来的事实断言。若原句是带条件的推论，必须在原条件下核验。
+只在新条件下重算，不能标为对原主张的支持或反驳。别把自己的改判写成对他人的质疑。
 从 recheck_own_claims 中只选最影响当前建议的一条主张复评。按 updates_after_analysis 的顺序查 sources 中每条补充。
 只给一个 reassessment 对象，claim_id、source、kind、decision、reason 各写一次。
 有多条补充时，把除 source 以外每条补充的编号作为 effects 的键，逐条写明对判断的影响。
@@ -160,14 +168,59 @@ RECHECK_ONLY = DISCUSSION + '''用户在独立分析后有补充。这一轮只�
 只输出含有 responses 空数组和 reassessment 对象的 JSON，不要代替其他成员表态。'''
 
 
+# These are server-assigned IDs, never text copied out of a model or a user's
+# message. Keep separate choice lists even when reviewing and correcting at once.
+_CLAIM_IDS = tuple(f'P{person}C{number}' for person in range(1, 4) for number in range(1, 9))
+
+
+def _claim_ids(rows):
+    return [key for key in _CLAIM_IDS if key in rows] if isinstance(rows, dict) else []
+
+
+def _claim_choices(rows, fallback):
+    return '|'.join(_claim_ids(rows)) or fallback
+
+
+def peer_schema(packet):
+    """Constrain reference slots without requiring either a criticism or agreement."""
+    def claim_id(field):
+        choices = _claim_ids(packet.get(field))
+        return {'type': 'string', 'enum': choices} if choices else None
+
+    def record(nullable=False, **fields):
+        return {'type': ['object', 'null'] if nullable else 'object', 'properties': fields,
+                'required': list(fields), 'additionalProperties': True}
+
+    peers = claim_id('review_targets')
+    own = claim_id('own_claims_for_audit')
+    recheck = claim_id('recheck_own_claims')
+    if not peers or any(key in packet and not value for key, value in (
+            ('own_claims_for_audit', own), ('recheck_own_claims', recheck))):
+        return None
+    fields = {}
+    if packet.get('new_user_messages'):
+        fields['user_reply'] = {'type': 'string'}
+    review = {'claim_id': peers}
+    if recheck:
+        review['tested_under'] = {'type': 'string', 'enum': ['original', 'changed', 'unclear']}
+    fields['findings'] = {'type': 'array', 'items': record(**review), 'maxItems': 1}
+    fields['premise_check'] = record(nullable=True, claim_id=peers)
+    if own:
+        fields['shared_check'] = record(nullable=True, own_claim_id=own, peer_claim_id=peers)
+    if recheck:
+        fields['reassessment'] = record(claim_id=recheck)
+    return record(**fields)
+
+
 def peer_shape(stage, packet, *, reply):
     """One contract per turn. No user or provider text goes into the example."""
     example = {}
+    peer_ids = _claim_choices(packet.get('review_targets'), 'review_targets 中对方的主张编号')
     if reply:
         example['user_reply'] = '一句话直接答复用户'
     if 'review_targets' in packet:
         example['findings'] = [{
-            'claim_id': 'review_targets 中对方的主张编号', 'categories': ['fact|reasoning|preference|information'],
+            'claim_id': peer_ids, 'categories': ['fact|reasoning|preference|information'],
             'verdict': 'supported|refuted|unverified|user_decision', 'refuted_quote': '',
             'reason': '一两句核验理由',
             'impact': '影响哪项判断', 'important': False, 'open_question': '',
@@ -184,17 +237,21 @@ def peer_shape(stage, packet, *, reply):
         example['responses'] = []
     if stage.startswith('review_'):
         example['premise_check'] = {
-            'claim_id': '对方主张编号', 'premise': '待验证的前提', 'effect': '怎么验证，什么结果会改变建议',
+            'claim_id': peer_ids, 'premise': '待验证的前提', 'effect': '怎么验证，什么结果会改变建议',
         }
     if 'own_claims_for_audit' in packet:
         example['shared_check'] = {
-            'own_claim_id': '自己主张的编号', 'peer_claim_id': '对方主张的编号',
+            'own_claim_id': _claim_choices(packet['own_claims_for_audit'], '自己主张的编号'),
+            'peer_claim_id': peer_ids,
             'premise': '两项判断可能共同依赖什么', 'alternative': '另一种解释或选择',
             'test': '用什么观察或小实验区分', 'effect': '什么结果会改变选择，怎样改变',
         }
     if 'recheck_own_claims' in packet:
+        if 'findings' in example:
+            example['findings'][0]['tested_under'] = 'original|changed|unclear'
         example['reassessment'] = {
-            'claim_id': '只选自己最关键的一条主张编号', 'source': '决定性补充的U编号',
+            'claim_id': _claim_choices(packet['recheck_own_claims'], '自己最关键的一条主张编号'),
+            'source': '决定性补充的U编号',
             'kind': 'fact|priority|challenge|request|reasoning', 'decision': 'revise|retain|open',
             'reason': '哪条原判断改变或仍成立，为什么，现在如何选',
         }

@@ -310,6 +310,27 @@ class ProviderTransportTests(SimpleTestCase):
                 generate_reply(self.messages, selected)
         self.opener.assert_not_called()
 
+    def test_peer_schema_is_limited_to_explicit_bailian_decision_requests(self):
+        qwen = ProviderConnection('qwen', 'qwen3.7-plus', 'synthetic-qwen-key', 'cn-beijing', 'low', 'bailian')
+        schema = {'type': 'object', 'properties': {'findings': {'type': 'array'}}}
+        options = {'system_instruction': '输出 JSON 对象。', 'decision_json': True, 'decision_schema': schema}
+        body = '{"findings":[]}'
+        self.set_response({'choices': [{'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': body}}]})
+        verified = generate_reply(self.messages, qwen, **options)
+        self.assertEqual(verified, body)
+        self.assertEqual(self.payload()['response_format'], {
+            'type': 'json_schema', 'json_schema': {'name': 'peer_review', 'strict': True, 'schema': schema}})
+        self.assertEqual(verified.response_format, self.payload()['response_format'])
+        self.assertEqual(self.opener.return_value.open.call_count, 1)
+        for selected in (self.connection, replace(qwen, model='qwen3.6-plus', reasoning_effort=''),
+                         replace(qwen, service_platform='qwencloud', reasoning_effort='')):
+            generate_reply(self.messages, selected, **options)
+            self.assertNotIn('response_format', self.payload())
+        self.opener.reset_mock()
+        with self.assertRaises(ProviderError):
+            generate_reply(self.messages, qwen, decision_schema=schema)
+        self.opener.assert_not_called()
+
     def test_bailian_decision_json_is_explicit_and_does_not_unwrap_a_hanzi_answer(self):
         qwen = ProviderConnection('qwen', 'qwen3.7-plus', 'synthetic-qwen-key', 'cn-beijing', 'low', 'bailian')
         content = '{"answer":"保留整个对象","claims":[]}'

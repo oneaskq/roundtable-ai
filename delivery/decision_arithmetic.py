@@ -13,6 +13,8 @@ def calculate(expression):
     try:
         if not isinstance(expression, str) or not 0 < len(expression) <= 120:
             raise ValueError
+        if not re.fullmatch(r'[0-9eE+*/(). \t-]+', expression):
+            raise ValueError
         tree = ast.parse(expression, mode='eval')
         nodes = list(ast.walk(tree))
         if len(nodes) > 45:
@@ -42,7 +44,7 @@ def calculate(expression):
                     value = left / right
             else:
                 raise ValueError
-            if not value.is_finite() or abs(value) > Decimal('1e18'):
+            if not value.is_finite() or value.adjusted() < -120 or abs(value) > Decimal('1e18'):
                 raise ValueError
             return value
 
@@ -62,6 +64,31 @@ _TOTAL = re.compile(
     r'[ \t]*=[ \t]*(-?[0-9]{1,16})[ \t]*(元|人|份|件|张|位|个)(?![a-zA-Z0-9%％/])')
 _CONTEXT = re.compile(r'原式|误写|算错|错误|有误|写错|并非|不是|不应|不等于|不成立|不能用|假如算成|举例|约为|近似|四舍五入|[?？]')
 _QUOTES = re.compile(r'‘[^’\n]*’|`[^`\n]*`')
+
+
+def checked_expressions(raw):
+    """Check one complete series before recording any part of it as evidence."""
+    if not isinstance(raw, str) or not 0 < len(raw) <= 120:
+        return []
+    parts = raw.translate(_SYMBOLS).replace('÷', '/').replace('；', ';').split(';')
+    if len(parts) > 4:
+        return []
+    verified = []
+    for part in parts:
+        expression, equal, reported = part.partition('=')
+        expression = expression.strip()
+        if (equal or len(parts) > 1) and not re.search(r'[0-9)]\s*[+*/-]', expression):
+            return []
+        try:
+            result = calculate(expression)
+        except ProviderError:
+            return []
+        if equal:
+            number = reported.strip()
+            if not re.fullmatch(r'[+-]?[0-9]{1,20}(?:\.[0-9]{1,28})?', number) or Decimal(number) != Decimal(result):
+                return []
+        verified.append(expression)
+    return verified
 
 
 def arithmetic_warning(text):

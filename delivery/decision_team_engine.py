@@ -248,6 +248,8 @@ def _call(stage, label, connection, packet, instruction, before_step, after_step
     call_kwargs = {'connection': connection, 'max_output_tokens': MAX_OUTPUT_TOKENS,
                    'system_instruction': prompts.COMMON + '\n' + instruction, 'fast_reasoning': fast_reasoning,
                    'decision_json': True}
+    if stage.startswith('review_') and (schema := prompts.peer_schema(packet)):
+        call_kwargs['decision_schema'] = schema
     if not include_memories:
         call_kwargs['include_memories'] = False
     output = _public_output(generate_reply([{'role': 'user', 'content': encoded}], **call_kwargs))

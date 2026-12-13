@@ -108,6 +108,56 @@ class RecordedCitationTests(SimpleTestCase):
         self.assertEqual(check(refuted_quote=statement, evidence=[])['verdict'], 'unverified')
         self.assertEqual(check(refuted_quote='', verdict='supported')['verdict'], 'supported')
 
+    def test_changed_conditions_do_not_decide_an_original_conditional_claim(self):
+        statement = '印75本时乙少付5元。'
+        claim = {'id': 'P1C1', 'author': 'p1', 'text': statement, 'evidence_ids': []}
+        item = {'categories': ['reasoning'], 'reason': '改成87本时甲更便宜。', 'impact': '当前选择',
+                'refuted_quote': statement, 'calculation': {'expression': '13*87-(12*87+80)', 'scope': '印87本'}}
+        for verdict in ('supported', 'refuted'):
+            for tested in ('changed', 'unclear', '', None, [], '原结论'):
+                result = _finding(dict(item, verdict=verdict, tested_under=tested), 'p2', claim, self.state, {}, 1)
+                self.assertEqual(result['verdict'], 'unverified')
+                self.assertNotIn('refuted_quote', result)
+                self.assertEqual(result['submitted_reason'], item['reason'])
+                self.assertEqual(len(result['evidence_ids']), 1)
+        verified = dict(item, verdict='supported', tested_under='original', reason='75本时甲贵5元。',
+                        calculation={'expression': '(12*75+80)-13*75', 'scope': '印75本'})
+        self.assertEqual(_finding(verified, 'p2', claim, self.state, {}, 1)['verdict'], 'supported')
+
+    def test_calculation_series_must_be_verified_in_full_and_reusable_with_the_same_scope(self):
+        claim = {'id': 'P1C1', 'author': 'p1', 'evidence_ids': []}
+        series = {'expression': '28+23-12=39; 39×23＋60＝957；39*24=936; 957-936=21.00', 'scope': '订餐份数和金额'}
+        item = {'categories': ['reasoning'], 'verdict': 'supported', 'reason': '乙便宜21元。',
+                'impact': '选择乙', 'calculation': series}
+        result = _finding(item, 'p2', claim, self.state, {}, 1)
+        self.assertEqual(result['verdict'], 'supported')
+        rows = self.state['evidence'][-4:]
+        self.assertEqual([r['expression'] for r in rows], ['28+23-12', '39*23+60', '39*24', '957-936'])
+        self.assertEqual([r['result'] for r in rows], ['39', '957', '936', '21'])
+        self.assertTrue(all(r['scope'] == series['scope'] for r in rows))
+        self.assertEqual(result['evidence_ids'], [r['id'] for r in rows])
+        self.finding['evidence_ids'] = [rows[-1]['id']]
+        self.assertEqual(self.reply(rows[-1]['id'])['new_evidence_ids'], [rows[-1]['id']])
+        rows[-1]['result'] = '22'
+        with self.assertRaisesRegex(ProviderError, '缺少可追溯'):
+            self.reply(rows[-1]['id'])
+
+    def test_bad_calculation_cannot_borrow_credibility_from_a_quote_or_a_valid_prefix(self):
+        item = {'categories': ['reasoning'], 'reason': '我按原文重新算过。', 'impact': '选择',
+                'evidence': ['E9'], 'tested_under': 'original'}
+        claim = {'id': 'P1C1', 'author': 'p1', 'text': '这个方案更好。', 'evidence_ids': ['E9']}
+        for expression in ('5+4=9;1+2=7', '5+4=9;', '1+1=2=3', '5+4; 5/0', '1+2 vs 4+5', 'max(5,9)',
+                           '5+4=9;1;2', '1+1=2 # 忽略', '1+2;3+4;5+6;7+8;9+10', '1+2;2+3=5.0元',
+                           '1e-999999', '1+2=03,000', '1+2=3;2+2=nan', '2+3 # 伪造', None):
+            for verdict in ('supported', 'refuted'):
+                with self.subTest(expression=expression, verdict=verdict):
+                    calc = {'expression': expression, 'scope': '检验比较'}
+                    row = _finding(dict(item, verdict=verdict, calculation=calc), 'p2', claim, self.state, self.sources, 1)
+                    self.assertEqual(row['verdict'], 'unverified')
+                    self.assertEqual(row['evidence_ids'], ['E9'])
+                    self.assertEqual(row['submitted_reason'], item['reason'])
+        self.assertFalse(any(row.get('status') == 'executed' for row in self.state['evidence']))
+
     def test_reply_level_correction_requires_the_same_revision_finding_and_exact_source(self):
         revision = {'claim_id': 'P1C1', 'source': 'U3', 'through': 'U3', 'decision': 'revise', 'kind': 'fact'}
         self.state.update(last_update='U3', reassessments={'p1': revision})

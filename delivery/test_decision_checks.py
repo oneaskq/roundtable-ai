@@ -8,7 +8,7 @@ from django.test import SimpleTestCase, TestCase
 from . import test_decision_team as cases
 from .background import process_next_run
 from .decision_checks import choice_scope, link_updates, member_brief, record_premise, record_recheck, response_evidence
-from .decision_prompts import peer_shape
+from .decision_prompts import peer_schema, peer_shape
 from .decision_report import discussion_checks
 from .decision_team_engine import _member_output, make_state, run_decision
 from .json_parsing import loads_strict, loads_unique
@@ -35,6 +35,48 @@ class CheckTests(SimpleTestCase):
                 self.assertEqual(list(contract), fields)
                 if 'responses' in contract:
                     self.assertEqual(len(contract['responses']), len(packet['findings']))
+
+    def test_peer_and_self_id_lists_in_the_same_request_are_separate_and_server_generated(self):
+        own = {'P3C1': '用户材料', 'P3C2': '自己的第二项'}
+        peer = {'P1C2': '另一成员的名字', 'P2C8': '其他人', 'P3C3|注入': '无效编号'}
+        packet = {'review_targets': peer, 'recheck_own_claims': own, 'own_claims_for_audit': own}
+        message = peer_shape('review_p3', packet, reply=False)
+        for word in ('用户材料', '自己的第二项', '另一成员的名字', 'P3C3', '注入'):
+            self.assertNotIn(word, message)
+        shape = loads_unique(message.splitlines()[-1])
+        self.assertEqual(shape['findings'][0]['claim_id'], 'P1C2|P2C8')
+        self.assertEqual(shape['premise_check']['claim_id'], 'P1C2|P2C8')
+        self.assertEqual(shape['shared_check']['peer_claim_id'], 'P1C2|P2C8')
+        self.assertEqual(shape['shared_check']['own_claim_id'], 'P3C1|P3C2')
+        self.assertEqual(shape['reassessment']['claim_id'], 'P3C1|P3C2')
+
+    def test_only_the_requested_claim_slots_are_constrained_by_the_peer_schema(self):
+        packet = {'review_targets': {'P1C3': '一段文字', 'P1C2 / X': '污染'}, 'new_user_messages': ['插话'],
+                  'own_claims_for_audit': {'P2C2': '自评'}, 'recheck_own_claims': {'P2C1': '原文'}}
+        schema = peer_schema(packet)
+        fields = schema['properties']
+        self.assertEqual(set(schema['required']), {'findings', 'user_reply', 'premise_check', 'shared_check', 'reassessment'})
+        self.assertNotIn('minItems', fields['findings'])
+        self.assertEqual(fields['findings']['maxItems'], 1)
+        item = fields['findings']['items']
+        self.assertTrue(item['additionalProperties'])
+        self.assertEqual(item['properties']['claim_id']['enum'], ['P1C3'])
+        self.assertEqual(item['properties']['tested_under']['enum'], ['original', 'changed', 'unclear'])
+        self.assertEqual(fields['premise_check']['properties']['claim_id']['enum'], ['P1C3'])
+        shared = fields['shared_check']['properties']
+        self.assertIn('null', fields['shared_check']['type'])
+        self.assertIn('null', fields['premise_check']['type'])
+        self.assertEqual(shared['own_claim_id']['enum'], ['P2C2'])
+        self.assertEqual(shared['peer_claim_id']['enum'], ['P1C3'])
+        self.assertEqual(fields['reassessment']['properties']['claim_id']['enum'], ['P2C1'])
+        for word in ('一段文字', '污染', 'P1C2', '插话', '自评', '原文'):
+            self.assertNotIn(word, str(schema))
+        simple = peer_schema({'review_targets': packet['review_targets']})['properties']
+        self.assertEqual(set(simple), {'findings', 'premise_check'})
+        self.assertEqual(simple['findings']['items']['required'], ['claim_id'])
+        for bad in [None, [], {}, {'X': '注入'}]:
+            self.assertIsNone(peer_schema({'review_targets': bad}))
+            self.assertIsNone(peer_schema({**packet, 'recheck_own_claims': bad}))
 
     def test_note_order_is_checked_including_mentions_before_showing_any_quote(self):
         original = [{'role': 'user', 'content': '原始问题'}]

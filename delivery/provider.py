@@ -592,7 +592,7 @@ def _stream_reply(connection, payload, on_text, *, preserve_reasoning=False, on_
 
 
 def generate_reply(messages, connection=None, *, max_output_tokens=None, system_instruction=None, on_text=None,
-                   fast_reasoning=False, include_memories=True, decision_json=False):
+                   fast_reasoning=False, include_memories=True, decision_json=False, decision_schema=None):
     connection = _connection(connection)
     if system_instruction is not None:
         # Role invocations are fresh exchanges; never transplant private thinking
@@ -628,6 +628,8 @@ def generate_reply(messages, connection=None, *, max_output_tokens=None, system_
                                    '不要把这些私人信息写入公开检索词。')
     # A decision step already expects an object. Never wrap its output in
     # the separate Hanzi schema or send new options to untested endpoints.
+    if decision_schema is not None and (not decision_json or not isinstance(decision_schema, dict)):
+        raise ProviderError('核验格式仅适用于结构化讨论。')
     if decision_json and (not system_instruction or 'json' not in system_instruction.lower() or on_text is not None):
         raise ProviderError('结构化讨论须使用独立的 JSON 角色请求。')
     hanzi_format = None if decision_json else _structured_hanzi_format(connection, messages)
@@ -637,6 +639,10 @@ def generate_reply(messages, connection=None, *, max_output_tokens=None, system_
     if (decision_json and connection.provider == 'qwen' and connection.service_platform == 'bailian'
             and connection.service_region == 'cn-beijing' and connection.model in QWEN_STRUCTURED_HANZI_MODELS):
         response_format = {'type': 'json_object'}
+        if decision_schema:
+            response_format = {'type': 'json_schema', 'json_schema': {
+                'name': 'peer_review', 'strict': True, 'schema': decision_schema,
+            }}
     payload = _payload(connection, prepared, max_output_tokens, fast_reasoning=fast_reasoning)
     if response_format:
         payload['response_format'] = response_format
