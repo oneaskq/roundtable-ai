@@ -18,7 +18,7 @@ from delivery.models import AgentStep, QualityRound, TeamRun
 from operations.backups import create_snapshot, check_snapshot
 from operations.deletion_backups import export_ledger, inspect_snapshot, sanitized_snapshot
 from workspace.deletion import record_deletion, record_fingerprint
-from workspace.models import Conversation, DataPolicy, Memory, Project, RecordDeletionReceipt, SourceMaterial, Task
+from workspace.models import AnswerFeedback, Conversation, DataPolicy, DecisionNote, Memory, Project, RecordDeletionReceipt, SourceMaterial, Task
 
 
 class SanitizedBackupTests(TransactionTestCase):
@@ -38,6 +38,9 @@ class SanitizedBackupTests(TransactionTestCase):
             memory = Memory.objects.create(owner=owner, content='remove this memory')
             historical = Memory.objects.create(owner=owner, content='previously recorded deletion')
             record_deletion('memory', historical.pk)
+            answer = preserved_chat.messages.create(role='assistant', content='keep this answer')
+            note = DecisionNote.objects.create(owner=owner, message=answer, title='delete this note')
+            feedback = AnswerFeedback.objects.create(owner=owner, message=answer, kind='revised')
             source = SourceMaterial.objects.create(owner=owner, conversation=preserved_chat, kind='file',
                 name='synthetic.txt', media_type='text/plain', content='remove this source', byte_size=5, sha256='0' * 64)
             quality = QualityRound.objects.create(owner=owner, case_id='synthetic', case_revision='x')
@@ -86,11 +89,15 @@ class SanitizedBackupTests(TransactionTestCase):
             self.assertEqual(self.client.delete(f'/api/quality/rounds/{quality.pk}').status_code, 200)
             self.assertEqual(self.client.delete(f'/api/projects/{project.pk}', json.dumps({
                 'password': password, 'confirm_title': project.title}), content_type='application/json').status_code, 204)
-            self.assertEqual(RecordDeletionReceipt.objects.count(), 5)
+            for category, item in [('note', note), ('feedback', feedback)]:
+                response = self.client.delete(f'/api/messages/{answer.pk}/{category}',
+                    {'revision': item.updated_at.isoformat()}, content_type='application/json')
+                self.assertEqual(response.status_code, 200)
+            self.assertEqual(RecordDeletionReceipt.objects.count(), 7)
             ledger = root / 'latest-ledger.txt'
             export_ledger(ledger)
             before = inspect_snapshot(original, ledger_file=ledger)
-            self.assertEqual((len(before['matching_receipts']), len(before['matching_record_receipts'])), (1, 5))
+            self.assertEqual((len(before['matching_receipts']), len(before['matching_record_receipts'])), (1, 7))
 
             clean = root / 'clean'
             # Django's test runner restricts dynamically-added database aliases;
@@ -104,7 +111,7 @@ class SanitizedBackupTests(TransactionTestCase):
                     result = sanitized_snapshot(original, clean, ledger_file=ledger)
             finally:
                 self.__class__.databases = previous_databases
-            self.assertEqual(result['removed'], {'accounts': 1, 'records': 6})
+            self.assertEqual(result['removed'], {'accounts': 1, 'records': 8})
             self.assertEqual((original / 'snapshot.sqlite3').read_bytes(), original_bytes)
             self.assertEqual(check_snapshot(clean)['status'], 'passed')
             self.assertEqual(inspect_snapshot(clean, ledger_file=ledger)['status'], 'no_recorded_matches')
@@ -119,4 +126,7 @@ class SanitizedBackupTests(TransactionTestCase):
                 self.assertEqual(restored.execute('SELECT auto_cleanup FROM workspace_datapolicy WHERE user_id=?', (owner.pk,)).fetchone()[0], 0)
                 self.assertEqual(restored.execute('SELECT status FROM delivery_teamrun WHERE id=?', (run.pk.hex,)).fetchone()[0], 'failed')
                 self.assertEqual(restored.execute('SELECT status FROM workspace_task WHERE id=?', (task.pk.hex,)).fetchone()[0], 'failed')
+                self.assertEqual(restored.execute('SELECT COUNT(*) FROM workspace_decisionnote').fetchone()[0], 0)
+                self.assertEqual(restored.execute('SELECT COUNT(*) FROM workspace_answerfeedback').fetchone()[0], 0)
+                self.assertEqual(restored.execute('SELECT COUNT(*) FROM workspace_message WHERE id=?', (answer.pk.hex,)).fetchone()[0], 1)
                 self.assertEqual(restored.execute('SELECT COUNT(*) FROM workspace_memory WHERE id=?', (historical.pk.hex,)).fetchone()[0], 0)

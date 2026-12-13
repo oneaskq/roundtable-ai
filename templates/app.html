@@ -24,6 +24,7 @@
   <script src="{% static 'composer-drafts.js' %}?v=1" defer></script>
   <script src="{% static 'mode-picker.js' %}?v=0.35.0" defer></script>
   <script src="{% static 'answer-review.js' %}?v=0.35.0" defer></script>
+  <script src="{% static 'decision-journal.js' %}?v=0.35.0" defer></script>
   <script src="{% static 'app.js' %}?v=0.35.0" defer></script>
 </head>
 <body>
@@ -82,6 +83,7 @@
         <button type="button" id="new-conversation" class="sidebar-action" aria-label="新对话" title="新对话" aria-keyshortcuts="Control+Shift+O Meta+Shift+O"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4H7a4 4 0 0 0-4 4v9a4 4 0 0 0 4 4h9a4 4 0 0 0 4-4v-5"/><path d="m17.7 3.3-8.2 8.2-.9 3.9 3.9-.9 8.2-8.2a2.12 2.12 0 0 0-3-3Z"/></svg><span class="nav-label">新对话</span><kbd class="nav-kbd nav-label">Ctrl ⇧ O</kbd></button>
         <button type="button" id="search-open" class="sidebar-action" aria-label="搜索对话" aria-haspopup="dialog" aria-controls="chat-search-dialog" title="搜索对话 (Ctrl+K)"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></svg><span class="nav-label">搜索对话</span><kbd class="nav-kbd nav-label">Ctrl K</kbd></button>
         <button type="button" class="nav-item" data-view="projects" aria-label="所有项目" title="所有项目"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg><span class="nav-label">所有项目</span></button>
+        <button type="button" class="nav-item" data-view="decisions" aria-label="决策复盘" title="决策复盘"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v16l-6-4-6 4Z"/></svg><span class="nav-label">决策复盘</span></button>
       </nav>
       <div class="sidebar-scroll">
         <details class="sidebar-group" open>
@@ -249,6 +251,7 @@
           <p id="composer-hint" class="sr-only">Enter 发送 · Shift + Enter 换行</p>
         </div>
       </section>
+      <section id="decisions-view" class="view content-view" hidden></section>
       <section id="projects-view" class="view content-view" hidden></section>
       <section id="models-view" class="view content-view" hidden></section>
       <section id="memories-view" class="view content-view" hidden></section>

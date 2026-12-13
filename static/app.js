@@ -30,7 +30,7 @@ function captureRecoveryLink() {
   return true;
 }
 captureRecoveryLink();
-const viewNames = { roundtable: "圆桌", projects: "我的项目", models: "模型与密钥", memories: "个人记忆", data: "数据中心", security: "账号安全" };
+const viewNames = { roundtable: "圆桌", projects: "我的项目", decisions: "决策复盘", models: "模型与密钥", memories: "个人记忆", data: "数据中心", security: "账号安全" };
 let toastTimer;
 let afterDialog = null;
 let sourcesUI = null;
@@ -1161,7 +1161,7 @@ async function switchView(view) {
   if (view === "roundtable") { renderChat(); resumeReplyMonitoring(); return; }
   const target = $(`#${view}-view`); target.replaceChildren(heading(viewNames[view], "正在读取你的内容…"));
   try {
-    const render = { projects: projectsPage, models: modelsPage, memories: memoriesPage, data: dataPage, security: securityPage }[view];
+    const render = { projects: projectsPage, decisions: journal.page, models: modelsPage, memories: memoriesPage, data: dataPage, security: securityPage }[view];
     const nodes = await render(); if (version === state.viewVersion) target.replaceChildren(...nodes);
   } catch (error) { if (version === state.viewVersion) target.replaceChildren(heading(viewNames[view], ""), notice(error.message, true), button("重新加载", () => switchView(view))); }
 }
@@ -1269,7 +1269,7 @@ function chatMessage({message, report, sendable}, openReports) {
     }, "text-button")])
   ]) : null;
   return el("article", {class: `message ${["user", "assistant", "system"].includes(message.role) ? message.role : "system"}`, dataset: report ? {message: message.id, reportId: report.id} : {message: message.id}}, [content,
-    el("div", {class: "message-footer"}, [copy, review, edit, reportMenu, message.edited_from ? el("span", {class: "message-meta", text: "已编辑"}) : null,
+    el("div", {class: "message-footer"}, [copy, review, message.role === "assistant" ? journal.controls(message) : null, edit, reportMenu, message.edited_from ? el("span", {class: "message-meta", text: "已编辑"}) : null,
       el("time", {class: "message-meta", datetime: message.created_at || "", text: dateText(message.created_at)})])]);
 }
 
@@ -1284,14 +1284,15 @@ function renderMessages(runs, bundles, switched) {
   const container = $("#messages");
   const archived = state.messages.filter(message => message.superseded_by);
   const history = archived.length ? el("details", {class: "message-history"}, [el("summary", {text: `查看编辑前的对话（${archived.length} 条）`}),
-    ...archived.map(message => el("div", {class: "message-history-entry"}, [el("strong", {text: message.role === "user" ? "你" : "圆桌"}), el("p", {text: message.content || ""})]))]) : null;
+    ...archived.map(message => el("div", {class: "message-history-entry", dataset:{archived:message.id}}, [el("strong", {text: message.role === "user" ? "你" : "圆桌"}), el("p", {text: message.content || ""}), message.feedback || message.has_note ? journal.controls(message) : null]))]) : null;
   const openReports = new Set(Array.from(container.querySelectorAll("article[data-report-id] .report-details[open]"),
     detail => detail.closest("article[data-report-id]").dataset.reportId));
-  const entries = window.RoundtableDiscussion.timeline(state.messages, runs, bundles);
+  const entries = window.RoundtableJournal.attachAnswers(
+    window.RoundtableDiscussion.timeline(state.messages, runs, bundles), state.messages);
   const nodes = entries.map(entry => {
     if (entry.message) return chatMessage(entry, openReports);
     if (entry.bundle) return bundleMessage(entry.bundle);
-    return teamChatMessage(entry.item, entry.run, entry.stage, entry.members);
+    return teamChatMessage(entry.item, entry.run, entry.stage, entry.members, entry.answer);
   });
   const expanded = new Set(switched ? [] : [...container.querySelectorAll("details[data-analysis-key][open]")].map(node => node.dataset.analysisKey));
   const focusKey = !switched && document.activeElement?.closest("summary")?.parentElement?.dataset.analysisKey;
@@ -1329,7 +1330,7 @@ function renderChat(preserveArtifacts = false) {
     if (report) state.reportScrollTarget = {conversationId: state.conversation?.id, messageId: report.decision.result_message_id};
   }
   const signature = JSON.stringify([
-    state.messages.map(item => [item.id, item.role, item.content, item.created_at, item.superseded_by, item.edited_from]),
+    state.messages.map(item => [item.id, item.role, item.content, item.created_at, item.superseded_by, item.edited_from, item.has_note, item.feedback]),
     state.messageEdit?.id, task?.status,
     bundles.map(file => [file.id, file.revision, file.review_status]),
     runsForChat.map(run => [run.id, run.status, run.decision?.response_kind, run.decision?.result_message_id,
@@ -1436,7 +1437,7 @@ function teamChatAvatar(provider, isUser) {
   }
   return avatar;
 }
-function teamChatMessage(item, run, stage = null, members = [item]) {
+function teamChatMessage(item, run, stage = null, members = [item], answer = null) {
   const isUser = item.kind === "user";
   const speakers = members.map(member => {
     const id = /^analysis_(p\d+)$/.exec(member.role)?.[1];
@@ -1517,7 +1518,7 @@ function teamChatMessage(item, run, stage = null, members = [item]) {
   return el("article", { class: `team-chat-message${isUser ? " is-user" : ""}`, dataset: isUser ? {userTurn: item.id} : {} }, [
     teamChatAvatar(item.provider, isUser),
     el("div", { class: "team-chat-message-body" }, [el("div", { class: "team-chat-meta" }, [el("strong", { text: name, title: metadata }), !isUser && subtitle ? el("span", {text:subtitle}) : null]), text, copy, review,
-      ...speakers.flatMap(({member}) => memberReplyActions(member, run)), status && !reassessment ? el("small", { class: "team-chat-status", text: status }) : null, reassessment]),
+      answer ? journal.controls(answer) : null, ...speakers.flatMap(({member}) => memberReplyActions(member, run)), status && !reassessment ? el("small", { class: "team-chat-status", text: status }) : null, reassessment]),
   ]);
 }
 function copyButton(label, text, className = "message-action") {
@@ -2056,16 +2057,18 @@ function row(title, description, actions) { return el("div", { class: "settings-
 async function dataPage() {
   const data = await api("/api/data/overview");
   const names = { projects: "项目", conversations: "对话", messages: "消息", tasks: "任务", artifacts: "成果", memories: "记忆" };
+  if (data.counts?.decision_notes > 0) names.decision_notes = "复盘记录";
+  if (data.counts?.answer_feedback > 0) names.answer_feedback = "回答反馈";
   if (data.counts?.quality_rounds > 0) names.quality_rounds = "历史评估记录";
   const nodes = [heading("数据中心", "查看你的数据，决定如何保存和带走。", exportLink("/api/data/export", "↓ 导出全部数据")), el("div", { class: "stat-grid" }, Object.entries(data.counts || {}).filter(([key]) => names[key]).map(([key, count]) => el("div", { class: "stat-card" }, [el("strong", { text: String(count) }), el("span", { text: names[key] })])))];
   const policy = data.policy || {}; const retention = el("select", { "aria-label": "数据保留期限" }, [{ value: 0, title: "长期保留" }, { value: 30, title: "30 天" }, { value: 90, title: "90 天" }, { value: 365, title: "365 天" }].map((item) => el("option", { value: item.value, text: item.title }))); retention.value = String(policy.retention_days || 0);
   const automatic = el("input", { type: "checkbox", role: "switch", "aria-label": "自动清理超期对话" }); automatic.checked = Boolean(policy.auto_cleanup);
   const autoChoice = el("label", { class: "retention-choice" }, [automatic, "自动清理超期对话"]);
-  nodes.push(el("section", { class: "card" }, [row("数据保留偏好", "设置对话及其消息、任务和成果的保留期限。", [retention, autoChoice, button("保存", async () => {
+  nodes.push(el("section", { class: "card" }, [row("数据保留偏好", "设置对话的保留期限。清理对话时，关联的消息、任务、成果、复盘记录和反馈会一并删除。", [retention, autoChoice, button("保存", async () => {
     if (automatic.checked && Number(retention.value) === 0) throw new Error("请先选择 30、90 或 365 天的保留期限。");
     const result = await api("/api/data/policy", { method: "POST", body: { retention_days: Number(retention.value), auto_cleanup: automatic.checked, confirm_auto_cleanup: automatic.checked } });
     showToast(result.policy.notice); await switchView("data");
-  })]), notice(`${policy.auto_cleanup ? "已开启自动清理，后台服务运行时会处理超期对话。" : "当前为手动清理；勾选并保存后，后台服务运行时会自动处理超期对话。"}进行中的任务会保留。历史备份、导出文件和外部服务需另行处理。`), row("个人数据导出", "下载项目、对话、任务、成果、记忆等个人数据。导出文件不含密码或认证密钥。", exportLink("/api/data/export", "导出 JSON"))]));
+  })]), notice(`${policy.auto_cleanup ? "已开启自动清理，后台服务运行时会处理超期对话。" : "当前为手动清理；勾选并保存后，后台服务运行时会自动处理超期对话。"}进行中的任务会保留。历史备份、导出文件和外部服务需另行处理。`), row("个人数据导出", "下载项目、对话、任务、成果、复盘记录、反馈和个人记忆。导出文件不含密码或认证密钥。", exportLink("/api/data/export", "导出 JSON"))]));
   nodes.push(notice(data.notice || "保留期限设置已保存为偏好。自动定期清理尚待交付，当前不会因设置期限而自动删除数据。"));
   const requests = data.deletion_requests || [];
   nodes.push(el("h2", { class: "section-title", text: "账号注销与删除申请" }), el("section", { class: "card" }, [row("申请注销账号", "提交后记录申请并等待处理。当前版本不会自动删除账号或数据。", button("提交申请", () => openForm("申请注销账号", [{ name: "password", label: "输入当前密码确认", type: "password", autocomplete: "current-password" }], "提交注销申请", async (values) => { const result = await api("/api/data/deletion-requests", { method: "POST", body: { password: values.password, confirm: true } }); await switchView("data"); showToast(result.notice || "申请已提交，等待处理。"); }, "此操作会创建注销与删除申请，并不立即删除数据。你可以在处理前撤回。"), "button danger")), ...requests.map((request) => {
@@ -2237,6 +2240,11 @@ const answerReviews = window.RoundtableReview.create({
     $("#team-picker").open = false;
     modePicker.close();
   },
+});
+
+const journal = window.RoundtableJournal.create({
+  $, state, el, button, api, heading, empty, openForm, showToast, dateText, switchView, openConversation,
+  cancelScroll:cancelAutomaticChatScroll, review:(target, focus) => answerReviews.open(target, null, focus),
 });
 
 const modePicker = window.RoundtablePicker.create({

@@ -22,7 +22,11 @@ from .conversation_lock import lock_conversation
 from .deletion import account_fingerprint, identity_key_id, record_deletion
 from .reply_style import parse_style, save_style
 from .personal_memory import enabled as memory_enabled, learn_turn
-from .models import AccountDeletionReceipt, Artifact, ComposerDraft, Conversation, DataPolicy, DeletionRequest, Memory, Message, Project, RecordDeletionReceipt, SourceMaterial, Task, TaskEvent
+from .models import (
+    AccountDeletionReceipt, AnswerFeedback, Artifact, ComposerDraft, Conversation, DataPolicy,
+    DecisionNote, DeletionRequest, Memory, Message, Project, RecordDeletionReceipt,
+    SourceMaterial, Task, TaskEvent,
+)
 
 
 class APIError(Exception):
@@ -398,7 +402,14 @@ def conversation_detail(request, conversation_id):
         # Progress remains truthful even if the separate queue worker is down.
         from delivery.background import expire_queued_runs
         expire_queued_runs(conversation_id=conversation.id)
-        messages = [serialize_message(m) for m in conversation.messages.all()]
+        # Send only small indicators to the workspace. Private journal text
+        # stays out of messages, search, model context and polling responses.
+        rows = conversation.messages.annotate(
+            noted=Exists(DecisionNote.objects.filter(owner=request.user, message=OuterRef('pk'))),
+            rated=AnswerFeedback.objects.filter(owner=request.user, message=OuterRef('pk')).values('kind')[:1],
+        )
+        messages = [{**serialize_message(m), **({'has_note': True} if m.noted else {}),
+                     **({'feedback': m.rated} if m.rated else {})} for m in rows]
         reports = {m['id']: m for m in messages if m['role'] == 'assistant'}
         tasks = _detailed_tasks(conversation.tasks.filter(owner=request.user), request.user.pk, reports)
         return JsonResponse({"conversation": serialize_conversation(conversation), "messages": messages, "tasks": tasks})
@@ -606,6 +617,8 @@ def overview(request):
                    "tasks": Task.objects.filter(owner=user, conversation__owner=user).count(),
                    "artifacts": Artifact.objects.filter(owner=user, task__owner=user, task__conversation__owner=user).count(),
                    "memories": Memory.objects.filter(owner=user).count(),
+                   "decision_notes": DecisionNote.objects.filter(owner=user, message__conversation__owner=user).count(),
+                   "answer_feedback": AnswerFeedback.objects.filter(owner=user, message__conversation__owner=user).count(),
                    "quality_rounds": QualityRound.objects.filter(owner=user).count()},
         "policy": serialize_policy(DataPolicy.objects.filter(user=user).first()),
         "deletion_requests": [serialize_deletion_request(d) for d in DeletionRequest.objects.filter(user=user)],
@@ -618,6 +631,7 @@ def overview(request):
 
 
 def export_data(user, project=None):
+    from .decision_notes import record_set, serialize_record
     from .sources import serialize_source
     from delivery.models import TeamRun
     from delivery.run_presentation import serialize_run
@@ -641,6 +655,8 @@ def export_data(user, project=None):
         "artifacts": [serialize_artifact(a, include_content=True) for a in Artifact.objects.filter(owner=user, task__in=tasks_query)],
         "sources": [dict(serialize_source(source, include_content=True), conversation_id=str(source.conversation_id))
                     for source in SourceMaterial.objects.filter(owner=user, conversation__in=conversations_query)],
+        "decision_notes": [serialize_record(item) for item in record_set(user, DecisionNote, conversations_query)],
+        "answer_feedback": [serialize_record(item) for item in record_set(user, AnswerFeedback, conversations_query)],
         "drafts": [{'conversation_id': str(d.conversation_id) if d.conversation_id else None,
                     'project_id': str(d.project_id) if d.project_id else None, 'content': d.content,
                     'updated_at': timestamp(d.updated_at)}

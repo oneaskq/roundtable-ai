@@ -44,7 +44,7 @@
       $("#review-cancel").disabled = $("#review-close").disabled = busy;
       $("#review-fields").disabled = busy;
     }
-    function open(target = null, saved = null) {
+    function open(target = null, saved = null, focusText = "") {
       const error = blocked(saved);
       if (error) return showToast(error, true);
       if (target?.text.length > 24000) return showToast("回答较长。请复制要审查的段落，在对话设置里选择「粘贴回答并审查」。", true);
@@ -56,7 +56,7 @@
       original.readOnly = Boolean(target);
       original.maxLength = target ? 24000 : 12000;
       original.value = target?.text || "";
-      focus.value = saved ? saved.content.slice(QUESTION.length).trim() : "";
+      focus.value = saved ? saved.content.slice(QUESTION.length).trim() : focusText;
       focus.readOnly = Boolean(saved);
       $("#review-source-label").textContent = target ? "待审查的原文" : "粘贴一段回答";
       members.replaceChildren(...ready.map(member => {

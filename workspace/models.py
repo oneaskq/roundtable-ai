@@ -99,6 +99,32 @@ class Message(models.Model):
         ordering = ["created_at", "id"]
 
 
+class DecisionNote(OwnedRecord):
+    """A private journal entry. Only the owner can opt in to sharing a copy."""
+    message = models.OneToOneField(Message, on_delete=models.CASCADE, related_name='decision_note')
+    title = models.CharField(max_length=100)
+    choice = models.CharField(max_length=240, blank=True)
+    outcome = models.CharField(max_length=300, blank=True)
+    change = models.CharField(max_length=300, blank=True)
+
+    class Meta(OwnedRecord.Meta):
+        ordering = ['-updated_at', '-id']
+        indexes = [models.Index(fields=['owner', '-updated_at', '-id'], name='decision_notes_by_owner')]
+
+
+class AnswerFeedback(OwnedRecord):
+    """One revocable choice per answer. Do not collect free text with it."""
+    class Kind(models.TextChoices):
+        BLIND_SPOT = 'blind_spot', '发现新盲点'
+        EVIDENCE = 'evidence', '依据更清楚'
+        REVISED = 'revised', '改变了判断'
+        MISSED_UPDATE = 'missed_update', '忽略了纠正'
+        UNHELPFUL = 'unhelpful', '没有帮助'
+
+    message = models.OneToOneField(Message, on_delete=models.CASCADE, related_name='answer_feedback')
+    kind = models.CharField(max_length=20, choices=Kind.choices)
+
+
 class SourceMaterial(OwnedRecord):
     """Immutable extracted text; selection can change only between team runs."""
     conversation = models.ForeignKey(Conversation, on_delete=models.CASCADE, related_name="sources")

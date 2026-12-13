@@ -1,6 +1,6 @@
 from django.urls import re_path
 
-from . import source_views, views
+from . import decision_notes, source_views, views
 
 UID = r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
 
@@ -16,6 +16,11 @@ urlpatterns = [
     re_path(rf"^conversations/(?P<conversation_id>{UID})/sources/?$", source_views.conversation_sources, name="conversation-sources"),
     re_path(rf"^draft-sources/(?P<conversation_id>{UID})/?$", source_views.conversation_sources, {'draft': True}, name="draft-sources"),
     re_path(rf"^sources/(?P<source_id>{UID})/?$", source_views.source_detail, name="source-detail"),
+    re_path(r"^decision-notes/?$", decision_notes.notes, name="decision-notes"),
+    re_path(rf"^messages/(?P<message_id>{UID})/note/?$", decision_notes.answer_record,
+            {"category": "decision_note"}, name="decision-note"),
+    re_path(rf"^messages/(?P<message_id>{UID})/feedback/?$", decision_notes.answer_record,
+            {"category": "answer_feedback"}, name="answer-feedback"),
     re_path(r"^memories/?$", views.memories, name="memories"),
     re_path(rf"^memories/(?P<memory_id>{UID})/?$", views.memory_detail, name="memory-detail"),
     re_path(r"^data/overview/?$", views.overview, name="data-overview"),

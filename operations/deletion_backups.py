@@ -23,7 +23,8 @@ MAX_LEDGER_BYTES = 4 * 1024 * 1024
 MAX_ROWS = 50000
 RECORD_TABLES = {'project': 'workspace_project', 'conversation': 'workspace_conversation',
                  'memory': 'workspace_memory', 'source': 'workspace_sourcematerial',
-                 'quality_round': 'delivery_qualityround'}
+                 'quality_round': 'delivery_qualityround', 'decision_note': 'workspace_decisionnote',
+                 'answer_feedback': 'workspace_answerfeedback'}
 
 
 def _validate_receipts(rows):
@@ -197,7 +198,7 @@ def sanitized_snapshot(snapshot_path, output_directory, *, ledger_file=None):
     from accounts.attempts import clear_account_attempts
     from accounts.models import DeviceSession
     from delivery.models import AgentStep, QualityRound, TeamRun
-    from workspace.models import Conversation, DataPolicy, Memory, Project, SourceMaterial, Task
+    from workspace.models import AnswerFeedback, Conversation, DataPolicy, DecisionNote, Memory, Project, SourceMaterial, Task
 
     accounts, records = load_ledger_bundle(ledger_file) if ledger_file else (current_receipts(), current_record_receipts())
     known = _validate_receipts(accounts)
@@ -225,7 +226,8 @@ def sanitized_snapshot(snapshot_path, output_directory, *, ledger_file=None):
     try:
         call_command('migrate', database=alias, interactive=False, verbosity=0, stdout=StringIO(), stderr=StringIO())
         models = {'conversation': Conversation, 'source': SourceMaterial, 'project': Project,
-                  'memory': Memory, 'quality_round': QualityRound}
+                  'memory': Memory, 'quality_round': QualityRound,
+                  'decision_note': DecisionNote, 'answer_feedback': AnswerFeedback}
         with transaction.atomic(using=alias):
             # A backup can contain newer tombstones than an old external ledger.
             # Preserve and apply both sets; an incompatible key fails closed.

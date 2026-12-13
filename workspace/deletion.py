@@ -23,7 +23,8 @@ def account_fingerprint(user_id, joined_at):
                        secret=settings.SECRET_KEY, algorithm='sha256').hexdigest()
 
 
-RECORD_KINDS = frozenset({'project', 'conversation', 'memory', 'source', 'quality_round'})
+RECORD_KINDS = frozenset({'project', 'conversation', 'memory', 'source', 'quality_round',
+                          'decision_note', 'answer_feedback'})
 
 
 def record_fingerprint(kind, object_id):

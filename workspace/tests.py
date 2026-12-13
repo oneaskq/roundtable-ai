@@ -62,7 +62,7 @@ class WorkspaceIsolationTests(TestCase):
             self.assertEqual(response.status_code, 200)
             self.assertNotIn("BOB_SECRET", response.content.decode())
         counts = self.client.get("/api/data/overview").json()["counts"]
-        self.assertEqual(counts, {"projects": 1, "conversations": 1, "messages": 1, "tasks": 1, "artifacts": 1, "memories": 1, "quality_rounds": 0})
+        self.assertEqual(counts, {"projects": 1, "conversations": 1, "messages": 1, "tasks": 1, "artifacts": 1, "memories": 1, "quality_rounds": 0, "decision_notes": 0, "answer_feedback": 0})
 
     def test_foreign_project_access_and_mutation_are_hidden(self):
         url = f"/api/projects/{self.other_project.id}"
