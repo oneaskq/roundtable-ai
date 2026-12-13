@@ -1,11 +1,12 @@
 """Per-user encrypted BYOK provider connections and team resolution.
 
-Server-default configuration remains the default for every account. Users can
+Outside the invited trial, server configuration remains the default. Users can
 optionally save, test, and enable their own provider keys in the web UI; when
 personal mode is active, calls use only their keys and do not consume the
 server's shared global hourly budget.
 """
 from cryptography.fernet import InvalidToken
+from django.conf import settings
 from django.utils import timezone
 
 from .connections import ConnectionError, ENDPOINTS, ProviderConnection, QWEN_REGIONS, _cipher
@@ -145,6 +146,8 @@ def selected_providers_from_routes(routes):
 
 
 def user_team_mode(user):
+    if settings.INVITED_TRIAL:
+        return UserTeamConfig.MODE_PERSONAL
     if not user or not getattr(user, 'is_authenticated', False):
         return UserTeamConfig.MODE_SERVER
     config = UserTeamConfig.objects.filter(owner=user).only('mode').first()
@@ -169,6 +172,9 @@ def resolve_personal_team(user):
         if len(verified_providers) >= 2:
             routes = auto_routes_from_providers(verified_providers[:3])
         else:
+            if settings.INVITED_TRIAL:
+                count = len(verified_providers)
+                raise ConnectionError(f'已连通 {count} 个服务商。请在「模型与密钥」中再测试通过 {2 - count} 个不同服务商。')
             raise ConnectionError('请先在「模型与密钥」中配置并测试至少 2 个不同服务商，或切回服务器默认模型。')
     resolved = {}
     decrypted = {}
@@ -177,6 +183,8 @@ def resolve_personal_team(user):
         provider = routes.get(role, '')
         record = records.get(provider)
         if record is None:
+            if settings.INVITED_TRIAL:
+                raise ConnectionError('成员缺少个人密钥，请在「模型与密钥」中重新配置成员。')
             raise ConnectionError(f'你的个人圆桌指定的 {provider or "未选择"} 尚未保存密钥，请先完成配置或切回服务器默认模型。')
         if provider not in decrypted:
             connection = build_user_connection(record)

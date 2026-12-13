@@ -120,6 +120,7 @@ def capabilities(request):
         budget = RequestBudget.snapshot(request.user)
     return JsonResponse({'capabilities': catalog, 'connection': connection_summary(connection, catalog), 'team': team,
         'key_source': 'personal' if uses_personal else 'server',
+        'personal_only': settings.INVITED_TRIAL,
         'hourly_budget': budget,
         'recent_round_usage': recent_round_usage(request.user),
         'material_tools': [
@@ -128,7 +129,7 @@ def capabilities(request):
             {'id': 'public_page', 'name': '公开网页读取', 'status': 'available',
              'description': '按你提供的 HTTPS 链接读取公开文字正文并保留出处；不进行通用搜索或自动事实核验。'}],
         'release': {
-        'stage': 'internal', 'label': '内部测试', 'public_ready': False,
+        'stage': 'internal', 'label': '受邀试用' if settings.INVITED_TRIAL else '内部测试', 'public_ready': False,
         'blockers': (['通用对话真实任务验收待完成'] if catalog[0]['status'] != 'available' else []) + ['团队执行与多模态能力待交付',
                      '生产邮件、安全审查、备份恢复与服务区域验收待完成'],
         'policy': '内部测试 → 小范围公测 → 正式开放。已正式上线的能力向所有普通用户开放。',

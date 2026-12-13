@@ -56,12 +56,16 @@ def build_release_report(config, environ, *, implemented_capabilities=(), requir
         '已配置加密 SMTP；本命令未发送邮件。', '需要可用的加密 SMTP 及发送账号，内存邮件不能用于恢复。')
     reg_mode = get('REGISTRATION_MODE', '')
     reg_ok = reg_mode in ('closed', 'invite') and (reg_mode != 'invite' or bool(get('REGISTRATION_INVITE_CODE')))
+    if get('INVITED_TRIAL'):
+        reg_ok = reg_mode in ('closed', 'invite') and not get('REGISTRATION_INVITE_CODE')
+        add('trial_byok', '受邀试用的模型与运行方式', bool(get('REQUIRE_BACKGROUND_TEAM_RUNS')),
+            '仅用个人模型密钥。已要求后台处理，仍需实测工作进程。', '受邀试用需要启用后台处理。')
     add('registration_policy', '多用户注册准入策略', reg_ok,
         '已启用受控注册策略（关闭自助注册或邀请码准入）。', '生产环境应默认关闭开放注册或配置邀请码，防止绕过额度盗刷模型。')
     global_limit = get('GLOBAL_HOURLY_REQUEST_LIMIT')
     budget_ok = type(global_limit) is int and global_limit > 0
     add('global_budget', '全局调用费用硬上限', budget_ok,
-        '已配置全实例每小时模型调用硬上限。', '需要配置 ROUNDTABLE_GLOBAL_HOURLY_REQUEST_LIMIT，防止多账号合谋超支。')
+        '已配置服务器密钥的每小时上限，个人密钥另按账号计数。', '需要配置 ROUNDTABLE_GLOBAL_HOURLY_REQUEST_LIMIT，防止多账号合谋超支。')
     implemented, required = set(implemented_capabilities), set(required_capabilities)
     complete = bool(required) and required.issubset(implemented)
     add('capability_implementation', '承诺能力接入范围', complete,

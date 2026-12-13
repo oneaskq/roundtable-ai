@@ -174,6 +174,45 @@ class UserBYOKTests(TestCase):
     def test_personal_byok_team_runs_end_to_end_and_bypasses_shared_global_budget(self):
         self.check_personal_discussion(clarification=False)
 
+    @override_settings(INVITED_TRIAL=True)
+    def test_invited_customers_cannot_switch_to_server_keys_or_fall_back_after_deletion(self):
+        from .connections import ConnectionError, get_connection, load_named_connection
+        from .team_config import resolve_team_for_owner
+        with patch('delivery.team_config.resolve_team', side_effect=AssertionError('server route')):
+            for action in (get_connection, lambda: load_named_connection('deepseek'),
+                           lambda: resolve_team_for_owner(self.alice, key_source='server')):
+                with self.assertRaises(ConnectionError):
+                    action()
+            config = UserTeamConfig.objects.create(owner=self.alice, mode='server')
+            models = self.client.get('/api/model-settings').json()
+            self.assertTrue(models['personal_only'])
+            self.assertEqual(models['mode'], 'personal')
+            self.assertEqual(models['server_members'], [])
+            self.assertFalse(models['server_available'])
+            self.assertNotIn('切回', models['personal_hint'])
+            self.assertEqual(self.post('/api/model-settings/team', {'mode': 'server'}).status_code, 403)
+            self.save_and_verify('deepseek', 'deepseek-chat', 'sk-trial-ds-key-0001')
+            some = self.client.get('/api/capabilities').json()
+            self.assertEqual(some['key_source'], 'personal')
+            self.assertFalse(some['team']['decision_ready'])
+            self.assertNotIn('切回', some['team']['notice'])
+            self.save_and_verify('kimi', 'kimi-k2.5', 'sk-trial-kimi-key-0002')
+            self.assertTrue(self.client.get('/api/capabilities').json()['team']['decision_ready'])
+            self.assertEqual(self.post('/api/model-settings/team', {'mode': 'personal'}).status_code, 200)
+            deleted = self.client.delete('/api/model-settings/connections/kimi').json()
+            self.assertEqual(deleted['settings']['mode'], 'personal')
+            config.refresh_from_db()
+            self.assertEqual(config.mode, 'personal')
+            self.assertFalse(self.client.get('/api/capabilities').json()['team']['decision_ready'])
+            self.client.force_login(self.bob)
+            self.assertEqual(self.client.get('/api/model-settings').json()['connections'], [])
+            self.assertFalse(self.client.get('/api/capabilities').json()['team']['decision_ready'])
+
+    @override_settings(INVITED_TRIAL=True)
+    def test_invited_customers_can_complete_a_personal_discussion(self):
+        with patch('delivery.team_config.resolve_team', side_effect=AssertionError('server route')):
+            self.check_personal_discussion(clarification=False)
+
     def test_personal_mention_and_confirmed_discussion_survive_exhausted_global_budget(self):
         self.check_personal_discussion(clarification=True)
 

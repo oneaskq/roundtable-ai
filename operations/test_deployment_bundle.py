@@ -3,6 +3,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from cryptography.fernet import Fernet
+from django.core.exceptions import ImproperlyConfigured
 from django.test import SimpleTestCase
 
 from delivery.catalog import ALL_CAPABILITIES, IMPLEMENTED
@@ -150,6 +151,19 @@ class DeploymentBundleTests(SimpleTestCase):
         failed = [item for item in config_checks if item['status'] != 'passed']
         self.assertEqual(failed, [], f'Deployment configuration checks failed: {failed}')
         self.assertGreaterEqual(len(config_checks), 10)
+        trial = {**env, 'ROUNDTABLE_INVITED_TRIAL': '1', 'ROUNDTABLE_INVITE_CODE': ''}
+        validated = production_values(trial)
+        self.assertTrue(validated['INVITED_TRIAL'])
+        report = build_release_report(SimpleNamespace(**validated), trial,
+                                      implemented_capabilities=IMPLEMENTED, required_capabilities=ALL_CAPABILITIES)
+        statuses = {item['id']: item['status'] for item in report['checks']}
+        self.assertEqual(statuses['registration_policy'], 'passed')
+        self.assertEqual(statuses['trial_byok'], 'passed')
+        self.assertIn('pending', statuses.values())
+        for invalid in ({'ROUNDTABLE_REGISTRATION_MODE': 'open'}, {'ROUNDTABLE_INVITE_CODE': 'secret-code-test'},
+                        {'ROUNDTABLE_REQUIRE_BACKGROUND_TEAM_RUNS': '0'}, {'ROUNDTABLE_INVITED_TRIAL': 'yes'}):
+            with self.assertRaises(ImproperlyConfigured):
+                production_values({**trial, **invalid})
 
     def test_deployment_guide_documents_key_operational_commands(self):
         guide = (BASE_DIR / 'docs' / 'deployment.md').read_text(encoding='utf-8')

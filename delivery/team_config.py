@@ -82,6 +82,8 @@ def resolve_team_for_owner(owner, *, key_source):
     """Return (connections, uses_server_key, verified_fingerprints)."""
     from .user_connections import resolve_personal_team, user_uses_personal_keys
     if key_source != 'personal':
+        if settings.INVITED_TRIAL:
+            raise ConnectionError('受邀试用仅支持个人密钥，不能继续使用旧的服务器连接。')
         return resolve_team(), True, None
     if not user_uses_personal_keys(owner):
         raise ConnectionError('已切换回服务器默认模型，请刷新后重新开始。')
@@ -180,7 +182,11 @@ def team_summary(connections=None, *, verified_fingerprints=None, key_source='se
                     decision_hint = '圆桌讨论需要至少 2 个就绪的不同模型。'
                 else:
                     decision_hint = '团队还有未就绪的成员。'
-        if key_source == 'personal':
+        if key_source == 'personal' and settings.INVITED_TRIAL:
+            if not decision_ready:
+                decision_hint = '请在「模型与密钥」中测试至少两个不同服务商，确保参与讨论的成员全部连通。'
+            notice = '仅使用你的个人 API 密钥，费用由各服务商按实际用量收取。' if available else decision_hint
+        elif key_source == 'personal':
             notice = ('当前使用你自己的 API 密钥（不消耗服务器共享额度）。文字讨论最多 14 次调用；多文件任务最多 10 次调用。'
                       if available else '你已切换为个人密钥模式；请先在「模型与密钥」中完成至少 2 个不同服务商的连通测试，或切回服务器默认模型。')
         else:

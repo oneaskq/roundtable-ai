@@ -146,7 +146,8 @@ RELEASE_STAGE = 'internal'
 # behavior is verified and explicitly approved for the live service.
 QWEN_STRUCTURED_HANZI_ENABLED = False
 # Multi-user access and budget boundaries. Production overrides these fail-closed.
-REGISTRATION_MODE = os.environ.get('ROUNDTABLE_REGISTRATION_MODE', 'open').strip().lower()
+INVITED_TRIAL = os.environ.get('ROUNDTABLE_INVITED_TRIAL', '0') == '1'
+REGISTRATION_MODE = os.environ.get('ROUNDTABLE_REGISTRATION_MODE', 'invite' if INVITED_TRIAL else 'open').strip().lower()
 REGISTRATION_INVITE_CODE = os.environ.get('ROUNDTABLE_INVITE_CODE', '')
 _global_limit = os.environ.get('ROUNDTABLE_GLOBAL_HOURLY_REQUEST_LIMIT', '').strip()
 GLOBAL_HOURLY_REQUEST_LIMIT = int(_global_limit) if _global_limit.isdigit() and int(_global_limit) > 0 else None

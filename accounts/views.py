@@ -191,13 +191,15 @@ def me_payload(request):
     available = recovery_available()
     scope = ('this_computer' if available and urlsplit(settings.PUBLIC_BASE_URL).scheme == 'http' else 'public') if available else None
     reg_mode = getattr(settings, "REGISTRATION_MODE", "open")
+    if settings.INVITED_TRIAL and reg_mode != "invite":
+        reg_mode = "closed"
     if not request.user.is_authenticated:
         return {"authenticated": False, "recovery_available": available, "recovery_scope": scope,
-                "registration_mode": reg_mode}
+                "registration_mode": reg_mode, "invited_trial": settings.INVITED_TRIAL}
     return {"authenticated": True, "user": {"id": request.user.pk, "email": request.user.email,
             "display_name": request.user.display_name, "role": "admin" if request.user.is_superuser else "user"},
             "mfa": mfa_status(request), "recovery_available": available, "recovery_scope": scope,
-            "registration_mode": reg_mode}
+            "registration_mode": reg_mode, "invited_trial": settings.INVITED_TRIAL}
 
 
 def start_session(request, user, verified=False):
@@ -226,18 +228,18 @@ def me(request):
 @api("POST")
 def register(request):
     mode = getattr(settings, "REGISTRATION_MODE", "open")
-    if mode not in ("open", "invite"):
+    if mode not in ("open", "invite") or (settings.INVITED_TRIAL and mode != "invite"):
         return error("当前未开放自助注册，请联系管理员开通账号。", 403, code="registration_closed")
     throttle = attempt_key("register", ip(request) or "unknown")
     if blocked(throttle, 15):
         return error("注册操作过于频繁，请 15 分钟后再试。", 429)
     count_attempt(throttle)
-    if mode == "invite":
+    provided_code = request.payload.get("invite_code", "")
+    if mode == "invite" and not settings.INVITED_TRIAL:
         expected_code = getattr(settings, "REGISTRATION_INVITE_CODE", "")
-        provided_code = request.payload.get("invite_code", "")
         if (not expected_code or not isinstance(provided_code, str)
                 or len(provided_code) > 128
-                or not secrets.compare_digest(provided_code.strip(), expected_code)):
+                or not secrets.compare_digest(provided_code.strip().encode(), expected_code.encode())):
             return error("邀请码无效或缺失，无法注册。", 403, code="invalid_invite")
     email = email_value(request.payload)
     password = string(request.payload, "password")
@@ -246,6 +248,11 @@ def register(request):
     validate_password(password, user)
     try:
         with transaction.atomic():
+            if settings.INVITED_TRIAL:
+                from .trial_invitations import redeem
+                if not redeem(email, provided_code):
+                    return error("请核对受邀邮箱和邀请码。邀请码仅可使用一次，失效后请联系邀请人。", 403,
+                                 code="invalid_invite")
             user = User.objects.create_user(email, password, display_name=display_name)
     except IntegrityError:
         return error("此邮箱已注册，请登录或恢复账号。", 409)

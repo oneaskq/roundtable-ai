@@ -189,6 +189,8 @@ def save_named_connection(connection):
 
 def load_named_connection(provider):
     """Read one allowlisted provider; missing named records have no fallback."""
+    if settings.INVITED_TRIAL:
+        raise ConnectionError('受邀试用不使用服务器密钥。')
     connection = _load_connection_at(_named_path(provider))
     if connection is not None and connection.provider != provider:
         raise ConnectionError('保存的模型服务与名称不匹配，请重新配置。')
@@ -197,6 +199,8 @@ def load_named_connection(provider):
 
 def get_connection():
     """Saved settings override explicit environment fallback; no model is chosen."""
+    if settings.INVITED_TRIAL:
+        raise ConnectionError('受邀试用不使用服务器密钥。')
     saved = load_connection()
     if saved is not None:
         return saved

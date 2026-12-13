@@ -114,11 +114,15 @@ def production_values(environ):
     use_ssl, use_tls = flag('EMAIL_USE_SSL'), flag('EMAIL_USE_TLS', '1')
     if use_ssl == use_tls:
         raise ImproperlyConfigured('Enable exactly one of EMAIL_USE_SSL and EMAIL_USE_TLS.')
+    trial = flag('ROUNDTABLE_INVITED_TRIAL')
     registration_mode = environ.get('ROUNDTABLE_REGISTRATION_MODE', 'closed').strip().lower()
     if registration_mode not in ('closed', 'invite', 'open'):
         raise ImproperlyConfigured('ROUNDTABLE_REGISTRATION_MODE must be closed, invite, or open.')
     invite_code = environ.get('ROUNDTABLE_INVITE_CODE', '')
-    if registration_mode == 'invite':
+    if trial:
+        if registration_mode == 'open' or invite_code:
+            raise ImproperlyConfigured('Invited trials require closed or invite registration and no shared ROUNDTABLE_INVITE_CODE.')
+    elif registration_mode == 'invite':
         if (not isinstance(invite_code, str) or not 12 <= len(invite_code) <= 128
                 or any(ord(char) < 33 or ord(char) > 126 for char in invite_code)):
             raise ImproperlyConfigured('ROUNDTABLE_INVITE_CODE must be 12-128 printable ASCII characters when invite mode is enabled.')
@@ -127,6 +131,8 @@ def production_values(environ):
     trusted_proxy_nets = parse_trusted_proxy_nets(environ.get('ROUNDTABLE_TRUSTED_PROXY_NETS', ''))
     global_hourly_limit = number('ROUNDTABLE_GLOBAL_HOURLY_REQUEST_LIMIT', 200, 1, 100000)
     require_background = flag('ROUNDTABLE_REQUIRE_BACKGROUND_TEAM_RUNS', '1')
+    if trial and not require_background:
+        raise ImproperlyConfigured('Invited trials require ROUNDTABLE_REQUIRE_BACKGROUND_TEAM_RUNS=1.')
     values = {
         'ENVIRONMENT': 'production', 'DEBUG': False, 'SECRET_KEY': secret, 'MFA_ENCRYPTION_KEY': mfa,
         'ALLOWED_HOSTS': hosts, 'PUBLIC_BASE_URL': origin, 'CSRF_TRUSTED_ORIGINS': [origin],
@@ -139,7 +145,7 @@ def production_values(environ):
         'EMAIL_HOST_USER': email_user, 'EMAIL_HOST_PASSWORD': email_password,
         'EMAIL_USE_TLS': use_tls, 'EMAIL_USE_SSL': use_ssl, 'EMAIL_TIMEOUT': 15,
         'DEFAULT_FROM_EMAIL': sender, 'RELEASE_STAGE': 'internal',
-        'REGISTRATION_MODE': registration_mode, 'REGISTRATION_INVITE_CODE': invite_code,
+        'INVITED_TRIAL': trial, 'REGISTRATION_MODE': registration_mode, 'REGISTRATION_INVITE_CODE': invite_code,
         'GLOBAL_HOURLY_REQUEST_LIMIT': global_hourly_limit,
         'TRUSTED_PROXY_NETS': trusted_proxy_nets,
         'REQUIRE_BACKGROUND_TEAM_RUNS': require_background,

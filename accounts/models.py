@@ -83,3 +83,14 @@ class LoginAttempt(models.Model):
     key = models.CharField(max_length=100, primary_key=True)
     count = models.PositiveIntegerField(default=0)
     started_at = models.DateTimeField()
+
+
+class TrialInvitation(models.Model):
+    """One current invitation per email. Neither the recipient nor the code is stored in plaintext."""
+
+    recipient_hash = models.CharField(max_length=64, primary_key=True)
+    token_hash = models.CharField(max_length=64)
+    issued_at = models.DateTimeField()
+    expires_at = models.DateTimeField()
+    redeemed_at = models.DateTimeField(null=True, blank=True)
+    revoked_at = models.DateTimeField(null=True, blank=True)

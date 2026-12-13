@@ -2,6 +2,7 @@
 import json
 from functools import wraps
 
+from django.conf import settings
 from django.db import IntegrityError, OperationalError, transaction
 from django.http import JsonResponse
 from django.utils import timezone
@@ -67,7 +68,7 @@ def _settings_payload(user):
     if len(selected) < 2 and len(verified_providers) >= 2:
         selected = verified_providers[:3]
 
-    server = team_summary()
+    server = {} if settings.INVITED_TRIAL else team_summary()
     personal_ready = False
     personal_hint = ''
     try:
@@ -82,6 +83,7 @@ def _settings_payload(user):
 
     return {
         'mode': mode,
+        'personal_only': settings.INVITED_TRIAL,
         'server_available': bool(server.get('decision_ready')),
         'server_members': [
             {
@@ -210,7 +212,9 @@ def delete_user_connection_view(request, provider):
                 config.routes = auto_routes_from_providers(remaining[:3])
             else:
                 config.routes = {}
-                if config.mode == UserTeamConfig.MODE_PERSONAL:
+                if settings.INVITED_TRIAL:
+                    config.mode = UserTeamConfig.MODE_PERSONAL
+                elif config.mode == UserTeamConfig.MODE_PERSONAL:
                     config.mode = UserTeamConfig.MODE_SERVER
             config.save(update_fields=['mode', 'routes', 'updated_at'])
     return JsonResponse({'ok': True, 'settings': _settings_payload(request.user)})
@@ -308,6 +312,8 @@ def discover_user_models_view(request):
 @_api('POST')
 def update_user_team_view(request):
     mode = request.payload.get('mode', '')
+    if settings.INVITED_TRIAL and mode != UserTeamConfig.MODE_PERSONAL:
+        return JsonResponse({'error': '受邀试用仅支持你自己的 API 密钥。'}, status=403)
     selected = request.payload.get('selected_providers')
     if mode not in (UserTeamConfig.MODE_SERVER, UserTeamConfig.MODE_PERSONAL):
         return JsonResponse({'error': '请选择「服务器默认」或「使用我自己的密钥」。'}, status=400)
