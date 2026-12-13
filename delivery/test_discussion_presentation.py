@@ -154,6 +154,22 @@ class DiscussionPresentationTests(TestCase):
         for reason in reasons:
             self.assertIn(reason, item['content'])
 
+    def test_evidence_based_agreement_is_not_described_as_an_objection(self):
+        state = self.run.decision_state
+        state['participants'] = [{'id': 'p1', 'label': '甲'}, {'id': 'p2', 'label': '乙'}]
+        state['analyses'] = [{'participant': 'p2', 'claims': [{'id': 'P2C1', 'author': 'p2', 'text': '乙便宜。'}]}]
+        state['reviews'] = [{'id': 'R1', 'reviewer': 'p1', 'author': 'p2', 'claim_id': 'P2C1',
+                             'reason': '两笔相差 21 元。', 'verdict': 'supported', 'evidence_ids': ['E1']}]
+        self.step('review_p1', {'findings': [{'claim_id': 'P2C1', 'reason': '两笔相差 21 元。'}]}, 1)
+        self.step('response_p2', {'responses': [{'finding_id': 'R1', 'decision': 'accept', 'reason': '我也算得 21 元。'}]}, 2)
+        review, response = serialize_run(self.run)['discussion']
+        self.assertIn('核验意见', review['content'])
+        self.assertNotIn('质疑', review['content'])
+        self.assertEqual(response['turn']['decision'], '接受核验意见')
+        self.assertEqual(response['turn']['reply_to']['label'], '甲')
+        state['reviews'][0]['verdict'] = 'refuted'
+        self.assertEqual(serialize_run(self.run)['discussion'][1]['turn']['decision'], '接受质疑')
+
     def test_replies_link_to_actual_claim_or_challenge_and_skip_unlinked_findings(self):
         state = self.run.decision_state
         state['participants'] = [{'id': 'p1', 'label': 'DeepSeek', 'provider': 'deepseek', 'model': 'synthetic'},

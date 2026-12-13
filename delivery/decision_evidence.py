@@ -8,7 +8,7 @@ from django.utils import timezone
 from .decision_arithmetic import arithmetic_warning, calculate, checked_expressions
 from .decision_checks import answer_required, current_rechecks, rechecked_claims
 from .decision_integrity import survey_limit
-from .decision_review import bridge_is_cited, metric_link, review_contact_inference
+from .decision_review import bridge_is_cited, explains_metric_limit, metric_link, review_contact_inference
 from .provider import ProviderError
 from .team_engine import _public_context
 from .user_basis import basis_quote
@@ -237,7 +237,8 @@ def _finding(item, reviewer, claim, state, source_map, sequence):
             target = quote
         else:
             verdict = 'unverified'
-    if verdict in ('supported', 'refuted') and item.get('tested_under', 'original') != 'original':
+    scope_changed = item.get('tested_under', 'original') != 'original'
+    if verdict in ('supported', 'refuted') and scope_changed:
         verdict = 'unverified'
         reason = '这次核验没有确认采用原主张的条件，暂时不能据此支持或反驳原判断。'
     if failed_calculation and verdict in ('supported', 'refuted'):
@@ -248,12 +249,16 @@ def _finding(item, reviewer, claim, state, source_map, sequence):
     link = claim.get('metric_link') or metric_link(item.get('metric_link'))
     cited = (entry for entry in state['evidence'] if entry['id'] in refs)
     missing_bridge = link and not bridge_is_cited(link, item, cited, source_map)
+    explains_limit = False
     if requested_support:
         if limit := survey_limit(claim.get('text', ''), (s['content'] for s in source_map.values())):
             reason, verdict = limit, 'unverified'
         elif missing_bridge:
             verdict = 'unverified'
-            reason = f'材料涉及「{link["measured"]}」。要据此判断「{link["concluded"]}」，还需核对两者的关系。'
+            if not (scope_changed or failed_calculation):
+                explains_limit = explains_metric_limit(claim.get('text'), reason)
+                if not explains_limit:
+                    reason = f'材料涉及「{link["measured"]}」。要据此判断「{link["concluded"]}」，还需核对两者的关系。'
         else:
             original = claim.get('text', '')
             user_words = [s['content'] for ref, s in source_map.items() if ref.startswith('U')]
@@ -271,15 +276,18 @@ def _finding(item, reviewer, claim, state, source_map, sequence):
         result['submitted_reason'] = item['reason'].strip()
     if missing_bridge:
         result['unproven_metric_link'] = link
-        if verdict == 'unverified':
-            result['open_question'] = f'「{link["measured"]}」在什么条件下会影响「{link["concluded"]}」？'
+        if explains_limit:
+            result['metric_limit_explained'] = True
     question = item.get('open_question')
     if verdict in ('unverified', 'user_decision') and isinstance(question, str) and 0 < len(question.strip()) <= 600:
         result['open_question'] = question.strip()
-    elif verdict == 'unverified' and question == '':
-        # An explicitly empty field is not a missing legacy field. Never
-        # overwrite a question already raised by the metric-link check.
-        result.setdefault('open_question', '')
+    elif verdict == 'unverified':
+        # A blank question is intentional. Keep the fallback for older
+        # submissions that did not supply a question field at all.
+        if explains_limit or isinstance(question, str) and not question.strip():
+            result['open_question'] = ''
+        elif missing_bridge:
+            result['open_question'] = f'从「{link["measured"]}」推断「{link["concluded"]}」还缺什么依据？'
     return result
 
 

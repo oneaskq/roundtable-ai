@@ -1798,16 +1798,22 @@ function decisionRecord(run, opened) {
   const statuses = {supported: "依据支持", refuted: "依据反驳", unverified: "暂无法核实", user_decision: "待用户确定"};
   const evidenceNodes = evidence.map(item => {
     const label = item.type === "calculation" ? `系统计算 · ${item.status === "executed" ? "已执行" : "未执行"}` : item.type === "user" ? "用户提供" : "选定资料";
-    const body = item.type === "calculation" ? `${item.expression} = ${item.result}` : item.excerpt;
+    const body = item.type !== "calculation" ? item.excerpt : item.status === "executed"
+      ? `${item.expression} = ${item.result}` : [item.expression, item.result].filter(Boolean).join(" · ");
     return el("li", {}, [el("strong", {text: `${item.id} · ${label}`}), el("p", {text: body || ""}),
       el("p", {class: "team-scope", text: [item.name, item.source, item.scope, item.url].filter(Boolean).join(" · ")})]);
   });
   const findingNodes = findings.map(item => {
     const claim = (decision.analyses || []).flatMap(a => a.claims || []).find(c => c.id === item.claim_id);
     const response = responses.find(r => r.finding_id === item.id);
-    return el("li", {}, [el("strong", {text: `${statuses[item.verdict] || "暂无法核实"} · ${claim?.text || item.claim_id}`}),
+    const status = item.verdict === "unverified" && item.metric_limit_explained
+      ? "指标关系未证实" : statuses[item.verdict] || "暂无法核实";
+    const skipped = item.verdict === "supported" && item.important === false && item.evidence_ids?.length &&
+      decision.reviews?.includes(item) && decision.skipped_agreements?.includes(item.author);
+    return el("li", {}, [el("strong", {text: `${status} · ${claim?.text || item.claim_id}`}),
       el("p", {text: item.reason || ""}), el("p", {class: "team-scope", text: `影响：${item.impact || "未说明"}；依据：${(item.evidence_ids || []).join("、") || "暂无可追溯依据"}`}),
-      response ? el("p", {text: `提出者回应：${response.reason}`}) : el("p", {class: "team-scope", text: "尚无回应记录。"})]);
+      response ? el("p", {text: `提出者回应：${response.reason}`}) :
+        el("p", {class: "team-scope", text: skipped ? "已记录认可理由和依据，无需重复回应。" : "尚无回应记录。"})]);
   });
   const detail = el("details", {class: "team-system-check", dataset: {record: recordId}}, [
     el("summary", {text: "问题说明、依据与分歧"}),

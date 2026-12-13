@@ -25,12 +25,20 @@ def _basis_line(item):
     return line
 
 
+def _finding_label(finding):
+    # Only new findings carry this marker. Saved reports need their original
+    # label to continue matching the exact line to its evidence.
+    if finding['verdict'] == 'unverified' and finding.get('metric_limit_explained'):
+        return '指标关系未证实'
+    return STATUS_LABELS[finding['verdict']]
+
+
 def _finding_line(finding, participants, claims):
     author = participants.get(finding['author'], finding['author'])
     reviewer = participants.get(finding['reviewer'], finding['reviewer'])
     categories = '、'.join(CATEGORY_LABELS[x] for x in finding['categories'])
     claim = claims.get(finding['claim_id'], finding['claim_id'])
-    return (f'[{STATUS_LABELS[finding["verdict"]]}] {author}的主张：{claim}；{reviewer}提出：'
+    return (f'[{_finding_label(finding)}] {author}的主张：{claim}；{reviewer}提出：'
             f'{finding["reason"]}（{categories}；影响：{finding["impact"]}）')
 
 
@@ -185,7 +193,7 @@ def _grouped_finding_line(group, participants, claims):
     pairs = '、'.join(f'{participants.get(f["reviewer"], f["reviewer"])}核验{participants.get(f["author"], f["author"])}'
                      for f, _ in group)
     categories = '、'.join(CATEGORY_LABELS[x] for x in finding['categories'])
-    return (f'[{STATUS_LABELS[finding["verdict"]]}] {claims[finding["claim_id"]]}；{finding["reason"]}'
+    return (f'[{_finding_label(finding)}] {claims[finding["claim_id"]]}；{finding["reason"]}'
             f'（{categories}；影响：{finding["impact"]}；{pairs}）')
 
 

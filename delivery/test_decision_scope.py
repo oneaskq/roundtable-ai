@@ -4,6 +4,7 @@ from unittest.mock import Mock, patch
 from django.test import SimpleTestCase
 
 from .decision_questions import unique_open_questions
+from .decision_report import report_references
 from .decision_review import review_contact_inference
 from .decision_team_engine import _call, _finding, _summarize_claim_reviews, guard_public_wording
 
@@ -53,6 +54,67 @@ class ReviewScopeTests(SimpleTestCase):
                 self.assertTrue(guard_public_wording(summary, {'reviews': [finding]}))
                 self.assertNotIn('温度决定冷却时间', summary['recommendation'])
                 self.assertIn('先询问厂家', summary['recommendation'])
+
+    def test_acknowledging_an_evidence_limit_does_not_create_a_causal_question(self):
+        state = {'evidence': [], 'participants': [{'id': 'p1', 'label': '甲'}, {'id':'p2', 'label': '乙'}]}
+        sources = {'U1': {'kind': 'user', 'content': '两组由新人自选。', 'name': '背景', 'sha256': 'abc'}}
+        claim = {'id': 'P1C1', 'author': 'p1', 'text': '两组自选，差距不能全部归因于讲解方式。',
+                 'proposal': '保留两种', 'metric': '独立完成率', 'evidence_ids': [],
+                 'metric_link': {'measured': '完成率差异', 'concluded': '讲解方式的效果'}}
+        reason = '参与者自选，差距不能直接证明录播更好。'
+        review = {'verdict':'supported', 'categories':['reasoning'], 'reason':reason,
+                  'impact':'保留两种方式做对照', 'open_question':'',
+                  'evidence':[{'source':'U1', 'quote':'两组由新人自选。', 'scope':'分组方法'}]}
+        finding = _finding(review, 'p2', claim, state, sources, 1)
+        self.assertEqual(finding['reason'], reason)
+        self.assertEqual(finding['verdict'], 'unverified')
+        self.assertTrue(finding['metric_limit_explained'])
+        self.assertEqual(finding['unproven_metric_link'], claim['metric_link'])
+        self.assertEqual(finding['evidence_ids'], ['E1'])
+        self.assertEqual(finding['open_question'], '')
+        pending = []
+        _summarize_claim_reviews({claim['id']: claim}, [finding], pending)
+        self.assertEqual(pending, [])
+        state.update(analyses=[{'claims':[claim]}], reviews=[finding])
+        link, = report_references(state)
+        self.assertIn('[指标关系未证实]', link['line'])
+        self.assertEqual(link['ids'], ['E1'])
+        # Never rewrite the text of a citation locator for archived reports.
+        del finding['metric_limit_explained']
+        prior, = report_references(state)
+        self.assertIn('[暂无法核实]', prior['line'])
+        self.assertEqual(prior['ids'], link['ids'])
+        question = '两组是否使用同一份测试题？'
+        explicit = _finding(dict(review, open_question=question), 'p2', claim, state, sources, 2)
+        self.assertEqual(explicit['open_question'], question)
+        _summarize_claim_reviews({claim['id']: claim}, [explicit], pending)
+        self.assertEqual(pending, [(['P1C1'], '待核实主张：' + question)])
+        for status in ({'tested_under': 'changed'}, {'calculation': {'expression': '1/0', 'scope': '比较'}}):
+            row = _finding({**review, **status}, 'p2', claim, state, sources, 3)
+            self.assertNotIn('metric_limit_explained', row)
+            self.assertEqual(row['submitted_reason'], reason)
+            self.assertEqual(row['verdict'], 'unverified')
+
+    def test_an_unproven_link_remains_blocked_even_when_the_reviewer_does_not_ask_a_question(self):
+        claim = {'id': 'P1C1', 'author': 'p1', 'text': '完课率高说明培训效果好。', 'evidence_ids': [],
+                 'metric_link': {'measured': '完课率', 'concluded': '培训效果'}}
+        item = {'categories': ['reasoning'], 'verdict': 'supported', 'reason': '我赞同', 'impact': '选现场'}
+        legacy = _finding(item, 'p2', claim, {'evidence': []}, {}, 1)
+        self.assertIn('还缺什么依据', legacy['open_question'])
+        for reason, original in [
+                ('不能证明因果。', '完课率高说明培训效果好。'),
+                ('引文说“不能证明”，实际上可以证明。', '不能直接证明。'),
+                ('不能证明现场好，但是能够证明录播好。', '数据不能证明因果。'),
+                ('能证明效果更好。', '差异不能归因于培训。')]:
+            with self.subTest(reason=reason):
+                finding = _finding(dict(item, reason=reason, open_question=' '), 'p2', dict(claim, text=original),
+                                   {'evidence': []}, {}, 1)
+                self.assertNotIn('metric_limit_explained', finding)
+                self.assertEqual(finding['verdict'], 'unverified')
+                self.assertEqual(finding['open_question'], '')
+                self.assertEqual(finding['submitted_reason'], reason)
+                self.assertIn('培训效果', finding['reason'])
+                self.assertIn('unproven_metric_link', finding)
 
     def test_transfer_introduced_only_in_response_or_summary_is_checked_before_publication(self):
         question = '两家均可在线发消息。'

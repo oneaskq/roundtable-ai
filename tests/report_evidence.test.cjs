@@ -286,6 +286,33 @@ test('other sections, unknown IDs, ordinary replies and unexecuted calculations 
   }
 });
 
+test('a deliberate skipped agreement, a missing reply and an unproven link have different labels', () => {
+  const el = (tag, props = {}, children = []) => {
+    const node = new Element(tag, props.text || '');
+    node.append(...children.filter(Boolean));
+    return node;
+  };
+  const ctx = {document, el};
+  const app = read('app.js');
+  vm.runInNewContext(app.slice(app.indexOf('function decisionRecord('), app.indexOf('function renderTeamProgress(')), ctx);
+  const positive = {id:'R1', author:'p2', claim_id:'P2C1', verdict:'supported', important:false, evidence_ids:['E1']};
+  const decision = {skipped_agreements:['p2'], evidence:[
+    {id:'E1', type:'calculation', status:'executed', expression:'300-260', result:'40'},
+    {id:'E2', type:'calculation', status:'not_run', expression:'300 vs 260', result:'未能计算'}
+  ], reviews:[positive, {...positive, id:'R2', author:'p1'}, {...positive, id:'R3', important:true},
+    {...positive, id:'R4', verdict:'unverified', metric_limit_explained:true},
+    {...positive, id:'R5', evidence_ids:[]}, {...positive, id:'R6'}],
+    extra_round:{reviews:[{...positive,id:'R7'}]}, responses:[{finding_id:'R6',reason:'我核对了运费。'}]};
+  const node = ctx.decisionRecord({id:'round',workflow:'decision_v1',decision},new Set());
+  const copy = node.find('p').map(row=>row.textContent);
+  assert.equal(copy.filter(t=>t.includes('无需重复回应')).length,1);
+  assert.equal(copy.filter(t=>t.includes('尚无回应记录')).length,5);
+  assert.equal(copy.filter(t=>t.includes('我核对了运费')).length,1);
+  assert.ok(copy.includes('300-260 = 40'));
+  assert.ok(copy.includes('300 vs 260 · 未能计算'));
+  assert.equal(node.find('strong').filter(row=>row.textContent.includes('指标关系未证实')).length,1);
+});
+
 test('a concise team answer copies just the conclusion and keeps individual replies under details', async () => {
   const copied = [];
   const el = (tag, props = {}, children = []) => {

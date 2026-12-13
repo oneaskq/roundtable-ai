@@ -195,6 +195,23 @@ def metric_link(value):
     return None
 
 
+# These phrases affect how we describe an unverified inference. They never
+# establish a relationship or promote a finding to supported.
+_LIMIT_WORDING = re.compile(
+    r'(?:不能|不足以|无法|难以)(?:(?:由|从|仅凭)[^，,。；;\n]{1,28})?(?:直接|完全|全部|据此)?'
+    r'(?:归因于|推出|推断|证明|代表|说明|认定|判断)|不等于|缺乏依据|尚未证实'
+    r'|是否[^。；;\n]{1,24}(?:没有提供|没有给出|尚不确定)')
+_MIXED_CLAIM = re.compile(r'却|但是|实际上|(?<!不)足以证明|证明了|可以(?:推出|判断|证明)|必然|一定会|可见(?!性)')
+
+
+def explains_metric_limit(claim, reason):
+    """Preserve a reviewer's own caveat instead of attributing our warning to them."""
+    from .decision_questions import unquoted_request
+    original, reply = (unquoted_request(text) for text in (claim, reason))
+    return (bool(_LIMIT_WORDING.search(original) and _LIMIT_WORDING.search(reply))
+            and not _MIXED_CLAIM.search(reply))
+
+
 def bridge_is_cited(link, finding, entries, sources=None):
     # The reviewer must point to the part of an actual cited source which
     # connects the two measures. A quote about the first measure is insufficient.

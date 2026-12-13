@@ -104,7 +104,7 @@ def discussion_output(step, output=None):
                     raise ValueError
                 if not findings:
                     return ''
-                return '模型提出的质疑（核验状态请以阶段记录为准）：\n' + '\n'.join(
+                return '模型的核验意见（核验状态请以阶段记录为准）：\n' + '\n'.join(
                     '- ' + item['reason'] for item in findings)
             if step.role.startswith('response_') or step.role == 'extra_response':
                 return _format_responses(step, value)
@@ -148,8 +148,7 @@ def _member_turn_candidates(step, state, rows, review):
                 submitted = finding.get('submitted_reason', finding.get('reason'))
                 checked.setdefault((finding.get('claim_id'), submitted), []).append(finding)
     else:
-        challenges = {f['id']: (f.get('reviewer'), f.get('reason')) for f in findings
-                      if f.get('id') and f.get('author') == speaker}
+        challenges = {f['id']: f for f in findings if f.get('id') and f.get('author') == speaker}
     linked = []
     for row in rows:
         if review:
@@ -165,7 +164,10 @@ def _member_turn_candidates(step, state, rows, review):
             source = claims.get(key)
         else:
             ref = row.get('finding_id')
-            source = challenges.get(ref) if isinstance(ref, str) else None
+            finding = challenges.get(ref) if isinstance(ref, str) else None
+            source = (finding.get('reviewer'), finding.get('reason')) if finding else None
+            if finding:
+                row = {**row, '_reply_verdict': finding.get('verdict')}
         if source:
             peer, source_text = source
             person = participants.get(peer, {})
@@ -217,7 +219,9 @@ def _discussion_turn(step, value, state, notes):
     text = selected['reason'].strip()
     turn = {'text': text, 'detail_label': ('完整核验' if review else '完整回应') + f'（{len(rows)} 条）'}
     if not review and isinstance(selected.get('decision'), str):
-        turn['decision'] = {'accept': '接受质疑', 'reject': '不接受质疑', 'undetermined': '待确定'}.get(selected['decision'], '')
+        subject = '核验意见' if reference and selected.get('_reply_verdict') == 'supported' else '质疑'
+        turn['decision'] = {'accept': '接受' + subject, 'reject': '不接受' + subject,
+                            'undetermined': '待确定'}.get(selected['decision'], '')
     if reference:
         turn['reply_to'] = reference
     return turn
