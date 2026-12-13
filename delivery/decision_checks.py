@@ -119,8 +119,12 @@ def review_update_request(packet, instruction, own, updates):
 
 def current_rechecks(state):
     latest = state.get('last_update')
+    # Older archived replies recorded only the turn they saw. Never fill in
+    # an explicitly different source or a missing effect in a new batch.
+    fallback = latest if '_update_sources' not in state else None
     return {member: check for member, check in state.get('reassessments', {}).items()
-            if check['through'] == latest and (check.get('source') == latest or latest in check.get('effects', {}))}
+            if check['through'] == latest
+            and (check.get('source', fallback) == latest or latest in check.get('effects', {}))}
 
 
 def update_coverage(state):
