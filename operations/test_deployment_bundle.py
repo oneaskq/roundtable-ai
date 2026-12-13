@@ -1,5 +1,6 @@
 """Static and configuration verification for the production Docker deployment bundle."""
-from pathlib import Path
+import re
+from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
 
 from cryptography.fernet import Fernet
@@ -86,6 +87,22 @@ class DeploymentBundleTests(SimpleTestCase):
         gitignore = (BASE_DIR / '.gitignore').read_text(encoding='utf-8')
         self.assertIn('.env.*', gitignore)
         self.assertIn('/deployment/certs/', gitignore)
+
+    def test_home_assets_are_in_the_static_build_allowlist(self):
+        # Check the project's simple include globs. The image smoke test also
+        # checks the resulting files after Docker applies its own ignore rules.
+        patterns = [line[1:] for line in (BASE_DIR / '.dockerignore').read_text('utf-8').splitlines()
+                    if line.startswith('!static/')]
+        page = self.client.get('/').content.decode()
+        assets = set(re.findall(r'"(/static/[^"?]+)', page))
+        self.assertIn('/static/mode-picker.js', assets)
+        for logo in ('deepseek.png', 'kimi.svg', 'qwen.png'):
+            self.assertIn('/static/icons/' + logo, assets)
+        for asset in sorted(assets):
+            with self.subTest(asset=asset):
+                relative = PurePosixPath(asset.lstrip('/'))
+                self.assertTrue((BASE_DIR / relative).is_file())
+                self.assertTrue(any(relative.full_match(pattern) for pattern in patterns))
 
     def test_entrypoint_and_caddyfile_cover_web_worker_static_and_headers(self):
         entrypoint = (BASE_DIR / 'deployment' / 'entrypoint.sh').read_text(encoding='utf-8')

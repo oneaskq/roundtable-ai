@@ -1219,7 +1219,7 @@ body > .site-filing {
   box-shadow: var(--popover-shadow);
   color: var(--ink);
 }
-.picker-caption { padding: 5px 10px; color: var(--muted); font-size: 12px; line-height: 18px; font-weight: 500; }
+.picker-caption { padding: 5px 10px; color: var(--muted); font-size: 12px; line-height: max(18px, 1.4em); font-weight: 500; }
 .mode-row {
   display: flex;
   align-items: center;
@@ -1233,15 +1233,27 @@ body > .site-filing {
   background: transparent;
   color: var(--ink);
   font-size: 14px;
-  line-height: 20px;
+  line-height: max(20px, 1.4em);
 }
 .mode-row:is(:hover, :focus-visible):enabled, .participant-picker .participant-option:focus-within {
   background: var(--surface-hover);
 }
 .mode-row:focus-visible { outline: 1px solid var(--line-strong); outline-offset: -1px; }
 .mode-copy { min-width: 0; display: grid; gap: 1px; }
-.mode-name { font-size: 15px; font-weight: 500; overflow-wrap: anywhere; }
-.mode-detail { color: var(--muted); font-size: 13px; line-height: 18px; }
+/* Keep the 20/18px lines at 15/13px. Extra leading keeps enlarged names,
+   model IDs and wrapped confirmation labels from running into each other. */
+.mode-name, .participant-details strong {
+  font-size: 15px;
+  line-height: max(20px, 1.6em - 4px);
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.mode-detail, .participant-model {
+  color: var(--muted);
+  font-size: 13px;
+  line-height: max(18px, 1.6em - 3px);
+  overflow-wrap: anywhere;
+}
 .picker-divider { height: 1px; margin: 5px 10px; background: var(--line); }
 .mode-menu .team-popover { display: contents; }
 .picker-back { min-height: 36px; gap: 8px; font-weight: 500; }
@@ -1251,7 +1263,7 @@ body > .site-filing {
 .mode-menu.compact .mode-copy { display: flex; flex-wrap: wrap; gap: 0; align-items: baseline; }
 .mode-menu.compact .mode-name { font-size: 14px; line-height: max(20px, 1.4em); }
 .mode-menu.compact .mode-detail { font-size: 12px; color: var(--subtle); line-height: max(18px, 1.4em); overflow-wrap: anywhere; }
-.mode-menu.compact .picker-caption { padding-inline: 8px; line-height: max(18px, 1.4em); }
+.mode-menu.compact .picker-caption { padding-inline: 8px; }
 .mode-menu.compact .mode-detail::before { content: " · "; white-space: pre; }
 .mode-menu.compact.stacked .mode-copy { display: grid; }
 .mode-menu.compact.stacked .mode-detail::before { content: none; }
@@ -1346,8 +1358,7 @@ body > .site-filing {
 .participant-option:hover:not(:has(input:disabled)) { background: var(--surface-muted); }
 .participant-option:has(input:disabled) { cursor: default; opacity: .65; }
 .participant-details { display: grid; gap: 1px; min-width: 0; }
-.participant-details strong { color: var(--ink); font-size: 15px; line-height: 20px; font-weight: 500; }
-.participant-model { color: var(--muted); font-size: 13px; line-height: 18px; overflow-wrap: anywhere; }
+.participant-details strong { color: var(--ink); }
 .participant-picker .setting-description { margin: 6px 10px; color: var(--muted); font-size: 12px; line-height: 1.6; }
 
 .composer-settings .delivery-options,

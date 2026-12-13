@@ -135,6 +135,18 @@ node --test "tests/*.test.cjs"
 
 推送到 main 或提交拉取请求时，GitHub Actions 会在 Windows 上自动运行这两组测试，并检查数据库迁移是否齐全。
 
+修改回答方式菜单、模型列表或相关样式后，可额外运行浏览器测试。它渲染实际 Django 首页，使用隔离的浏览器和虚构成员，草稿只在内存里保存。网络请求由测试接管，任何向讨论接口发起的请求都会使测试失败。无需启动网站或配置密钥。
+
+在 Windows 的 PowerShell 中运行以下命令。第一条只需在首次测试时安装开发依赖。脚本会用无界面的 Edge 检查字号放大、键盘和触屏选择、两个菜单同步，以及刷新后恢复未发送的草稿。
+
+```powershell
+npm.cmd install --prefix .\work\picker-test --no-save --package-lock=false --ignore-scripts playwright-core@1.66.0
+$env:NODE_PATH = (Resolve-Path -LiteralPath .\work\picker-test\node_modules).Path
+node --test tests/browser/model_picker.cjs
+```
+
+如需指定其他可执行文件，可设置环境变量 `ROUNDTABLE_TEST_CHROMIUM` 和 `ROUNDTABLE_TEST_PYTHON`，分别指向 Chromium 浏览器和已安装项目依赖的 Python。浏览器测试独立于上面的常规测试。
+
 用 `python -m operations.decision_trials --case catalog --arm team` 离线预览一道题的模型和调用上限。实测、匿名评分和数据范围见[讨论质量验收](docs/decision-quality.md)。普通测试和预览不会发起付费请求。
 
 ## 许可
