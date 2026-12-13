@@ -1,0 +1,164 @@
+(() => {
+  "use strict";
+
+  // Public labels describe answer styles. Wire values remain stable for existing
+  // drafts and accepted runs; a style must never imply a different provider.
+  const styles = [
+    {value: "auto", label: "Auto", detail: "根据问题自动选择回答方式"},
+    {value: "quick", label: "Instant", detail: "由一个模型快速回答"},
+    {value: "roundtable", label: "Thinking", detail: "让多个模型独立思考，互相核对"},
+    {value: "deep", label: "Pro", detail: "深入审查依据，找出共同盲点"},
+  ];
+  function modes(count) {
+    return styles.map((row, index) => count < 2 && index >= 2
+      ? {...row, disabled: true, detail: "选择至少两个模型后可用"} : row);
+  }
+  function audience(members, limit, address, providerName) {
+    const [auto, instant, thinking, pro] = styles;
+    const items = [];
+    if (members.length > 1 && address) {
+      items.push({...auto, detail: "按原文点名，未单独点名时一起讨论"});
+    }
+    for (const member of members) {
+      const duplicate = members.some(other => other.id !== member.id && other.provider === member.provider);
+      const name = duplicate ? member.model : providerName(member.provider);
+      items.push({value: member.id, label: instant.label + " · " + name,
+        detail: "单独回答 · 1 次调用", provider: member.provider});
+    }
+    if (members.length > 1) {
+      items.push({...thinking, value: "team", detail: "交叉核对 · 最多 " + limit + " 次调用"},
+        {...pro, detail: "深入审查 · 最多 " + limit + " 次调用"});
+    }
+    return items;
+  }
+
+  // Fixed positioning outside scroll containers also works after the software
+  // keyboard opens. Prefer the space below the anchor when both sides fit.
+  function geometry(rect, viewport, naturalHeight, alignEnd) {
+    const gap = 6, margin = 10;
+    const width = Math.max(0, Math.min(280, viewport.width - margin * 2));
+    const x = alignEnd ? rect.right - width : rect.left;
+    const left = Math.max(viewport.left + margin, Math.min(x, viewport.left + viewport.width - margin - width));
+    const above = rect.top - viewport.top - margin - gap;
+    const below = viewport.top + viewport.height - rect.bottom - margin - gap;
+    const up = below < naturalHeight && above > below;
+    const maxHeight = Math.max(0, up ? above : below);
+    const top = up ? rect.top - Math.min(naturalHeight, maxHeight) - gap : rect.bottom + gap;
+    return {left, top, width, maxHeight};
+  }
+
+  function create({el, panel, avatar, chooseModels}) {
+    let anchor = null;
+    const bindings = new Map();
+    function close(restore = false) {
+      if (!anchor) return;
+      const previous = anchor;
+      anchor = null;
+      panel.hidden = true;
+      panel.replaceChildren();
+      previous.setAttribute("aria-expanded", "false");
+      if (restore) previous.focus({preventScroll: true});
+    }
+    function place() {
+      if (!anchor) return;
+      const rect = anchor.getBoundingClientRect();
+      if (anchor.disabled || !rect.width || !rect.height) return close();
+      const viewport = window.visualViewport;
+      const area = {left: viewport?.offsetLeft || 0, top: viewport?.offsetTop || 0,
+        width: viewport?.width || window.innerWidth, height: viewport?.height || window.innerHeight};
+      const size = geometry(rect, area, panel.scrollHeight + 2, anchor.id === "discussion-mode");
+      for (const [key, px] of Object.entries(size)) panel.style[key] = px + "px";
+    }
+    function open(button, last = false) {
+      if (anchor === button) return close(true);
+      const current = bindings.get(button);
+      if (!current || button.disabled) return;
+      close();
+      anchor = button;
+      button.setAttribute("aria-expanded", "true");
+      panel.setAttribute("aria-label", current.title);
+      const rows = current.options.map(option => {
+        const row = el("button", {type: "button", class: "mode-row", role: "menuitemradio",
+          tabindex: "-1", "aria-checked": button.value === option.value, dataset: {value: option.value}}, [
+          option.provider ? avatar(option.provider) : null,
+          el("span", {class: "mode-copy"}, [
+            el("span", {class: "mode-name", text: option.label}),
+            el("span", {class: "mode-detail", text: option.detail}),
+          ]),
+          el("span", {class: "picker-check", "aria-hidden": "true"}),
+        ]);
+        row.disabled = Boolean(option.disabled);
+        row.addEventListener("click", () => {
+          if (anchor !== button || row.disabled) return;
+          close(true);
+          if (button.value === option.value) return;
+          button.value = option.value;
+          button.dispatchEvent(new Event("change", {bubbles: true}));
+        });
+        return row;
+      });
+      panel.replaceChildren(el("div", {class: "picker-caption", role: "presentation", text: current.title}), ...rows);
+      if (button.id === "discussion-mode") {
+        const footer = el("button", {class: "mode-row mode-models", type: "button", role: "menuitem", tabindex: "-1"}, [
+          "选择模型", el("span", {class: "mode-roster", text: current.roster, dir: "auto"}),
+          el("span", {class: "picker-forward", "aria-hidden": "true"}),
+        ]);
+        footer.addEventListener("click", () => { close(); chooseModels(); });
+        panel.append(el("div", {class: "picker-divider", role: "separator"}), footer);
+      }
+      panel.hidden = false;
+      panel.scrollTop = 0;
+      place();
+      const enabled = rows.filter(row => !row.disabled);
+      const focus = last ? enabled.at(-1) : enabled.find(row => row.getAttribute("aria-checked") === "true");
+      (focus || enabled[0])?.focus({preventScroll: true});
+      panel.querySelector(":focus")?.scrollIntoView({block: "nearest"});
+    }
+    function set(button, title, options, roster = "") {
+      if (!bindings.has(button)) {
+        button.addEventListener("click", () => open(button));
+        button.addEventListener("keydown", event => {
+          if (!["ArrowDown", "ArrowUp"].includes(event.key) || event.isComposing) return;
+          event.preventDefault();
+          open(button, event.key === "ArrowUp");
+        });
+      }
+      const current = {title, options, roster};
+      if (anchor === button && (button.disabled || button.closest("[hidden]") ||
+          JSON.stringify(current) !== JSON.stringify(bindings.get(button)))) close();
+      bindings.set(button, current);
+      const selected = options.find(row => row.value === button.value);
+      button.querySelector(".mode-current").textContent = selected?.label || title;
+      button.setAttribute("aria-label", title + "，" + (selected?.label || "请选择"));
+      button.title = selected?.detail || title;
+    }
+
+    panel.addEventListener("keydown", event => {
+      if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
+      if (event.key === "Escape" || event.key === "Tab") {
+        if (event.key === "Escape") event.preventDefault();
+        event.stopPropagation();
+        return close(true);
+      }
+      const rows = [...panel.querySelectorAll("button:enabled")];
+      const i = rows.indexOf(document.activeElement);
+      const next = {ArrowDown: i + 1, ArrowUp: i - 1, Home: 0, End: rows.length - 1}[event.key];
+      if (typeof next !== "number") return;
+      event.preventDefault();
+      rows[(next + rows.length) % rows.length]?.focus();
+    });
+    function dismiss(event) {
+      if (anchor && !panel.contains(event.target) && !anchor.contains(event.target)) close();
+    }
+    document.addEventListener("pointerdown", dismiss, true);
+    document.addEventListener("focusin", dismiss, true);
+    document.addEventListener("scroll", event => {
+      if (anchor && event.target !== panel && event.target.contains?.(anchor)) place();
+    }, true);
+    window.addEventListener("resize", place);
+    window.visualViewport?.addEventListener("resize", place);
+    window.visualViewport?.addEventListener("scroll", place);
+    return {set, close, place};
+  }
+  window.RoundtablePicker = {modes, audience, geometry, create};
+})();

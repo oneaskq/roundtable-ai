@@ -44,6 +44,8 @@ function setup({loseAck = false, beforeResponse, formatCheck = () => ({requested
         message:{id:opt.body.client_message_id},task:{id:'t',status:'waiting',goal:opt.body.content}};
     }});
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../static/delivery-intent.js'), 'utf8'), c);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../static/mode-picker.js'), 'utf8'), c);
+  c.modePicker = {set: noop, close: noop};
   vm.runInContext(section('function deliveryLimit(', 'function providerName('), c);
   vm.runInContext(section('function hasTeamConsent()', 'function renderParticipantOptions('), c);
   vm.runInContext(section('function closeAiConsent()', 'const composerDrafts ='), c);

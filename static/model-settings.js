@@ -297,8 +297,8 @@
 
         const header = el("div", { class: "list-row" }, [
           el("div", {}, [
-            el("h3", {}, [
-              document.createTextNode(meta.label + " "),
+            el("h3", {class: "provider-heading"}, [
+              deps.avatar?.(meta.id), document.createTextNode(meta.label + " "),
               el("span", { class: badge.cls, text: badge.text }),
             ]),
             el("p", { text: formatProviderSummary(meta, existing) }),

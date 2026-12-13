@@ -176,6 +176,7 @@ function cancelAutomaticChatScroll() {
   state.reportScrollTarget = null;
 }
 function closeAiConsent() {
+  if (state.pendingConsent) modePicker.close();
   state.deliveryFormatCheck = null;
   state.pendingConsent = null;
   state.consentAction = null;
@@ -485,22 +486,21 @@ function renderParticipantOptions(locked) {
   const roster = frozen?.length ? frozen : selectedMembers();
   const selected = roster.map(member => member.id);
   const names = $("#team-names");
-  names.hidden = !roster.length;
-  const rosterText = roster.map(person => roster.some(other => other.id !== person.id && other.provider === person.provider)
-    ? person.model : providerName(person.provider)).join(" · ");
-  names.querySelector(".team-roster").textContent = rosterText;
-  names.querySelector(".team-count").textContent = roster.length + " 位";
-  names.toggleAttribute("data-many", rosterText.length > 16);
-  names.title = roster.map(member => `${providerName(member.provider)} · ${member.model}`).join("、");
-  names.setAttribute("aria-label", "查看讨论成员，" + names.title);
+  const labels = roster.map(person => roster.some(other => other.id !== person.id && other.provider === person.provider)
+    ? person.model : providerName(person.provider));
+  names.textContent = labels.join(" + ") || "选择模型";
+  names.title = roster.map(member => `${providerName(member.provider)} · ${member.model}`).join("、") || "选择模型";
+  $("#team-picker > summary").setAttribute("aria-label", "选择模型" + (labels.length ? "，" + labels.join("、") : ""));
   const signature = JSON.stringify(listed);
   if (group.dataset.signature !== signature) {
     group.replaceChildren(...listed.map(member => el("label", {class: "participant-option"}, [
-      el("input", {type: "checkbox", value: member.id}),
+      el("input", {type: "checkbox", class: "sr-only", value: member.id}),
+      teamChatAvatar(member.provider),
       el("span", {class: "participant-details"}, [
         el("strong", {text: providerName(member.provider)}),
         el("span", {class: "participant-model", text: [member.model, member.ready === false && "待验收"].filter(Boolean).join(" · ")})
-      ])
+      ]),
+      el("span", {class: "picker-check", "aria-hidden": "true"}),
     ])));
     group.dataset.signature = signature;
   }
@@ -510,7 +510,7 @@ function renderParticipantOptions(locked) {
   });
   $("#participant-count-note").textContent = !members.length || (!locked && needsModelSetup())
     ? teamSetupHint()
-    : locked ? "本轮成员已确定" : `已选 ${selected.length} 位 · 可选 2 至 3 位`;
+    : locked ? "本轮模型已确定" : `已选 ${selected.length} 个模型 · 可选 2 至 3 个`;
 }
 $("#participant-options").addEventListener("change", event => {
   const input = event.target;
@@ -613,8 +613,7 @@ function renderModelControls() {
   mode.parentElement.hidden = !textRound || !selectedTeamReady() || running || clarifying;
   mode.disabled = scope.disabled;
   mode.value = state.discussionMode || "auto";
-  mode.title = ({auto:"自动推荐，发送前可以调整", quick:"一位成员回答，只调用一次",
-    roundtable:"成员独立分析，再互相核对", deep:"进一步核对成员可能共同忽略的前提"})[mode.value];
+  modePicker.set(mode, "回答方式", window.RoundtablePicker.modes(roster.length), names.join(" + "));
   scope.checked = run && ["queued", "running", "awaiting_input"].includes(run.status)
     ? Boolean(run.decision?.round_sources_only) : Boolean(state.roundSourcesOnly);
   const shortcut = $("#scope-toggle");
@@ -1410,6 +1409,15 @@ function teamChatAvatar(provider, isUser) {
   const avatar = el("span", { class: "team-chat-avatar", dataset: { provider: isUser ? "user" : (provider || "ai") }, "aria-hidden": "true" });
   const fallback = el("span", { class: "team-chat-avatar-fallback", text: isUser ? "你" : ({deepseek: "D", kimi: "K", qwen: "千", gateway: "G"})[provider] || "AI" });
   avatar.append(fallback);
+  const icon = !isUser && ["deepseek", "kimi", "qwen"].includes(provider)
+    ? $("#team-progress").getAttribute("data-icon-" + provider) : "";
+  if (icon) {
+    const logo = el("img", {alt: "", class: "team-chat-logo"});
+    logo.addEventListener("load", () => { fallback.hidden = true; }, {once: true});
+    logo.addEventListener("error", () => { logo.remove(); fallback.hidden = false; }, {once: true});
+    logo.src = icon;
+    avatar.append(logo);
+  }
   return avatar;
 }
 function teamChatMessage(item, run, stage = null, members = [item]) {
@@ -2146,7 +2154,12 @@ async function securityPage() {
   return nodes;
 }
 
+const modePicker = window.RoundtablePicker.create({
+  el, panel: $("#mode-menu"), avatar: teamChatAvatar, chooseModels: openTeamPicker,
+});
+
 const modelSettingsUI = window.RoundtableModelSettings?.create({
+  avatar: teamChatAvatar,
   api, el, button, heading, row, notice, showToast, refreshCapabilities, switchView,
 });
 
@@ -2225,7 +2238,17 @@ $("#stop-round").addEventListener("click", () => {
   if (!stop.hidden && currentTask()?.status === "running") stop.click();
 });
 $("#mobile-new").addEventListener("click", newConversation);
-$("#team-names").addEventListener("click", openTeamPicker);
+$("#team-picker").addEventListener("keydown", event => {
+  const buttons = [...$("#team-picker").querySelectorAll("input:enabled, button:enabled")];
+  const i = buttons.indexOf(document.activeElement);
+  if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
+  const next = {ArrowDown: i + 1, ArrowUp: i < 0 ? buttons.length - 1 : i - 1,
+    Home: 0, End: buttons.length - 1}[event.key];
+  if (typeof next !== "number" || !buttons.length) return;
+  event.preventDefault();
+  $("#team-picker").open = true;
+  buttons[(next + buttons.length) % buttons.length].focus();
+});
 $("#team-manage").addEventListener("click", () => switchView("models"));
 $("#choose-team").addEventListener("click", openTeamPicker);
 function openTeamPicker() {
@@ -2274,6 +2297,7 @@ new ResizeObserver(([entry]) => {
     resizeComposer();
   }
   placeComposerSettings();
+  modePicker.place();
 }).observe($("#composer"));
 $("#open-model-settings")?.addEventListener("click", () => {
   if ($("#composer-options")) $("#composer-options").open = false;
@@ -2368,17 +2392,7 @@ function promptAIConsent(action, format = null, chooseFormat = false) {
       materials: Boolean(state.conversation?.included_sources_count),
       followup: Boolean(currentTask()?.runs?.length || state.conversation?.sources_count),
     });
-    const options = [
-      el("option", {value:"team", text:`圆桌讨论 · 最多 ${deliveryLimit()} 次`}),
-      el("option", {value:"deep", text:`深度审查 · 最多 ${deliveryLimit()} 次`}),
-      ...members.map(member => {
-        const distinguish = members.some(other => other.id !== member.id && other.provider === member.provider);
-        const name = distinguish ? member.model : providerName(member.provider);
-        return el("option", {value:member.id, text:`快速回答 · ${name}（1 次）`});
-      })];
-    // Preserve natural-language mentions, including names inside quoted-report follow-ups.
-    if (recommendation.address) options.unshift(el("option", {value:"auto", text:"按原文点名，未单独点名时全队讨论"}));
-    select.replaceChildren(...options);
+    state.consentDraft.options = window.RoundtablePicker.audience(members, deliveryLimit(), recommendation.address, providerName);
     select.value = ({address:"auto", quick:members[0]?.id, deep:"deep"})[recommendation.mode] || "team";
     state.consentDraft.suggestion = {value:select.value, reason:recommendation.reason};
   }
@@ -2395,6 +2409,7 @@ function renderConsentCost() {
   const {format, chooseFormat} = draft;
   const select = $("#consent-audience");
   const choosing = state.deliveryMode === "text" && !chooseFormat;
+  if (choosing) modePicker.set(select, "本轮回答", draft.options);
   const member = choosing && selectedMembers().find(person => person.id === select.value);
   const mode = member ? "quick" : ({team:"roundtable", deep:"deep"})[select.value];
   draft.choice = !choosing ? null : {identity:state.pendingConsent,
@@ -2406,7 +2421,7 @@ function renderConsentCost() {
     ? `${select.value === "auto" ? "单独点名只调用 1 次。" : ""}全队讨论最多调用 ${deliveryLimit()} 次。${state.roundSourcesOnly ? "本轮仅使用对话和选定资料，不联网检索。" : "需要查证时会自动检索公开关键词。"}`
     : `${state.deliveryMode === "files" ? "本轮将制作可下载的文件，支持 Markdown、纯文本、CSV、JSON、网页和源码。" : ""}每轮最多调用 ${deliveryLimit()} 次。`;
   const names = member ? `${providerName(member.provider)} · ${member.model}` : modelName();
-  const keyNote = state.capabilities?.key_source === "personal" ? "使用个人 API 密钥，费用由服务商收取。" : "费用以服务商账单为准。";
+  const keyNote = state.capabilities?.key_source === "personal" ? "使用个人 API 密钥，费用由服务商收取。" : "使用网站提供的模型，无需个人密钥。";
   const memoryNote = pauseRoundMemory() ? "本轮暂停读取和学习个人记忆。" : "如已开启记忆，会附上相关记忆。";
   const suggested = choosing && draft.suggestion?.value === select.value && draft.suggestion.reason;
   const purpose = choosing && mode === "deep" ? "成员先独立判断、互相核对，再检查可能共同忽略的前提和验证方法。" :
