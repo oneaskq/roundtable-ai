@@ -546,6 +546,20 @@ class DecisionEngineTests(TestCase):
                 self.assertEqual(_summarize_claim_reviews(claims, findings, []), [])
                 self.assertEqual([c['verification_status'] for c in claims.values()], ['supported', 'refuted'])
 
+    def test_equivalent_cancellation_terms_preserve_original_sources_and_exceptions(self):
+        first = {'id': 'P1C1', 'text': '甲允许免费取消。', 'proposal': '甲', 'metric': '取消费用'}
+        findings = [{'id': 'R1', 'claim_id': 'P1C1', 'verdict': 'supported', 'evidence_ids': ['E1']},
+                    {'id': 'R2', 'claim_id': 'P2C1', 'verdict': 'refuted', 'evidence_ids': ['E2']}]
+        for wording in ['甲允许免费取消', '甲取消订单不收费。', '甲可免费取消订单']:
+            claims = {'P1C1': dict(first), 'P2C1': {**first, 'id': 'P2C1', 'text': wording}}
+            conflict, = _summarize_claim_reviews(claims, findings, [])
+            self.assertEqual(conflict['evidence_by_verdict'], {'supported': ['E1'], 'refuted': ['E2']})
+            self.assertEqual(claims['P2C1']['text'], wording)
+            self.assertEqual(conflict['text'], first['text'])
+        for wording in ['甲不允许免费取消。', '甲允许免费取消？', '甲提前24小时取消订单不收费。', '甲部分订单免费取消']:
+            claims = {'P1C1': dict(first), 'P2C1': {**first, 'id': 'P2C1', 'text': wording}}
+            self.assertFalse(_summarize_claim_reviews(claims, findings, []), wording)
+
     @patch('delivery.decision_team_engine.generate_reply')
     def test_summarizer_cannot_claim_support_by_inventing_evidence_ids(self, generate):
         def generated(messages, **kwargs):

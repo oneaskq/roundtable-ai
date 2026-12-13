@@ -222,6 +222,7 @@ def _discussion_turn(step, value, state, notes):
 
 
 def _step_sendable_text(step, output, turn, goal, user_notes, prior_order, state):
+    from .decision_integrity import DecisionCheck
     from .decision_review import deadline_source_texts, draft_deadlines_supported
     from .draft_wording import sendable_draft
 
@@ -248,6 +249,10 @@ def _step_sendable_text(step, output, turn, goal, user_notes, prior_order, state
         draft = sendable_draft({}, words_then + later_words, ['可原样发送：' + draft])
     if draft:
         answers = (state.get('brief') or {}).get('answers', '')
+        check = DecisionCheck([goal, answers, *(text for _, text in user_notes)], state)
+        advice = (state.get('summary') or {}).get('recommendation', '')
+        if check.draft_issue(draft, advice):
+            return ''
         sources = deadline_source_texts([*words_then, answers], evidence=state.get('evidence'))
         if not draft_deadlines_supported(draft, sources):
             return ''

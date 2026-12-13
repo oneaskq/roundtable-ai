@@ -196,7 +196,9 @@ unknowns 仅留一两个会改变判断且确实没有答案的问题。部分�
 不得把模型投票当事实，不得遗漏重要少数意见。analyses 是各成员独立分析时的原始意见；
 final_opinions 仅包含实际回应质疑的成员，不能把未回应者的初始意见当成其最终立场或认同。
 若 unlinked_review_counts 中有记录，这些核验未能对应可用主张，不能归到任何人名下或据此推断共识。
-独立建议不同但无人提出质疑时仍应反映这些不同建议及未解决的取舍。输出 {"recommendation":"...",
+独立建议不同但无人提出质疑时仍应反映这些不同建议及未解决的取舍。
+relies_on 只列在建议中直接当作成立前提的主张编号。反例、假设、待核实项和只在报告中讨论的主张不列入。
+输出 {"recommendation":"...","relies_on":[],
 "conditions":["..."],"basis":[{"text":"...","status":"user_stated|supported|refuted|unverified|inference",
 "claim_id":"P1C1","evidence_ids":["E1"]}],"options":[{"name":"方案名称","tradeoffs":"优点与代价",
 "conditions":"适用条件和未知项"}],"next_steps":["..."],"unknowns":["..."]}。

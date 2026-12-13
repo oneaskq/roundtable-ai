@@ -217,7 +217,7 @@ def round_deadline_sources(goal, public, state, original_size):
 
 
 def _call(stage, label, connection, packet, instruction, before_step, after_step, *, skip=(), include_memories=True,
-          deadline_sources=None):
+          deadline_sources=None, decision_check=None):
     encoded = _json(packet)
     if stage.startswith('review_') and len(encoded) > MAX_PACKET_CHARS:
         # At the limit keep the original sources, peer claims and user messages.
@@ -242,6 +242,8 @@ def _call(stage, label, connection, packet, instruction, before_step, after_step
     # that an unavailable external operation or human review was performed.
     value = _member_output(output, label, skip)
     changed = guard_public_wording(value, packet, deadline_sources=deadline_sources)
+    if decision_check is not None:
+        changed = decision_check.apply(value) or changed
     if stage == 'clarifier' or stage.startswith('quick_'):
         from .quick_answers import final_quick_text
         key = 'quick_reply' if stage == 'clarifier' else 'reply'
@@ -510,8 +512,14 @@ class _Discussion:
                             packet.get('findings', []) if stage == 'extra_response' else [])
         value = self.reuse_response(stage, self.state, self.sources, self.claims) if self.reuse_response else None
         if value is None:
+            check = None
+            if stage == 'synthesizer':
+                from .decision_integrity import DecisionCheck
+                size = min(len(self.original), len(self.public))
+                check = DecisionCheck(_round_user_statements(self.goal, self.public, self.state, size), packet)
             value = _call(stage, label, self.connections[source], _with_report(packet, self.state),
-                          instruction, self.before_step, self.after_step, deadline_sources=self._deadlines())
+                          instruction, self.before_step, self.after_step, deadline_sources=self._deadlines(),
+                          decision_check=check)
         reply = value.pop('user_reply', None)
         if new_messages and isinstance(reply, str) and 0 < len(reply.strip()) <= 2000:
             reply = reply.strip()

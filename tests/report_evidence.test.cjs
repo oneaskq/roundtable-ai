@@ -149,7 +149,7 @@ test('reviews link the actual note, prior claim and peer check without inferring
   assert.ok(!text.includes('2 位支持'));
   d.discussion_checks.coverage = [{number:1, note:raw, effects:[{by:'甲',effect:'新人数要换场地'}],missing:['乙']},
     {number:2,effects:[],missing:[]}];
-  const multi = render('## 当前建议与条件\n重算后选甲。', d).find('dl')[0];
+  const multi = render('## 当前建议与条件\n重算后选甲。\n\n## 下一步\n查报价', d).find('dl')[0];
   assert.ok(multi.find('summary')[0].textContent.includes('第 1 条补充缺少部分复评'));
   assert.ok(multi.find('div').some(el => el.textContent.includes('甲 · 新人数要换场地')));
   assert.ok(multi.find('div').some(el => el.textContent.includes('乙未单独记录这条补充的影响')));
