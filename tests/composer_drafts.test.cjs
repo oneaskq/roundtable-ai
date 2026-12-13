@@ -70,7 +70,7 @@ test('starting from a project sets the project before materials and the new draf
   context.api = (url, options) => url === '/api/projects'
     ? {projects: [{id: 'selected-project', title: '预算'}]} : draftApi(url, options);
   vm.runInContext(source.slice(source.indexOf('function newConversation('), source.indexOf('function hideArtifacts(')), context);
-  vm.runInContext(source.slice(source.indexOf('async function projectsPage('), source.indexOf('async function memoriesPage(')), context);
+  vm.runInContext(source.slice(source.indexOf('function createProject('), source.indexOf('async function memoriesPage(')), context);
   await context.projectsPage();
   startConversation();
   assert.equal(firstMaterialsProject, 'selected-project');
