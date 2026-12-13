@@ -16,6 +16,7 @@ from workspace.reply_style import parse_style, save_style
 from workspace.sources import sources_revision, serialize_source
 from workspace.conversation_lock import lock_conversation
 from .acceptance_cases import case_revision, normalize_cases
+from .budget import has_hourly_capacity
 from .catalog import connection_revision
 from .connections import ConnectionError
 from .decision_recovery import legacy_checkpoint, retry_details
@@ -118,7 +119,7 @@ def _post_team_message(request, conversation_id, payload):
             except (ProviderError, ConnectionError) as error:
                 return JsonResponse({'error': str(error)}, status=409)
             budget = RequestBudget.snapshot(request.user, uses_server_key=uses_server_key)
-            if not room_for_mention(run, include_queued=True) or not budget['remaining']:
+            if not room_for_mention(run, include_queued=True) or not has_hourly_capacity(budget):
                 return JsonResponse({'error': '当前额度不足以单独点名并保留后续讨论所需的调用。'}, status=429)
         order = run.next_public_order()
         item = TeamInterjection.objects.create(run=run, client_request_id=request_id,
@@ -297,7 +298,7 @@ def collaborate(request, conversation_id):
         from .user_connections import user_uses_personal_keys
         uses_server_key = not user_uses_personal_keys(request.user)
         budget_status = RequestBudget.snapshot(request.user, uses_server_key=uses_server_key)
-        if not budget_status['remaining']:
+        if not has_hourly_capacity(budget_status):
             return JsonResponse({'error': '本小时模型调用额度已用完，问题已保存，可在额度恢复后继续。',
                                  'code': 'hourly_budget_exhausted'}, status=429)
         sources = list(SourceMaterial.objects.filter(owner=request.user, conversation=conversation).order_by('created_at', 'id'))
@@ -500,7 +501,7 @@ def continue_decision(request, conversation_id, run_id):
         if summary.get('readiness') != 'available' or summary.get('revision') != run.team_revision:
             return JsonResponse({'error': '参与模型或连接授权已改变，请核对后开始新讨论。'}, status=409)
         budget = RequestBudget.snapshot(request.user, uses_server_key=server)
-        if min(info['remaining'], budget['remaining']) < info['needed']:
+        if info['remaining'] < info['needed'] or not has_hourly_capacity(budget, info['needed']):
             return JsonResponse({'error': '本轮或本小时的调用额度已用尽。', 'budget': budget}, status=429)
         state = dict(run.decision_state)
         cp = state.pop('_recovery', None) or legacy_checkpoint(run)
@@ -710,7 +711,7 @@ def confirm_decision_brief(request, conversation_id):
         run.decision_state = state
         run.input_context = context
         confirm_budget = RequestBudget.snapshot(request.user, uses_server_key=confirm_uses_server)
-        if not confirm_budget['remaining']:
+        if not has_hourly_capacity(confirm_budget):
             state['waiting_for_budget'] = True
             run.save(update_fields=['decision_state', 'input_context', 'updated_at'])
             return JsonResponse({'error': BUDGET_WAIT_MESSAGE, 'code': 'hourly_budget_exhausted'}, status=429)

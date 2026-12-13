@@ -57,11 +57,14 @@ def build_release_report(config, environ, *, implemented_capabilities=(), requir
     reg_mode = get('REGISTRATION_MODE', '')
     reg_ok = reg_mode in ('closed', 'invite') and (reg_mode != 'invite' or bool(get('REGISTRATION_INVITE_CODE')))
     add('registration_policy', '多用户注册准入策略', reg_ok,
-        '已启用受控注册策略（关闭自助注册或邀请码准入）。', '生产环境应默认关闭开放注册或配置邀请码，防止绕过额度盗刷模型。')
+        '已启用受控注册策略（关闭自助注册或邀请码准入）。', '当前未启用邀请限制。开放注册后，所有注册用户都可能产生服务商费用。')
     global_limit = get('GLOBAL_HOURLY_REQUEST_LIMIT')
-    budget_ok = type(global_limit) is int and global_limit > 0
+    unlimited = get('UNLIMITED_HOURLY') is True
+    budget_ok = not unlimited and type(global_limit) is int and global_limit > 0
     add('global_budget', '全局调用费用硬上限', budget_ok,
-        '已配置全实例每小时模型调用硬上限。', '需要配置 ROUNDTABLE_GLOBAL_HOURLY_REQUEST_LIMIT，防止多账号合谋超支。')
+        '已配置全实例每小时模型调用硬上限。',
+        '运营方已选择不限次数，个人和全站小时上限均已停用。服务商按实际用量计费。' if unlimited else
+        '尚未配置 ROUNDTABLE_GLOBAL_HOURLY_REQUEST_LIMIT。')
     implemented, required = set(implemented_capabilities), set(required_capabilities)
     complete = bool(required) and required.issubset(implemented)
     add('capability_implementation', '承诺能力接入范围', complete,

@@ -17,7 +17,7 @@ from workspace.reply_style import active_style, current_style
 from workspace.sources import sources_revision
 from .acceptance_cases import case_revision
 from .artifact_bundles import save_bundle_artifact
-from .budget import BudgetExceeded, consume_budget
+from .budget import BudgetExceeded, consume_budget, has_hourly_capacity
 from .connections import ConnectionError
 from .decision_recovery import LATE_UPDATE, cached_response, format_failure, memory_fingerprint
 from . import execution
@@ -603,7 +603,7 @@ class TeamExecution:
             # Local-only installations may omit the hourly count. The
             # per-discussion limit always applies, even there.
             if (current.max_calls - current.calls_used < 2
-                    or budget.get('unlimited') is not True and budget['remaining'] < 2):
+                    or not has_hourly_capacity(budget, 2)):
                 return False
             if existing := steps.filter(role=role).first():
                 return existing.status == 'pending' and self.restart.get('stage') == role
@@ -732,7 +732,7 @@ class TeamExecution:
         try:
             self.connections = self.check_active()
             if (self.run.workflow == 'decision_v1' and self.run.decision_state.get('phase') == 'confirmed'
-                    and not RequestBudget.snapshot(self.owner, uses_server_key=self.uses_server_key)['remaining']):
+                    and not has_hourly_capacity(RequestBudget.snapshot(self.owner, uses_server_key=self.uses_server_key))):
                 raise RunStopped(BUDGET_WAIT_MESSAGE, 429)
             if self.run.acceptance_cases and 'python_stdio' not in execution.readiness()['available_tools']:
                 raise PlanToolsUnavailable(['python_stdio'])

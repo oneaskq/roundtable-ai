@@ -41,6 +41,7 @@ class ProductionHardeningTests(SimpleTestCase):
         values = production_values(env)
         self.assertEqual(values['REGISTRATION_MODE'], 'closed')
         self.assertEqual(values['GLOBAL_HOURLY_REQUEST_LIMIT'], 200)
+        self.assertFalse(values['UNLIMITED_HOURLY'])
         self.assertTrue(values['REQUIRE_BACKGROUND_TEAM_RUNS'])
         self.assertEqual(values['TRUSTED_PROXY_NETS'], ())
 
@@ -64,9 +65,24 @@ class ProductionHardeningTests(SimpleTestCase):
             {'ROUNDTABLE_REGISTRATION_MODE': 'invite', 'ROUNDTABLE_INVITE_CODE': 'short'},
             {'ROUNDTABLE_TRUSTED_PROXY_NETS': 'not-a-cidr'},
             {'ROUNDTABLE_GLOBAL_HOURLY_REQUEST_LIMIT': '0'},
+            {'ROUNDTABLE_UNLIMITED_HOURLY': 'true'},
         ):
             with self.subTest(override=override), self.assertRaises(ImproperlyConfigured):
                 production_values({**env, **override})
+
+    def test_public_unlimited_is_explicit_and_not_reported_as_invite_or_cost_control(self):
+        env = {**production_environment(), 'ROUNDTABLE_REGISTRATION_MODE': 'open',
+               'ROUNDTABLE_LOCAL_UNLIMITED_HOURLY': '1'}
+        self.assertFalse(production_values(env)['UNLIMITED_HOURLY'])
+        env['ROUNDTABLE_UNLIMITED_HOURLY'] = '1'
+        values = production_values(env)
+        self.assertEqual(values['REGISTRATION_MODE'], 'open')
+        self.assertTrue(values['UNLIMITED_HOURLY'])
+        self.assertEqual(values['REGISTRATION_INVITE_CODE'], '')
+        report = build_release_report(SimpleNamespace(**values), env,
+                                      implemented_capabilities={'chat.qa'}, required_capabilities={'chat.qa'})
+        self.assertEqual(report['counts']['failed'], 2)
+        self.assertIn('不限次数', str(report))
 
     def test_wal_sqlite_database_can_be_snapshotted_and_verified(self):
         with tempfile.TemporaryDirectory(prefix='roundtable-wal-backup-') as tmp:

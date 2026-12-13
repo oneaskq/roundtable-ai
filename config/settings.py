@@ -150,6 +150,12 @@ REGISTRATION_MODE = os.environ.get('ROUNDTABLE_REGISTRATION_MODE', 'open').strip
 REGISTRATION_INVITE_CODE = os.environ.get('ROUNDTABLE_INVITE_CODE', '')
 _global_limit = os.environ.get('ROUNDTABLE_GLOBAL_HOURLY_REQUEST_LIMIT', '').strip()
 GLOBAL_HOURLY_REQUEST_LIMIT = int(_global_limit) if _global_limit.isdigit() and int(_global_limit) > 0 else None
+# Keep the legacy loopback launcher local. Public unlimited use requires its own switch.
+UNLIMITED_HOURLY = os.environ.get('ROUNDTABLE_UNLIMITED_HOURLY') == '1' or (
+    DEBUG and os.environ.get('ROUNDTABLE_LOCAL_UNLIMITED_HOURLY') == '1'
+    and PUBLIC_BASE_URL in {'http://localhost:8911', 'http://127.0.0.1:8911', 'http://[::1]:8911'}
+    and set(ALLOWED_HOSTS) <= {'localhost', '127.0.0.1', '[::1]'}
+)
 TRUSTED_PROXY_NETS = ()
 REQUIRE_BACKGROUND_TEAM_RUNS = os.environ.get('ROUNDTABLE_REQUIRE_BACKGROUND_TEAM_RUNS') == '1'
 # No image is downloaded and no generated code runs without this explicit local configuration.

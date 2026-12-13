@@ -56,14 +56,20 @@ DEFAULT_FROM_EMAIL=圆桌 <noreply@yourdomain.com>
 EMAIL_USE_TLS=1
 EMAIL_USE_SSL=0
 
-# 3. 谁可以注册账号（强烈建议不要随便设为 open，防止陌生人刷光你的接口费）
+# 3. 谁可以注册账号
+# - open 允许所有人自助注册。登录后默认使用服务器模型，费用由运营方承担。
 # - closed：只能由管理员在后台创建账号（最严格，默认）
 # - invite：拿到 ROUNDTABLE_INVITE_CODE 邀请码的人可以自己注册（最适合给朋友/小团队用）
 ROUNDTABLE_REGISTRATION_MODE=invite
 
 # 4. 服务器共享接口费的每小时总上限（所有使用服务器默认密钥的账号共用）
 ROUNDTABLE_GLOBAL_HOURLY_REQUEST_LIMIT=200
+ROUNDTABLE_UNLIMITED_HOURLY=0
 ```
+
+**公开不限次数**需要同时将 `ROUNDTABLE_REGISTRATION_MODE` 设为 `open`、将 `ROUNDTABLE_UNLIMITED_HOURLY` 设为 `1`，并重新加载网站与讨论进程。此时每个注册用户都可以直接使用已验收的服务器模型，无需邀请码或个人密钥。已切换到个人密钥的账号继续使用个人密钥。个人和全站小时上限均停用，仍记录实际用量，每轮仍需用户确认调用范围。没有站内累计费用上限，服务商余额和限流仍然适用。发布检查会继续标出公开注册和无费用上限两项风险。
+
+恢复限额时将 `ROUNDTABLE_UNLIMITED_HOURLY` 设回 `0` 并重载两个进程。当前小时内已记录的调用会计入恢复后的上限。关闭新注册需单独将注册策略设回 `closed`。
 
 ### 使用托管 PostgreSQL
 

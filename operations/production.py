@@ -141,6 +141,7 @@ def production_values(environ):
         'DEFAULT_FROM_EMAIL': sender, 'RELEASE_STAGE': 'internal',
         'REGISTRATION_MODE': registration_mode, 'REGISTRATION_INVITE_CODE': invite_code,
         'GLOBAL_HOURLY_REQUEST_LIMIT': global_hourly_limit,
+        'UNLIMITED_HOURLY': flag('ROUNDTABLE_UNLIMITED_HOURLY'),
         'TRUSTED_PROXY_NETS': trusted_proxy_nets,
         'REQUIRE_BACKGROUND_TEAM_RUNS': require_background,
         'PASSWORD_HASHERS': ['django.contrib.auth.hashers.PBKDF2PasswordHasher',
