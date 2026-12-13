@@ -32,6 +32,16 @@ class DecisionTrialTests(unittest.TestCase):
                     trials.main(['--case', 'deadline', '--arm', 'team', '--series', series,
                                  '--live', '--confirm-cost', specs[0]['token']])
 
+    def test_second_bank_has_separate_identifiers_and_frozen_explicit_modes(self):
+        bank = trials.cases('holdout')
+        self.assertEqual(len(bank), 12)
+        self.assertFalse(bank.keys() & trials.cases().keys())
+        self.assertEqual({row['explicit_mode'] for row in bank.values()}, {'deep', 'roundtable'})
+        self.assertGreaterEqual(sum(bool(row['updates']) for row in bank.values()), 4)
+        item = bank['funnel']
+        self.assertNotEqual(trials.protocol(item, 'team', 'trial')['token'],
+                            trials.protocol({**item, 'explicit_mode': 'roundtable'}, 'team', 'trial')['token'])
+
     def test_comparison_uses_public_answer_and_excludes_missing_results(self):
         d = {'summary': {'recommendation': '先确认截止。'}, 'sendable_text': '请问几点截止？'}
         result = {'valid': True, 'turns': [{'decision': d, 'final': '完整报告'}]}

@@ -20,12 +20,16 @@ CONFIRM = '没有别的补充。请仅按我给出的信息继续，没说的条
 TEAM_CALLS = 14
 
 
-def cases():
-    rows = json.loads(CASES.read_text(encoding='utf-8'))
+def cases(bank='base'):
+    if bank not in ('base', 'holdout'):
+        raise trial.TrialError('题库不存在。')
+    path = CASES if bank == 'base' else CASES.with_name('decision_holdout.json')
+    rows = json.loads(path.read_text(encoding='utf-8'))
     result = {}
     for row in rows:
         key = row['id']
         if (not re.fullmatch('[a-z]{2,24}', key) or key in result
+                or row.get('explicit_mode', 'roundtable') not in ('roundtable', 'deep')
                 or not isinstance(row['rubric'], list) or len(row['rubric']) != 3
                 or not isinstance(row['updates'], list) or len(row['updates']) > 2
                 or not all(isinstance(t, str) and 0 < len(t.strip()) <= 1000
@@ -96,6 +100,10 @@ def _turn(spec, text, client, conversation, roster, gate):
                    round_audience='team' if team else 'member')
     if not team:
         payload['direct_member_id'] = ids[spec['arm']]
+    if spec['case'].get('explicit_mode'):
+        payload['discussion_mode'] = spec['case']['explicit_mode'] if team else 'quick'
+        if not team:
+            payload['participant_ids'] = [payload['direct_member_id']]
     queued = post('collaborate', payload, 202)
     run = TeamRun.objects.get(pk=queued['run']['id'])
     if run.calls_used or run.max_calls != cap or run.decision_state.get('round_sources_only') is not True:
@@ -165,14 +173,17 @@ def run_case(spec, root):
 
 
 def main(argv=None):
-    bank = cases()
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--case', choices=bank)
+    parser.add_argument('--bank', choices=('base', 'holdout'), default='base')
+    parser.add_argument('--case')
     parser.add_argument('--arm', choices=ARMS)
     parser.add_argument('--series', default='trial')
     parser.add_argument('--live', action='store_true')
     parser.add_argument('--confirm-cost')
     args = parser.parse_args(argv)
+    bank = cases(args.bank)
+    if args.case is not None and args.case not in bank:
+        parser.error('指定题目不在当前题库。')
     if args.live and not (args.case and args.arm) or args.confirm_cost and not args.live:
         parser.error('实测须指定一个题目、一个组别及对应的费用确认令牌。')
     specs = [protocol(bank[key], arm, args.series) for key in ([args.case] if args.case else bank)

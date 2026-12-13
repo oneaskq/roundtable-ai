@@ -122,13 +122,16 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('baseline')
     parser.add_argument('--candidate')
-    parser.add_argument('--case', choices=trials.cases(), action='append')
+    parser.add_argument('--bank', choices=('base', 'holdout'), default='base')
+    parser.add_argument('--case', action='append')
     parser.add_argument('--score', type=Path, help='已逐项填写 questions.json 的本地目录。只读。')
     parser.add_argument('--html', action='store_true', help='在评分目录生成独立的 comparison.html，不覆盖已有文件。')
     args = parser.parse_args(argv)
     if args.html and not args.score:
         parser.error('--html 需要已核对的 --score 目录。')
-    bank = trials.cases()
+    bank = trials.cases(args.bank)
+    if any(key not in bank for key in args.case or ()):
+        parser.error('指定题目不在当前题库。')
     chosen = list(dict.fromkeys(args.case or bank))
     rows = [bank[k] for k in chosen]
     if args.score:
