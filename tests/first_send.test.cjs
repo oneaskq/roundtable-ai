@@ -311,11 +311,16 @@ test('choosing one model authorizes one call and shows only comparable past usag
   const f = setup();
   f.state.capabilities.recent_round_usage = [{workflow:'decision_v1',mode:'text',single:true,models:[['qwen','Q1']],calls:1,seconds:74}];
   await f.submit();
-  assert.match(f.$('#consent-usage').textContent, /还没有/);
+  assert.equal(f.$('#consent-usage').hidden, true);
+  assert.equal(f.$('#consent-usage').textContent, '');
   const select = f.$('#consent-audience');
   select.value = 'b';
   select.listeners.change();
+  assert.equal(f.$('#consent-usage').hidden, false);
   assert.match(f.$('#consent-usage').textContent, /1 次，用时 1 分 14 秒/);
+  f.state.capabilities.recent_round_usage[0].seconds = 0;
+  select.listeners.change();
+  assert.match(f.$('#consent-usage').textContent, /用时 不到 1 秒/);
   assert.match(f.$('#ai-consent-text').textContent, /只调用该成员 1 次/);
   assert.doesNotMatch(f.$('#ai-consent-text').textContent, /14 次|K1/);
   await f.confirm();

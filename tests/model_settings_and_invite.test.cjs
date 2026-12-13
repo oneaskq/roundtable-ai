@@ -150,6 +150,7 @@ test('auth registration policy hides signup when closed and requires invite code
   assert.ok(start > 0 && end > start);
   vm.runInContext(appSource.slice(start, end), ctx);
 
+  $('#auth-screen').dataset = {openTrial:'true'};
   // Closed mode hides register tab and forces login mode.
   ctx.applyRegistrationPolicy('closed');
   assert.equal($('#tab-register').hidden, true);
@@ -157,6 +158,7 @@ test('auth registration policy hides signup when closed and requires invite code
   assert.equal(state.mode, 'login');
   assert.equal($('#auth-invite-field').hidden, true);
 
+  assert.doesNotMatch($('#auth-description').textContent, /不限次数/);
   // Invite mode shows register tab and makes invite input visible + required only on register.
   ctx.applyRegistrationPolicy('invite');
   assert.equal($('#tab-register').hidden, false);
@@ -169,6 +171,12 @@ test('auth registration policy hides signup when closed and requires invite code
 
   // Open mode keeps invite input hidden even in register mode.
   ctx.applyRegistrationPolicy('open');
+  ctx.setAuthMode('login');
+  assert.match($('#auth-description').textContent, /盲点.*\n注册后不限次数/);
+  assert.equal($('#tab-login').props['aria-pressed'], 'true');
+  $('#auth-screen').dataset = {};
+  ctx.setAuthMode('login');
+  assert.doesNotMatch($('#auth-description').textContent, /不限次数/);
   ctx.setAuthMode('register');
   assert.equal($('#auth-invite-field').hidden, true);
   assert.equal($('#auth-invite').required, false);

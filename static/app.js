@@ -313,9 +313,25 @@ function applyRegistrationPolicy(mode) {
 function setAuthMode(mode) {
   if (mode === "register" && state.registrationMode === "closed") mode = "login";
   const ordinary = mode === "login" || mode === "register";
-  state.mode = mode; $("#tab-login").classList.toggle("active", mode === "login"); $("#tab-register").classList.toggle("active", mode === "register");
-  $("#auth-heading").textContent = ({ login: "欢迎回来", register: "留一个位置给想法", recover: "找回密码", reset: "设置新密码" })[mode];
-  $("#auth-description").textContent = ({ login: state.registrationMode === "closed" ? "继续你的想法与项目。当前未开放自助注册，如需账号请联系管理员。" : "继续你的想法与项目。", register: state.registrationMode === "invite" ? "输入管理员提供的邀请码，创建你的圆桌账号。" : "创建属于你的圆桌空间。", recover: state.recoveryScope === "this_computer" ? "输入账号邮箱，并在这台电脑上打开收到的链接。" : "输入账号邮箱，我们会发送恢复链接。", reset: "设置新密码后，请重新登录。" })[mode];
+  const openTrial = state.registrationMode === "open" && $("#auth-screen").dataset?.openTrial === "true";
+  state.mode = mode;
+  for (const tab of ["login", "register"]) {
+    const button = $("#tab-" + tab);
+    button.classList.toggle("active", mode === tab);
+    button.setAttribute("aria-pressed", String(mode === tab));
+  }
+  $("#auth-heading").textContent = {
+    login: openTrial ? "欢迎使用圆桌" : "欢迎回来",
+    register: "创建账号", recover: "找回密码", reset: "设置新密码",
+  }[mode];
+  $("#auth-description").textContent = {
+    login: state.registrationMode === "closed" ? "继续你的想法与项目。当前未开放自助注册，如需账号请联系管理员。" :
+      openTrial ? "让不同的 AI 互相核对，帮你发现盲点。\n注册后不限次数，无需个人密钥。" : "继续你的想法与项目。",
+    register: state.registrationMode === "invite" ? "输入管理员提供的邀请码，创建你的圆桌账号。" :
+      openTrial ? "把问题交给几个模型，看看建议会在哪些条件下改变。" : "创建属于你的圆桌空间。",
+    recover: state.recoveryScope === "this_computer" ? "输入账号邮箱，并在这台电脑上打开收到的链接。" : "输入账号邮箱，我们会发送恢复链接。",
+    reset: "设置新密码后，请重新登录。",
+  }[mode];
   $("#auth-tabs").hidden = !ordinary; $("#auth-form").hidden = !ordinary;
   $("#auth-forgot").hidden = mode !== "login"; $("#auth-back").hidden = ordinary;
   $("#recovery-request-form").hidden = mode !== "recover"; $("#recovery-confirm-form").hidden = mode !== "reset";
@@ -327,6 +343,7 @@ function setAuthMode(mode) {
   $("#auth-code-field").hidden = true; $("#auth-error").hidden = true;
   $("#auth-password").autocomplete = mode === "login" ? "current-password" : "new-password";
   $("#auth-password").minLength = mode === "register" ? 12 : 1;
+  $("#auth-password").setAttribute("aria-describedby", mode === "register" ? "register-note" : "");
   $("#auth-submit").textContent = mode === "login" ? "登录圆桌" : "创建账号";
 }
 
@@ -2545,15 +2562,15 @@ function renderConsentCost() {
     (member || (item.discussion_mode || "") === (choosing ? mode || "" : "")) &&
     modelsKey(item.models) === selectedKey);
   const usage = $("#consent-usage");
-  usage.hidden = chooseFormat;
+  usage.hidden = chooseFormat || !history;
   if (history) {
     const seconds = history.seconds;
-    const elapsed = seconds < 60 ? `${seconds} 秒` : `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`;
+    const elapsed = seconds === 0 ? "不到 1 秒" : seconds < 60 ? `${seconds} 秒` : `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`;
     const tokenNote = Number.isInteger(history.total_tokens) && history.total_tokens > 0
       ? `，消耗约 ${history.total_tokens.toLocaleString("zh-CN")} tokens` : "";
     usage.textContent = `你上次${member ? "只问此成员" : "由这些成员一起处理同类任务"}实际调用 ${history.calls} 次，用时 ${elapsed}（含等待）${tokenNote}。`;
   } else {
-    usage.textContent = "还没有相同成员和模式的用时记录。";
+    usage.textContent = "";
   }
   if (chooseFormat) {
     const mapping = format.format_description || `可按 ${format.replacement_formats.join("、")} 交付`;
@@ -2561,7 +2578,7 @@ function renderConsentCost() {
   } else if (format) {
     $("#ai-consent-text").textContent = `已选择交付 ${format.replacement_formats.join("、")}，其余要求沿用原文。\n` + $("#ai-consent-text").textContent;
   }
-  $("#ai-consent-confirm").textContent = chooseFormat ? `改用 ${format.replacement_formats.join("、")}` : member ? "确认，只问这位成员" : "确认并开始";
+  $("#ai-consent-confirm").textContent = chooseFormat ? `改用 ${format.replacement_formats.join("、")}` : member ? "确认发送" : "确认并开始";
 }
 $("#consent-audience").addEventListener("change", renderConsentCost);
 async function checkDeliveryFormat(action, content) {

@@ -505,6 +505,8 @@ body:has(.content-view:not([hidden])) .toast:not(.error) {
   text-align: center;
 }
 .auth-card > .muted {
+  white-space: pre-line;
+  text-wrap: balance;
   font-size: 14px;
   margin: 0 0 24px;
   text-align: center;

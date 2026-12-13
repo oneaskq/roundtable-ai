@@ -36,6 +36,7 @@ class DeploymentBundleTests(SimpleTestCase):
         with self.settings(ENVIRONMENT='production', REGISTRATION_MODE='open', UNLIMITED_HOURLY=True):
             page = self.client.get('/')
             self.assertContains(page, '圆桌 · 公开试用')
+            self.assertContains(page, 'data-open-trial="true"')
             self.assertContains(page, '不限次数，无需个人密钥')
             self.assertNotContains(page, '配置模型.cmd')
 

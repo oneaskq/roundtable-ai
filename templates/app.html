@@ -32,7 +32,7 @@
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
   <div id="loading-screen" class="loading-screen" role="status"><span class="roundtable-logo" aria-hidden="true"></span><p>正在打开圆桌</p></div>
 
-  <main id="auth-screen" class="auth-screen" hidden>
+  <main id="auth-screen" class="auth-screen"{% if open_trial %} data-open-trial="true"{% endif %} hidden>
     <a class="brand auth-brand" href="/"><span class="roundtable-logo" aria-hidden="true"></span>圆桌 AI</a>
     <section class="auth-panel">
       <div class="auth-card">
@@ -232,9 +232,9 @@
             </div>
           </form>
           <div id="starter-prompts" class="starter-prompts" role="group" aria-label="试试这些问题" hidden>
-            <button type="button" data-prompt="我在比较两个录用机会。请从成长空间、风险和我的偏好分别分析，指出哪些信息可能改变选择。"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16m-4 0h8M4 7l8-2 8 2M5 7l-3 7h6Zm14 0-3 7h6Z"/></svg>比较选择</button>
-            <button type="button" data-prompt="请从可行性、用户体验和实施风险三个角度审阅我的方案，列出最值得先修改的一点。"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="3" width="14" height="18" rx="3"/><path d="M9 8h6M9 12h4m-4 4h2"/></svg>审阅方案</button>
-            <button type="button" data-prompt="帮我检查这个判断里默认了哪些前提，有什么证据可能推翻它，以及我还忽略了哪些可能性。我的判断是："><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 17c0-3-4-4-4-8a7 7 0 0 1 14 0c0 4-4 5-4 8ZM10 21h4"/></svg>找出盲点</button>
+            <button type="button" data-prompt="两份实习都做产品。甲每周有导师带，单程通勤 70 分钟。乙离家 15 分钟，但只有月末复盘。新人怎么选？什么条件会让建议改变？"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16m-4 0h8M4 7l8-2 8 2M5 7l-3 7h6Zm14 0-3 7h6Z"/></svg>比较选择</button>
+            <button type="button" data-prompt="一个 8 人团队想把每周的项目例会改成书面周报，省下开会的时间。请审阅这个方案，指出最值得担心的风险，给出一项可以先试的改动。"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="3" width="14" height="18" rx="3"/><path d="M9 8h6M9 12h4m-4 4h2"/></svg>审阅方案</button>
+            <button type="button" data-prompt="咖啡店换了招牌，周末客流就涨了 30%。店长认为是新招牌的功劳，打算给所有分店换招牌。这个判断有哪些盲点？怎么验证？"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 17c0-3-4-4-4-8a7 7 0 0 1 14 0c0 4-4 5-4 8ZM10 21h4"/></svg>找出盲点</button>
             <button type="button" id="review-starter" aria-haspopup="dialog" aria-controls="review-dialog"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="7.5"/><path d="m16 16 5 5M7.5 10.5l2 2 4-4"/></svg>审查回答</button>
           </div>
           <div id="home-team" class="home-team" hidden>

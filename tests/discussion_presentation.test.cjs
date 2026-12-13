@@ -16,6 +16,10 @@ test('continuation checks both limits, even for a fresh hourly budget with no re
   const ready = availability(7, {remaining: 2});
   assert.equal(ready.enabled, true);
   assert.match(ready.allowance, /至少需 2 次调用，本轮剩 7 次，本小时剩 2 次/);
+  const unlimited = availability(7, {remaining: null, resets_at: null, unlimited: true});
+  assert.equal(unlimited.enabled, true);
+  assert.match(unlimited.allowance, /不限使用次数/);
+  assert.equal(availability(1, {remaining: null, unlimited: true}).limit, 'round');
 });
 
 test('the wait uses running members, does not predict unstarted calls, and clears after the run', () => {
