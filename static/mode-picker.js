@@ -36,7 +36,7 @@
   // keyboard opens. Prefer the space below the anchor when both sides fit.
   function geometry(rect, viewport, naturalHeight, alignEnd) {
     const gap = 6, margin = 10;
-    const width = Math.max(0, Math.min(alignEnd ? 196 : 280, viewport.width - margin * 2));
+    const width = Math.max(0, Math.min(alignEnd ? 182 : 280, viewport.width - margin * 2));
     const x = alignEnd ? rect.right - width : rect.left;
     const left = Math.max(viewport.left + margin, Math.min(x, viewport.left + viewport.width - margin - width));
     const above = rect.top - viewport.top - margin - gap;

@@ -1224,11 +1224,12 @@ body > .site-filing {
 .mode-name { font-size: 15px; font-weight: 500; overflow-wrap: anywhere; }
 .mode-detail { color: var(--muted); font-size: 13px; line-height: 18px; }
 .picker-divider { height: 1px; margin: 5px 10px; background: var(--line); }
-.mode-menu.compact { width: min(196px, 100vw - 20px); border-radius: 16px; }
-.mode-menu.compact .mode-row { min-height: 36px; padding-block: 7px; border-radius: 10px; }
+.mode-menu.compact { width: min(182px, 100vw - 20px); border-radius: 16px; box-shadow: var(--panel-shadow); }
+.mode-menu.compact .mode-row { min-height: 36px; padding: 7px 8px; border-radius: 10px; }
 .mode-menu.compact .mode-copy { display: flex; gap: 0; align-items: baseline; white-space: nowrap; }
 .mode-menu.compact .mode-name { font-size: 14px; }
-.mode-menu.compact .mode-detail { font-size: 12px; }
+.mode-menu.compact .mode-detail { font-size: 12px; color: var(--subtle); }
+.mode-menu.compact .picker-caption { padding-inline: 8px; }
 .mode-menu.compact .mode-detail::before { content: " · "; white-space: pre; }
 .mode-menu.compact .picker-check { width: 7px; height: 12px; border-width: 0 1.5px 1.5px 0; margin-right: 4px; }
 .picker-check, .picker-forward {
@@ -2733,9 +2734,9 @@ dialog {
 .review-dialog textarea { display: block; width: 100%; margin: 6px 0 14px; min-height: 60px; line-height: 1.55; font-weight: 400; }
 .review-dialog textarea:read-only { background: var(--surface-subtle); }
 #review-members { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 7px; }
-.review-member { display: inline-flex; align-items: center; min-height: 38px; max-width: 100%; padding: 4px 10px;
+.review-member { display: inline-flex; flex-direction: row; align-items: center; margin: 0; min-height: 38px; max-width: 100%; padding: 4px 10px;
   border: 1px solid var(--panel-border); border-radius: 14px; gap: 6px; cursor: pointer; overflow-wrap: anywhere; font-size: 13px; }
-.review-member input { width: 14px; height: 14px; padding: 0; accent-color: var(--ink); }
+.review-member input { width: 14px; height: 14px; margin: 0; padding: 0; flex: none; accent-color: var(--ink); }
 .review-member:has(:checked) { color: var(--ink); background: var(--surface-muted); }
 .review-member .team-chat-avatar { margin: 0; width: 20px; height: 20px; }
 .review-action svg { fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
@@ -2746,6 +2747,8 @@ dialog {
 @media (max-width: 600px) {
   .review-dialog { padding: 16px; }
   .review-dialog textarea { font-size: 16px; }
+  .starter-prompts { max-width: 300px; }
+  .starter-prompts button { min-width: 110px; }
   .review-member { min-height: 42px; }
 }
 
