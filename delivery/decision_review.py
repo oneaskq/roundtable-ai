@@ -285,6 +285,35 @@ def review_contact_inference(text, sources=(), user_words=()):
     return _SENTENCE.sub(replace, text)
 
 
+# In a causal explanation, flag a change in *what* was measured. Keep the
+# model's actual argument available. Do not silently move a number between
+# metrics, rewrite evidence, or treat a proposed experiment as an observation.
+_CHANGE_METRICS = ('客流量', '客流', '访问量', '订单量', '销量', '注册量', '转化率', '销售额', '营收', '利润', '价格')
+_METRIC_NAMES = '|'.join(_CHANGE_METRICS)
+_OBSERVED_CHANGE = re.compile(
+    rf'({_METRIC_NAMES})(?:就|又|却|同比|环比|相对|实际)?(?:上涨|增长|增加|下降|减少|涨|降|跌)了?\s*\d+(?:\.\d+)?\s*[%％]')
+_ATTRIBUTION = re.compile(
+    rf'(?:^|[，,。；;\n])\s*(?:所以|因此|这次|本次)?(?:(涨价|降价|提价)|({_METRIC_NAMES})(?:上涨|增长|增加|下降|减少))'
+    r'(?=既可能是|可能是因为|主要是因为|是由于|是因为|可能源自|的原因是)')
+
+
+def _metric_notice(text, user_words, sources):
+    from .decision_questions import unquoted_request
+    if not isinstance(text, str) or '请核对指标' in text:
+        return ''
+    own = '\n'.join(unquoted_request(turn) for turn in user_words)
+    metrics = set(_OBSERVED_CHANGE.findall(own))
+    if len(metrics) != 1 or re.search(r'比如|假设|如果|假如|听说|不是|并非|更正|纠正', own):
+        return ''
+    observed = metrics.pop()
+    for match in _ATTRIBUTION.finditer(unquoted_request(text)):
+        metric = '价格' if match[1] else match[2]
+        names = ('价',) if metric == '价格' else ('客流',) if metric.startswith('客流') else (metric,)
+        if not any(name in source for name in names for source in sources):
+            return f'请核对指标。你给出的百分比描述的是{observed}，下文提到的{metric}变化缺少原始数据。'
+    return ''
+
+
 def guard_metric_wording(value, packet):
     """Check decision-facing prose, including late answers. Leave cited excerpts intact."""
     changed = False
@@ -328,6 +357,11 @@ def guard_metric_wording(value, packet):
                 record[field] = revised
                 changed = True
     check(value, ('recommendation', 'stance_reason', 'user_reply', 'reply', 'conditions', 'next_steps'))
+    if 'analyses' in packet and not packet.get('answer_for_review') and not packet.get('followup_report'):
+        notice = _metric_notice(value.get('recommendation'), user_words, sources)
+        if notice:
+            value['recommendation'] = notice + '\n\n' + value['recommendation']
+            changed = True
     for key in ('premise_check', 'reassessment'):
         if isinstance(value.get(key), dict):
             check(value[key], ('premise', 'effect', 'reason'))

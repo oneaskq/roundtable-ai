@@ -19,6 +19,26 @@ class ReviewScopeTests(SimpleTestCase):
                   'reason': '两者相关', 'impact': '排期', 'bridge_quote': bridge, 'metric_link': alternate}
         return _finding(review, 'p2', claim, {'evidence': [ref]}, sources, 1)
 
+    def test_causal_explanation_that_switches_metrics_keeps_original_and_flags_discrepancy(self):
+        question = '换了招牌，客流就涨了 30%。怎么验证？'
+        text = '没有同期对照，所以涨价既可能是招牌的作用，也可能是天气影响。先比较类似门店。'
+        data = {'analyses': [], 'conversation': [{'role': 'user', 'content': question}]}
+        summary = {'recommendation': text}
+        self.assertTrue(guard_public_wording(summary, data))
+        self.assertIn('百分比描述的是客流', summary['recommendation'])
+        self.assertIn('价格变化缺少原始数据', summary['recommendation'])
+        self.assertTrue(summary['recommendation'].endswith(text))
+        self.assertFalse(guard_public_wording(summary, data))
+        for replacement in ('客流增长', '如果涨价', '可能涨价'):
+            self.assertFalse(guard_public_wording({'recommendation': text.replace('涨价', replacement)}, data))
+        for extra in ({'sources': [{'content': '门店已涨价。'}]}, {'answer_for_review': {'origin': 'pasted'}},
+                      {'conversation': [{'role': 'user', 'content': question + '利润增长 25%。'}]}):
+            self.assertFalse(guard_public_wording({'recommendation': text}, {**data, **extra}))
+        other = {'recommendation': '利润上涨主要是因为新首页。'}
+        self.assertTrue(guard_public_wording(other, {'analyses': [], 'conversation': [
+            {'role': 'user', 'content': '访问量增长了30%，能说明什么？'}]}))
+        self.assertIn('利润变化缺少原始数据', other['recommendation'])
+
     def test_support_requires_a_cited_bridge_for_the_original_claim(self):
         supported = '材料温度越高，冷却时间越长。'
         self.assertEqual(self.finding(supported, supported)['verdict'], 'supported')
