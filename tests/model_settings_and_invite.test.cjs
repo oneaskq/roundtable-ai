@@ -137,6 +137,29 @@ test('model-settings page lets users switch to personal keys after verifying one
   delete global.window;
 });
 
+test('signup explains numeric passwords locally and leaves existing logins alone', () => {
+  const input = fakeNode('input'), hint = fakeNode('span'), state = {mode:'register'};
+  const ctx = vm.createContext({state, $: id => id === '#auth-password' ? input : hint});
+  vm.runInContext(appSource.slice(appSource.indexOf('function newPasswordProblem('), appSource.indexOf('function setAuthMode(')), ctx);
+  for (const value of ['827415936204', '１２３４５６７８９０１２']) {
+    input.value = value;
+    assert.match(ctx.refreshPasswordHint(), /不能全是数字/);
+    assert.equal(input.props['aria-invalid'], 'true');
+    assert.equal(hint.hidden, false);
+  }
+  for (const value of ['uY8qtX385pQm', 'twelveletters', '原创密码也可以使用中文字符']) {
+    input.value = value;
+    assert.equal(ctx.refreshPasswordHint(true), '');
+    assert.equal(input.props['aria-invalid'], 'false');
+  }
+  input.value = 'abc123';
+  assert.match(ctx.refreshPasswordHint(true), /至少 12 位/);
+  state.mode = 'login';
+  assert.equal(ctx.refreshPasswordHint(true), '');
+  assert.equal(hint.hidden, true);
+  assert.equal(input.props['aria-describedby'], '');
+});
+
 test('auth registration policy hides signup when closed and requires invite code in invite mode', () => {
   const elements = new Map();
   const $ = (sel) => {

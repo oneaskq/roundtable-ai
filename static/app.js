@@ -322,6 +322,23 @@ function applyRegistrationPolicy(mode) {
     }
   }
 }
+function newPasswordProblem(value) {
+  // Count Unicode code points like Django. The server still applies all validators.
+  if (Array.from(value).length < 12) return "密码至少 12 位，不能全是数字。";
+  if (/^\p{Decimal_Number}+$/u.test(value)) return "密码不能全是数字，请加入字母或符号。";
+  return "";
+}
+function refreshPasswordHint(submitting = false) {
+  const input = $("#auth-password"), hint = $("#auth-password-hint");
+  const registering = state.mode === "register";
+  hint.hidden = !registering;
+  const problem = registering && (submitting || input.value.length >= 12) ? newPasswordProblem(input.value) : "";
+  const message = problem || "密码至少 12 位，不能全是数字。";
+  if (hint.textContent !== message) hint.textContent = message;
+  input.setAttribute("aria-invalid", String(Boolean(problem)));
+  input.setAttribute("aria-describedby", registering ? "auth-password-hint" : "");
+  return problem;
+}
 function setAuthMode(mode) {
   if (mode === "register" && state.registrationMode === "closed") mode = "login";
   const ordinary = mode === "login" || mode === "register";
@@ -355,7 +372,7 @@ function setAuthMode(mode) {
   $("#auth-code-field").hidden = true; $("#auth-error").hidden = true;
   $("#auth-password").autocomplete = mode === "login" ? "current-password" : "new-password";
   $("#auth-password").minLength = mode === "register" ? 12 : 1;
-  $("#auth-password").setAttribute("aria-describedby", mode === "register" ? "register-note" : "");
+  refreshPasswordHint();
   $("#auth-submit").textContent = mode === "login" ? "登录圆桌" : "创建账号";
 }
 
@@ -2297,9 +2314,11 @@ function verifyMfa() {
 function changePassword() {
   openForm("修改登录密码", [
     { name: "current_password", label: "当前密码", type: "password", autocomplete: "current-password", maxLength: 1024 },
-    { name: "new_password", label: "新密码（至少 12 位）", type: "password", autocomplete: "new-password", maxLength: 1024 },
+    { name: "new_password", label: "新密码（至少 12 位，不能全是数字）", type: "password", autocomplete: "new-password", maxLength: 1024 },
     { name: "confirm_password", label: "再输入一次新密码", type: "password", autocomplete: "new-password", maxLength: 1024 },
   ], "保存新密码", async (values) => {
+    const problem = newPasswordProblem(values.new_password);
+    if (problem) throw new Error(problem);
     if (values.new_password !== values.confirm_password) throw new Error("两次新密码不一致。");
     const result = await api("/api/auth/password/change", { method: "POST", body: values });
     afterDialog = () => { void switchView("security"); showToast(result.message || "密码已更新"); };
@@ -2448,6 +2467,8 @@ $("#recovery-confirm-form").addEventListener("submit", async (event) => {
   submit.disabled = true; $("#recovery-confirm-error").hidden = true;
   try {
     const password = $("#recovery-password").value;
+    const problem = newPasswordProblem(password);
+    if (problem) throw new Error(problem);
     if (!state.resetLink?.uid || !state.resetLink?.token) throw new Error("恢复链接无效，请重新申请。 ");
     if (password !== $("#recovery-password-confirm").value) throw new Error("两次新密码不一致。");
     await api("/api/auth/password-reset/confirm", { method: "POST", body: { ...state.resetLink, password } });
@@ -2456,8 +2477,17 @@ $("#recovery-confirm-form").addEventListener("submit", async (event) => {
   } catch (error) { $("#recovery-confirm-error").textContent = error.message || "连接失败，请重试。"; $("#recovery-confirm-error").hidden = false; }
   finally { submit.disabled = false; }
 });
+$("#auth-password").addEventListener("input", () => {
+  if (state.mode !== "register") return;
+  $("#auth-error").hidden = true;
+  refreshPasswordHint();
+});
 $("#auth-form").addEventListener("submit", async (event) => {
   event.preventDefault(); const submit = $("#auth-submit"); if (submit.disabled) return;
+  if (state.mode === "register" && refreshPasswordHint(true)) {
+    $("#auth-password").focus();
+    return;
+  }
   submit.disabled = true; $("#auth-error").hidden = true;
   try {
     const payload = { email: $("#auth-email").value.trim(), password: $("#auth-password").value };

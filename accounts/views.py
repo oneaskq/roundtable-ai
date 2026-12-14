@@ -80,6 +80,26 @@ def email_value(data):
     return value
 
 
+def validate_new_password(password, user):
+    """Keep Django's policy and give the same guidance on every password form."""
+    try:
+        validate_password(password, user)
+    except ValidationError as exc:
+        errors = {item.code: item for item in exc.error_list}
+        if "password_too_short" in errors:
+            minimum = errors["password_too_short"].params["min_length"]
+            message = f"密码至少 {minimum} 位，不能全是数字。"
+        elif "password_entirely_numeric" in errors:
+            message = "密码不能全是数字，请加入字母或符号。"
+        elif "password_too_common" in errors:
+            message = "这个密码太常见，请换一个更难猜的密码。"
+        elif "password_too_similar" in errors:
+            message = "密码与账号信息太相似，请换一个不同的密码。"
+        else:
+            raise
+        raise ValidationError(message) from exc
+
+
 def _trusted_proxy_networks():
     raw = getattr(settings, "TRUSTED_PROXY_NETS", ()) or ()
     nets = []
@@ -243,7 +263,7 @@ def register(request):
     password = string(request.payload, "password")
     display_name = string(request.payload, "display_name", 80, False).strip()
     user = User(email=email, display_name=display_name)
-    validate_password(password, user)
+    validate_new_password(password, user)
     try:
         with transaction.atomic():
             user = User.objects.create_user(email, password, display_name=display_name)
@@ -312,7 +332,7 @@ def change_password(request):
             return error("当前密码不正确。", 401, code="credential_invalid")
         if current_password == new_password:
             return error("新密码需要与当前密码不同。")
-        validate_password(new_password, user)
+        validate_new_password(new_password, user)
         old_session_key = request.session.session_key
         user.set_password(new_password)
         user.save(update_fields=["password"])
@@ -582,7 +602,7 @@ def password_reset_confirm(request):
         count_attempt(uid_key)
         return error("恢复链接无效或已过期。")
     password = string(request.payload, "password")
-    validate_password(password, user)
+    validate_new_password(password, user)
     previous_password, previous_email, previous_login = user.password, user.email, user.last_login
     user.set_password(password)
     try:

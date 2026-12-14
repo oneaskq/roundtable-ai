@@ -9,7 +9,7 @@
   <script src="{% static 'appearance.js' %}?v=1"></script>
   <meta name="referrer" content="no-referrer">
   <title>圆桌 · 看清依据，自己判断</title>
-  <link rel="stylesheet" href="{% static 'app.css' %}?v=0.35.15">
+  <link rel="stylesheet" href="{% static 'app.css' %}?v=0.35.16">
   <link rel="icon" type="image/svg+xml" href="{% static 'favicon.svg' %}?v=3">
   <link rel="stylesheet" href="{% static 'report-followup.css' %}?v=0.34.0">
   <script src="{% static 'report-followup.js' %}?v=0.26.0" defer></script>
@@ -25,7 +25,7 @@
   <script src="{% static 'mode-picker.js' %}?v=0.35.14" defer></script>
   <script src="{% static 'answer-review.js' %}?v=0.35.0" defer></script>
   <script src="{% static 'decision-journal.js' %}?v=0.35.0" defer></script>
-  <script src="{% static 'app.js' %}?v=0.35.15" defer></script>
+  <script src="{% static 'app.js' %}?v=0.35.16" defer></script>
 </head>
 <body>
   <div class="csrf-holder" hidden>{% csrf_token %}</div>
@@ -40,7 +40,9 @@
         <div id="auth-tabs" class="segmented" role="group" aria-label="账号操作"><button type="button" id="tab-login" class="active">登录</button><button type="button" id="tab-register">创建账号</button></div>
         <form id="auth-form">
           <label>邮箱<input id="auth-email" name="email" type="email" autocomplete="username" placeholder="you@example.com" maxlength="254" required></label>
-          <label>密码<input id="auth-password" name="password" type="password" autocomplete="current-password" placeholder="输入你的密码" required></label>
+          <label><span id="auth-password-label">密码</span><input id="auth-password" name="password" type="password" autocomplete="current-password" aria-labelledby="auth-password-label" placeholder="输入你的密码" required>
+            <span id="auth-password-hint" class="password-hint" role="status" hidden>密码至少 12 位，不能全是数字。</span>
+          </label>
           <label id="auth-name-field" hidden>怎么称呼你<input id="auth-name" name="display_name" maxlength="80" autocomplete="nickname" placeholder="你的名字（选填）"></label>
           <label id="auth-invite-field" hidden>邀请码<input id="auth-invite" name="invite_code" maxlength="128" autocomplete="off" placeholder="输入管理员提供的邀请码"></label>
           <label id="auth-code-field" hidden>验证码或恢复码<input id="auth-code" name="otp" autocomplete="one-time-code" maxlength="32" placeholder="验证器验证码或恢复码"></label>
@@ -56,7 +58,7 @@
           <button type="submit" id="recovery-request-submit" class="button primary wide">发送恢复邮件</button>
         </form>
         <form id="recovery-confirm-form" hidden>
-          <label>新密码（至少 12 位）<input id="recovery-password" type="password" autocomplete="new-password" minlength="12" maxlength="1024" required></label>
+          <label>新密码（至少 12 位，不能全是数字）<input id="recovery-password" type="password" autocomplete="new-password" minlength="12" maxlength="1024" required></label>
           <label>再次输入新密码<input id="recovery-password-confirm" type="password" autocomplete="new-password" minlength="12" maxlength="1024" required></label>
           <p id="recovery-confirm-error" class="form-error" role="alert" hidden></p>
           <button type="submit" id="recovery-confirm-submit" class="button primary wide">设置新密码</button>
@@ -65,7 +67,7 @@
         <div class="auth-aux">
           <button type="button" id="auth-back" class="text-button" hidden>返回登录</button>
         </div>
-        <p id="register-note" class="form-note" hidden>密码至少 12 位。{% if open_trial %}注册后可直接使用默认模型，不限次数，无需个人密钥。{% else %}每个账号拥有独立的数据空间。{% endif %}</p>
+        <p id="register-note" class="form-note" hidden>{% if open_trial %}注册后可直接使用默认模型，不限次数，无需个人密钥。{% else %}每个账号拥有独立的数据空间。{% endif %}</p>
         <p class="auth-footnote">圆桌 · {% if local_preview %}本地内测{% elif open_trial %}公开试用{% else %}内测版{% endif %}</p>
       </div>
     </section>

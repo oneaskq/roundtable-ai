@@ -518,6 +518,8 @@ body:has(.content-view:not([hidden])) .toast:not(.error) {
   min-height: 48px;
   font-size: 15px;
 }
+.password-hint { color: var(--muted); font-weight: 400; line-height: 1.5; }
+#auth-password[aria-invalid="true"] + .password-hint { color: var(--ink); font-weight: 600; }
 
 .segmented {
   display: grid;

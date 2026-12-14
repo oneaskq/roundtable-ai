@@ -63,6 +63,38 @@ class AccountTests(TestCase):
         self.assertEqual(self.post("register", {"email": "person@example.com", "password": "short"}).status_code, 400)
         self.assertEqual(User.objects.count(), 0)
 
+    def test_registration_explains_the_password_policy_in_chinese(self):
+        email = "example-member@example.com"
+        for password, message in [
+            ("827415936204", "密码不能全是数字，请加入字母或符号。"),
+            ("１２３４５６７８９０１２", "密码不能全是数字，请加入字母或符号。"),
+            ("123456", "密码至少 12 位，不能全是数字。"),
+            ("shortString", "密码至少 12 位，不能全是数字。"),
+            ("example-member", "密码与账号信息太相似，请换一个不同的密码。"),
+            ("password1234", "这个密码太常见，请换一个更难猜的密码。"),
+        ]:
+            with self.subTest(message=message):
+                result = self.post("register", {"email": email, "password": password})
+                self.assertEqual(result.status_code, 400)
+                self.assertEqual(result.json(), {"error": message})
+        self.assertFalse(User.objects.exists())
+        result = self.post("register", {"email": email, "password": "uY8qtX385pQm"})
+        self.assertEqual(result.status_code, 201)
+
+    def test_numeric_password_message_matches_on_change_and_recovery(self):
+        user = self.login()
+        password = "827415936204"
+        change = self.post("password/change", {"current_password": PASSWORD, "new_password": password,
+                                                "confirm_password": password})
+        user.refresh_from_db()
+        reset = self.post("password-reset/confirm", {"uid": urlsafe_base64_encode(force_bytes(user.pk)),
+                          "token": default_token_generator.make_token(user), "password": password})
+        for response in (change, reset):
+            self.assertEqual(response.status_code, 400)
+            self.assertEqual(response.json()["error"], "密码不能全是数字，请加入字母或符号。")
+        user.refresh_from_db()
+        self.assertTrue(user.check_password(PASSWORD))
+
     def test_email_uniqueness_is_case_insensitive(self):
         self.create("person@example.com")
         response = self.post("register", {"email": "PERSON@example.com", "password": PASSWORD})
