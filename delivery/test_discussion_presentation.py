@@ -82,6 +82,43 @@ class DiscussionPresentationTests(TestCase):
         self.run.status = 'running'
         self.assertNotIn('later_user_notes', answer())
 
+    def test_late_correction_withholds_separate_text_from_copy_review_and_history(self):
+        from .published_reports import report_for_run
+        self.run.decision_state = {'response_kind': 'direct_member', 'direct_provider': 'deepseek'}
+        self.run.task.goal = '请写一条读书会通知。'
+        draft = '周日下午两点在青禾书屋见。'
+        original = '请复制下面的内容。'
+        step = self.step('quick_p1', {'reply': original, 'sendable_text': draft}, 1)
+        step.public_order = 2
+        step.save(update_fields=['public_order'])
+        note = self.run.interjections.create(client_request_id=uuid.uuid4(), content='更正，改到周一。', public_order=1)
+        for status in ('pending', 'forwarded'):
+            note.status = status
+            note.save(update_fields=['status'])
+            shown = serialize_run(self.run)
+            item = next(i for i in shown['discussion'] if i['kind'] == 'assistant')
+            self.assertTrue(item['draft_withheld'])
+            self.assertNotIn(draft, str(item))
+            self.assertEqual(item['full_text'], '【依据补充前的信息】\n' + original)
+            text = report_for_run(original, self.run, public_run=shown)
+            self.assertIn(item['full_text'], text)
+            self.assertNotIn(draft, text)
+
+    def test_group_drafts_are_attributed_once_and_contain_only_the_checked_wording(self):
+        from .published_reports import report_for_run
+        self.run.task.goal = '请写一条群公告。'
+        self.run.decision_state = {'response_kind': 'quick_group', 'participants': [
+            {'provider': 'deepseek', 'model': 'synthetic', 'label': '甲'},
+            {'provider': 'kimi', 'model': 'second', 'label': '乙'}]}
+        a = '周二下午三点，青禾书屋见。'
+        b = '读书会定在周二下午三点。'
+        self.step('clarifier', {'mode': 'quick', 'quick_reply': a, 'sendable_text': a}, 1)
+        second = self.step('quick_p2', {'reply': '请查收。', 'sendable_text': b + '我会另行通知。'}, 2)
+        second.provider, second.model = 'kimi', 'second'
+        second.save(update_fields=['provider', 'model'])
+        public = report_for_run('甲：' + a + '\n\n乙：请查收。', self.run)
+        self.assertEqual(public, '甲：' + a + '\n\n乙：请查收。\n\n【拟稿】\n' + b)
+
     def test_historical_message_does_not_offer_unverified_or_annotated_deadlines_for_copy(self):
         self.run.task.goal = '给一句可原样发给场地方的问题。'
         self.run.task.save(update_fields=['goal'])

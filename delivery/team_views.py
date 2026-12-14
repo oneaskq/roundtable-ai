@@ -106,7 +106,8 @@ def _post_team_message(request, conversation_id, payload):
             return JsonResponse({'error': '指定成员不在当前团队中。'}, status=400)
         if target:
             try:
-                member_connection(connections, target, run.decision_state.get('participants'))
+                member_connection(connections, target, run.decision_state.get('participants'),
+                                  direct_participant=run.decision_state.get('direct_participant'))
             except ProviderError as error:
                 return JsonResponse({'error': str(error)}, status=409)
         if run.interjections.count() >= 20:

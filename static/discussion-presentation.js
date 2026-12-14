@@ -111,11 +111,19 @@
     return {busy: true, text: phrases.join("；") || "团队正在处理本轮问题"};
   }
 
-  function noteReceipt(run, status, providerName) {
+  function noteReceipt(run, status, providerName, target) {
     const direct = run.decision?.direct_provider;
     if (status === "pending") {
       if (run.decision?.recovery?.kind === "late_update") return "待确认更新建议";
-      if (!["queued", "running", "awaiting_input"].includes(run.status)) return "本轮未处理，已留给下一轮";
+      if (!["queued", "running", "awaiting_input"].includes(run.status)) {
+        if (target) {
+          const members = run.decision?.selected_members || run.decision?.participants || [];
+          const matches = members.filter(member => member.provider === target);
+          const model = matches.length === 1 && matches[0].model;
+          return "本轮未处理，保留给 " + providerName(target) + (model ? " · " + model : "");
+        }
+        return "本轮未处理，已留给下一轮";
+      }
       // In a single call, only completion tells us which pending notes were
       // captured before dispatch. A saved message is not proof of delivery.
       return direct ? "已保存，等待确认是否随本轮提交" : "等待后续讨论采用";

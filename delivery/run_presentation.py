@@ -266,11 +266,18 @@ def _step_sendable_text(step, output, turn, goal, user_notes, prior_order, state
     # its promises. Independent analyses shared a frozen input. Later stages
     # can use notes received by the previous stage, or acknowledged directly.
     receipts = state.get('user_replies', {}).get(step.role, {}).get('interjection_ids', [])
-    words_then = [goal]
+    # A carried note was written before the current question. In particular,
+    # a fresh request must not inherit a promise to an earlier recipient.
+    words_then = [text for note, text in user_notes if note.get('forwarded_from')] + [goal]
     later_words = []
     for note, text in user_notes:
-        received = note['id'] in receipts or (not step.role.startswith('analysis_')
-                   and note['order'] is not None and note['order'] <= prior_order)
+        if note.get('forwarded_from'):
+            continue
+        before_stage = (not step.role.startswith('analysis_') and note['order'] is not None
+                        and note['order'] <= prior_order)
+        sent_directly = (step.role.startswith('quick_') and state.get('direct_provider') == step.provider
+                         and note['status'] == 'answered' and note['target_provider'] in ('', step.provider))
+        received = note['id'] in receipts or before_stage or sent_directly
         (words_then if received else later_words).append(text)
     texts = [(turn or {}).get('text')]
     if step.role == 'synthesizer':
@@ -340,6 +347,16 @@ def _missed_direct_notes(run, step, user_notes):
             and note['order'] is not None and note['order'] < step.public_order]
 
 
+def _full_member_text(item):
+    """Copy and review only text cleared for the public conversation."""
+    text = item['content']
+    if (draft := item.get('sendable_text')) and draft not in text:
+        text += '\n\n【拟稿】\n' + draft
+    if item.get('later_user_notes'):
+        text = '【依据补充前的信息】\n' + text
+    return text
+
+
 def _member_turns(run, steps, discussion, goal, user_notes):
     from .draft_wording import public_draft_wording
     notes = {item['id']: item['content'] for item in discussion}
@@ -394,7 +411,13 @@ def _member_turns(run, steps, discussion, goal, user_notes):
                 content = turn['text'] + '\n\n' + content
         if not content.strip():
             continue
-        draft_first = (draft and not turn and not user_notes and run.status == 'completed'
+        # Some providers put only "please copy the following" in the reply.
+        # If the separate draft was overtaken, don't leave that instruction
+        # as the apparent answer or publish the withheld draft.
+        separate = output.get('sendable_text') if missed and isinstance(output, dict) else None
+        withheld = isinstance(separate, str) and separate.strip() and separate.strip() not in content
+        draft_first = (draft and not turn and all(note.get('forwarded_from') for note, _ in user_notes)
+                       and run.status == 'completed'
                        and run.decision_state.get('response_kind') in ('direct_member', 'quick_group')
                        and (role == 'clarifier' or role.startswith('quick_')) and requests_short_answer(goal))
         discussion.append({'id': str(step.id), 'kind': 'assistant', 'provider': step.provider,
@@ -402,6 +425,7 @@ def _member_turns(run, steps, discussion, goal, user_notes):
             'created_at': step.updated_at.isoformat(), 'target_provider': '', 'status': step.status,
             'order': step.public_order, **({'turn': turn} if turn is not None else {}),
             **({'later_user_notes': missed} if missed else {}),
+            **({'draft_withheld': True} if withheld else {}),
             **({'draft_first': True} if draft_first else {}),
             **({'sendable_text': draft} if draft else {})})
     # Historical steps can share a timestamp. Their stored position already
@@ -410,6 +434,12 @@ def _member_turns(run, steps, discussion, goal, user_notes):
         item['order'] if item['order'] is not None else item['created_at']))
     if run.workflow == 'decision_v1':
         _mark_analysis_updates(discussion, run.decision_state)
+        for item in discussion:
+            if item['kind'] != 'assistant':
+                continue
+            text = _full_member_text(item)
+            if text != item['content']:
+                item['full_text'] = text
     return final_draft, updated_replies
 
 

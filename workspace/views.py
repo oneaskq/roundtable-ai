@@ -172,7 +172,7 @@ def _detailed_tasks(tasks, owner_id, reports=None):
             if reports and run.workflow == 'decision_v1' and run.status == 'completed':
                 message = reports.get(run.decision_state.get('result_message_id'))
                 if message:
-                    message['content'] = report_for_run(message['content'], run, public_decision=public['decision'])
+                    message['content'] = report_for_run(message['content'], run, public_run=public)
         value['events'] = [serialize_event(e) for e in task.events.all()]
         value['artifacts'] = [serialize_artifact(a) for a in task.owned_artifacts]
         results.append(value)

@@ -45,7 +45,7 @@ def _public_text(conversation, target):
         return rendered['decision'].get('concise_reply')
     # Use only a public member turn. Never expose raw model output or a hidden
     # chain of messages when the user reviewed a short visible reply.
-    candidates = [row['content'] for row in rendered['discussion']
+    candidates = [row.get('full_text', row['content']) for row in rendered['discussion']
                   if row.get('kind') != 'user' and row.get('role') == target['role'] and row.get('content')]
     return candidates[0] if len(candidates) == 1 else None
 

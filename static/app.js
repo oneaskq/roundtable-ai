@@ -1566,7 +1566,7 @@ function teamChatMessage(item, run, stage = null, members = [item], answer = nul
   if (item.later_user_notes?.length) {
     const notes = run.discussion.filter(entry => item.later_user_notes.includes(entry.id));
     text.append(el("details", {class: "turn-reference", dataset: {analysisKey: item.id + "/updates"}}, [
-      el("summary", {text: "依据补充前的信息 · 查看后续补充"}),
+      el("summary", {text: item.draft_withheld ? "旧稿未包含新补充 · 查看补充" : "依据补充前的信息 · 查看后续补充"}),
       ...notes.map(entry => el("blockquote", {text: entry.content})),
     ]));
   }
@@ -1601,6 +1601,11 @@ function teamChatMessage(item, run, stage = null, members = [item], answer = nul
     if (turn.detail) text.append(el("details", {class: "full-analysis", dataset: {analysisKey: key}}, [
       el("summary", {text: turn.detailLabel}), el("div", {class: "analysis-original"}, [renderText(turn.detail)]),
     ]));
+  } else if (item.draft_withheld) {
+    text.append(el("details", {class: "full-analysis", dataset: {analysisKey: item.id + "/prior"}}, [
+      el("summary", {text: "查看当时的回复说明"}),
+      el("div", {class: "analysis-original"}, [renderText(item.content)]),
+    ]));
   } else if (draftFirst) {
     text.append(window.RoundtableMessage.shortReply(item.content, item.sendable_text, run.id + "/" + item.id + "/reply"));
   } else if (!isUser && item.sendable_text && window.RoundtableMessage) {
@@ -1625,12 +1630,12 @@ function teamChatMessage(item, run, stage = null, members = [item], answer = nul
   }
   const copyLabel = isUser ? "复制消息" : item.sendable_text ? "复制完整回复" : "复制回复";
   const body = turn?.text && !turn.detail ? [turn.decision, turn.text].filter(Boolean).join("。") : item.content || "";
-  const copyText = item.later_user_notes?.length ? "【依据补充前的信息】\n" + body : body;
+  const copyText = item.full_text || (item.later_user_notes?.length ? "【依据补充前的信息】\n" + body : body);
   const copy = draftFirst || carried ? null : copyButton(copyLabel, copyText);
   const review = !isUser && run.status === "completed" && run.decision && typeof answerReviews !== "undefined"
-    ? answerReviews.action({kind:"turn", id:run.id, text:item.content,
+    ? answerReviews.action({kind:"turn", id:run.id, text:item.full_text || item.content,
       role:run.decision.concise_reply === item.content && members.length > 1 ? "concise" : item.role}) : null;
-  const status = isUser ? window.RoundtableDiscussion.noteReceipt(run, item.status, providerName) : "";
+  const status = isUser ? window.RoundtableDiscussion.noteReceipt(run, item.status, providerName, item.target_provider) : "";
   return el("article", { class: `team-chat-message${isUser ? " is-user" : ""}`, dataset: isUser ? {userTurn: item.id} : {} }, [
     carried ? null : teamChatAvatar(item.provider, isUser),
     el("div", { class: "team-chat-message-body" }, [el("div", { class: "team-chat-meta" }, [el("strong", { text: name, title: metadata }), !isUser && subtitle ? el("span", {text:subtitle}) : null]), text, copy, review,

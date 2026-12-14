@@ -1951,6 +1951,8 @@ body > .site-filing {
   margin-top: 4px;
   color: var(--subtle);
   font-size: 11px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 
 .turn-reference { margin-bottom: 8px; }

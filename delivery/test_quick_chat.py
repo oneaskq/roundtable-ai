@@ -135,6 +135,46 @@ class QuickChatTests(TestCase):
         self.assertEqual(words, [first.task.goal, original.content, second.task.goal, latest.task.goal, original.content])
 
     @patch('delivery.decision_team_engine.generate_reply')
+    def test_switching_members_preserves_the_actual_notice_for_copy_review_and_edits(self, generate):
+        from .answer_review import _public_text
+        from .published_reports import artifact_report, report_for_run
+        from .run_presentation import serialize_run
+        note = '我把时间写错了，改到周一上午十点。'
+        draft = '各位书友，本次读书会改至周二下午三点在青禾书屋举行。'
+        reason = '好的，已为您更新通知。'
+        generate.side_effect = ['{"reply":"周日下午两点。"}',
+                                json.dumps({'reply': reason, 'sendable_text': draft + '我会另行通知。'}),
+                                '{"reply":"收到。"}']
+        self.start('@Kimi 请帮我写一句能直接发到群里的读书会改期通知，周日下午两点在青禾书屋。', calls=1)
+        process_next_run()
+        first = self.task.runs.get()
+        first.interjections.create(client_request_id=uuid.uuid4(), public_order=first.next_public_order(), content=note)
+        second = self.followup('@千问 最后确认改到周二下午三点，地点不变。请重新写一句可以直接转发的通知，不用提旧时间。')
+        process_next_run()
+        second.refresh_from_db()
+        shown = serialize_run(second)
+        item, = [row for row in shown['discussion'] if row['kind'] == 'assistant']
+        self.assertEqual(item.get('sendable_text'), draft)
+        self.assertTrue(item.get('draft_first'))
+        self.assertIn(reason, item['full_text'])
+        self.assertEqual(item['full_text'].count(draft), 1)
+        target = {'id': str(second.pk), 'role': item['role'], 'kind': 'turn'}
+        self.assertEqual(_public_text(self.conversation, target), item['full_text'])
+        answer = Message.objects.get(id=shown['decision']['result_message_id'])
+        original = answer.content
+        public = report_for_run(original, second)
+        self.assertEqual(artifact_report(second.task.artifacts.get()), public)
+        self.assertIn(item['full_text'], public)
+        self.assertNotIn('另行通知', public)
+        self.followup('@DeepSeek 只把刚才通知里的青禾书屋改成青禾书屋二楼，保留其他文字。')
+        process_next_run()
+        context = json.loads(generate.call_args.args[0][0]['content'])['conversation']
+        self.assertEqual([row['content'] for row in context if row['role'] == 'assistant'][-1], public)
+        answer.refresh_from_db()
+        self.assertEqual(answer.content, original)
+        self.assertEqual(generate.call_count, 3)
+
+    @patch('delivery.decision_team_engine.generate_reply')
     def test_direct_short_draft_keeps_the_explanation_separate_when_reopened(self, generate):
         from .run_presentation import serialize_run
         reason = '按约定比较总场租，两边都达标，周三便宜。'

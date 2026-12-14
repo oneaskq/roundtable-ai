@@ -87,22 +87,30 @@ def display_report(text, original, displayed):
     return compact_report_questions(text)
 
 
-def report_for_run(text, run, *, public_decision=None):
+def report_for_run(text, run, *, public_run=None):
     """Use the same published wording for the conversation and its artifacts."""
     if run.decision_state.get('response_kind') in ('quick_group', 'direct_member'):
         from .quick_answers import quick_transcript
-        if public_decision is None:
+        if public_run is None:
             from .run_presentation import serialize_run
-            public_decision = serialize_run(run)['decision']
-        return quick_transcript(text, public_decision.get('concise_reply'))
+            public_run = serialize_run(run)
+        decision = public_run['decision']
+        turns = [item for item in public_run['discussion'] if item['kind'] == 'assistant']
+        if any('full_text' in item for item in turns):
+            labels = {(p['provider'], p['model']): p['label'] for p in decision.get('participants', [])
+                      if p.get('provider') and p.get('model') and p.get('label')}
+            return '\n\n'.join(
+                labels.get((item['provider'], item['model']), item['provider']) + '：' +
+                item.get('full_text', item['content']) for item in turns)
+        return quick_transcript(text, decision.get('concise_reply'))
     if not text.startswith(_REPORT_START):
         return text
-    if public_decision is None:
+    if public_run is None:
         notes = [(note.content, note.target_provider) for note in run.interjections.all()
                  if note.status in ('included', 'answered')]
         summary = display_summary(run, notes)
     else:
-        summary = public_decision.get('summary')
+        summary = public_run['decision'].get('summary')
     return display_report(text, run.decision_state.get('summary'), summary)
 
 

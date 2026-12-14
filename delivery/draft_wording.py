@@ -16,7 +16,7 @@ SENDABLE_INSTRUCTION = (
 )
 
 _DRAFT_REQUEST = re.compile(
-    r'原样发|直接发给|可直接发|代写|帮我写.{0,12}(?:消息|回信|邮件)|怎么(?:开口|问对方)|'
+    r'原样发|直接发给|可直接发|代写|帮我写(?![^。！？\n]{0,12}(?:代码|脚本|程序)).{0,12}(?:消息|回信|邮件)|怎么(?:开口|问对方)|'
     r'给.{0,12}一句.{0,18}(?:问对方|问话|发给)|单独.{0,8}复制')
 _SEND_REQUEST = re.compile(
     r'(?:^|[，,。！？!?；;\n])\s*(?:请|麻烦)?(?:帮我|替我)?(?:给我?|写|拟)(?:一|1)(?:句|小?段)'
@@ -27,8 +27,8 @@ _RECIPIENT_REQUEST = re.compile(
     r'(?:直接|原样)?(?:转发|粘贴|贴|发(?:送)?)(?:给|到)[^，,。！？!?；;\n]{1,16}?的'
     r'(?:简短|短|正式|简要)?(?:建议|说明|文字|话|通知|消息|邮件|回复|文案)(?=$|[，,。！？!?；;\s])')
 _CANCEL_DRAFT = re.compile(
-    r'(?:不要|不必|不用|无需|别|取消)(?:再)?(?:替我|帮我)?'
-    r'(?:代写|拟稿|起草|写(?:这|一|1)?(?:封|份|小?段|句|条)?(?:话术|消息|邮件|回信|通知|文案|正文|回复|建议)|'
+    r'(?:不要|不必|不用|无需|别|取消)(?:再)?(?:替我|帮我)?(?:重新|再|重)?'
+    r'(?:代写|拟稿|起草|(?:写|拟|改写)[^，,。；;！!？?\n]{0,18}?(?:话术|消息|邮件|回信|通知|公告|短信|邀请函|文案|正文|回复|建议)|'
     r'(?:给(?:我)?|写|拟)?(?:[一1](?:小?段|[句条份封]))?(?:现在)?(?:可(?:以)?|能)?(?:原样|直接)?(?:发给|转发|贴给|发的))')
 # A separate, unsolicited promise at the end of an otherwise usable notice can
 # be removed without changing the supplied facts or creating a new commitment.
@@ -110,12 +110,13 @@ def public_draft_wording(text, draft=''):
 
 def _draft_intent(turn):
     """A quoted example or a request for a question to the user isn't a draft."""
-    from .decision_questions import unquoted_request
+    from .decision_questions import unquoted_request, written_message_request
     request = re.sub(r'‘[^’\n]*’|`[^`\n]*`', ' ', unquoted_request(turn))
     cancelled = list(_CANCEL_DRAFT.finditer(request))
     if cancelled:
         request = request[cancelled[-1].end():]
-    if any(pattern.search(request) for pattern in (_DRAFT_REQUEST, _ASK_RECIPIENT, _SEND_REQUEST, _RECIPIENT_REQUEST)):
+    if written_message_request(request) or any(pattern.search(request) for pattern in (
+            _DRAFT_REQUEST, _ASK_RECIPIENT, _SEND_REQUEST, _RECIPIENT_REQUEST)):
         return 'request'
     return 'cancel' if cancelled else ''
 

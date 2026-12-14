@@ -545,6 +545,53 @@ function checkProviders(panel) {
   return issues;
 }
 
+test("a named answer copies and reviews the visible draft, keeping pending receipts readable", async t => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  const errors = [];
+  const page = await isolatedPage(browser, errors, true);
+  const draft = "读书会定在周二下午三点，地点为青禾书屋二楼。";
+  const full = "已修改地点。\n\n【拟稿】\n" + draft;
+  const size = await page.evaluate(({draft, full}) => {
+    Object.defineProperty(navigator, "clipboard", {configurable: true,
+      value: {writeText: async text => {window.testCopy = text;}}});
+    const model = "kimi-" + "x".repeat(80);
+    const at = new Date().toISOString();
+    const note = {kind:"user", id:"note", content:"@Kimi 改到周二。", target_provider:"kimi",
+      status:"pending", created_at:at};
+    const run = {id:"notice", status:"completed", decision:{direct_provider:"kimi",
+      selected_members:[{provider:"kimi", model}]}, discussion:[note]};
+    const answer = {kind:"assistant", id:"latest", role:"quick_p1", content:"已修改地点。",
+      provider:"kimi", model, sendable_text:draft, full_text:full, created_at:at};
+    const old = {...answer, id:"old", content:"请复制以下内容。", sendable_text:undefined,
+      full_text:"【依据补充前的信息】\n请复制以下内容。", later_user_notes:["note"], draft_withheld:true};
+    const sample = document.createElement("section");
+    sample.id = "sample";
+    Object.assign(sample.style, {position:"fixed", top:"4px", left:"4px", width:"280px",
+      maxHeight:"98dvh", overflow:"auto", background:"white", zIndex:100});
+    sample.append(teamChatMessage(note, run), teamChatMessage(old, run), teamChatMessage(answer, run));
+    document.body.append(sample);
+    const receipt = sample.querySelector(".team-chat-status");
+    return {width:receipt.scrollWidth, available:receipt.clientWidth, label:receipt.textContent};
+  }, {draft, full});
+  assert.match(size.label, /保留给 Kimi · kimi-/);
+  assert.ok(size.available > 0 && size.width <= size.available + 1);
+  const turns = page.locator("#sample .team-chat-message:not(.is-user)");
+  const old = turns.first(), latest = turns.last();
+  assert.equal(await old.locator(".sendable-draft").count(), 0);
+  assert.match(await old.innerText(), /旧稿未包含新补充/);
+  assert.doesNotMatch(await old.innerText(), /请复制以下内容/);
+  await latest.locator(".sendable-copy").click();
+  assert.equal(await page.evaluate(() => window.testCopy), draft);
+  await latest.locator('[aria-label="复制完整回复"]').click();
+  assert.equal(await page.evaluate(() => window.testCopy), full);
+  await latest.locator('[aria-controls="review-dialog"]').click();
+  await page.locator("#review-dialog").waitFor();
+  assert.equal(await page.locator("#review-original").inputValue(), full);
+  await page.locator("#review-cancel").click();
+  assert.deepEqual(errors, []);
+});
+
 test("a short model list shows the first model ID below the back button", async t => {
   const browser = await launch();
   t.after(() => browser.close());

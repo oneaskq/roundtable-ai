@@ -8,6 +8,45 @@ from .draft_wording import guard_decision_wording, guard_draft, public_draft_wor
 
 
 class DraftWordingTests(SimpleTestCase):
+    def test_user_can_request_or_rewrite_a_notice_after_addressing_a_member(self):
+        from .decision_questions import requests_short_answer
+        draft = '各位书友，读书会改至周二下午三点在青禾书屋举行。'
+        for request in (
+            '@Kimi 请帮我写一句能直接发到群里的读书会改期通知，地点在青禾书屋。只给通知。',
+            '@千问 最后确认改到周二下午三点，地点不变。请重新写一句可以直接转发的通知，不用提旧时间。',
+            '＠DeepSeek，请再拟一句可直接转发的通知。',
+            '帮我写一句群公告。', '只给我一句可以直接转发的消息。',
+        ):
+            with self.subTest(request=request):
+                self.assertTrue(requests_short_answer(request))
+                value = {'reply': '已更新。', 'sendable_text': draft + '我会另行通知。'}
+                guard_decision_wording(value, {'conversation': [{'role': 'user', 'content': request}]})
+                self.assertEqual(value.get('sendable_text'), draft)
+        self.assertFalse(requests_short_answer('@Kimi 帮我写一句群公告，然后详细解释。'))
+
+    def test_discussing_a_notice_or_cancelling_it_does_not_request_a_draft(self):
+        request = '@Kimi 请帮我写一条读书会改期通知。'
+        draft = '读书会改到周二。'
+        value = {'sendable_text': draft}
+        self.assertEqual(sendable_draft(value, [request], []), draft)
+        for text in ('他说“请重新写一句可以直接转发的通知”。', '这是我的读书会改期通知，帮我检查语病。',
+                     '帮我写一段代码自动发送短信。', '帮我写一个脚本清理消息。',
+                     '帮我写一句关于通知的评价。', '请问如何写一句群公告？', '@Kimi 这个群公告写得怎么样？',
+                     '如果我写一句改期通知，会不会太短？', '不要重新写一句可以直接转发的通知。'):
+            self.assertFalse(sendable_draft(value, [text], []), text)
+        for cancel in ('不用重新写通知了。', '别再写这条群公告。', '取消拟稿，请只检查时间。', '不用写读书会改期通知了。'):
+            self.assertFalse(sendable_draft(value, [request, cancel], ['可原样发送：' + draft]), cancel)
+
+    def test_revising_a_previous_notice_does_not_revive_an_old_promise(self):
+        draft = '请周二下午三点到青禾书屋二楼参加读书会。'
+        bits = {'sendable_text': draft + '我们今天就付订金。'}
+        for edit in ('@DeepSeek 请只把刚才通知里的青禾书屋改成青禾书屋二楼，其余文字和标点都不动。',
+                     '把上一条公告里的“青禾书屋”替换为“青禾书屋二楼”。', '帮我写个读书会通知。'):
+            with self.subTest(edit=edit):
+                self.assertEqual(sendable_draft(bits, ['写一条群公告。我们今天就付订金。', edit], []), draft)
+        for text in ('请先别把那条公告里的时间改成周二。', '你觉得把这封邮件改成短信合适吗？'):
+            self.assertFalse(sendable_draft(bits, [text], []))
+
     def test_one_short_paragraph_is_a_brief_delivery_without_a_new_promise(self):
         from .decision_questions import requests_short_answer, requests_short_paragraph
         recommendation = '两班都达标，周三省270元，建议选周三。'

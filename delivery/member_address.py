@@ -39,12 +39,23 @@ def addressed_provider(text):
     return _NAMES[match['name'].lower()]
 
 
-def member_connection(connections, provider, participants=None):
+def addressed_members(participants, provider, direct_participant=None):
+    """A confirmed single recipient resolves a repeated brand within that round."""
+    members = [p for p in participants if p.get('provider') == provider]
+    if direct_participant:
+        chosen = [p for p in members if p.get('id') == direct_participant]
+        if chosen:
+            return chosen
+    return members
+
+
+def member_connection(connections, provider, participants=None, *, direct_participant=None):
     if participants is None:
         choices = connections.values()
     else:
-        choices = [connections[p['role']] for p in participants if p.get('role') in connections
-                   and p.get('provider') == provider and connections[p['role']].model == p.get('model')]
+        members = addressed_members(participants, provider, direct_participant)
+        choices = [connections[p['role']] for p in members if p.get('role') in connections
+                   and connections[p['role']].model == p.get('model')]
     matches = {c.fingerprint: c for c in choices if c.configured and c.provider == provider}
     if not matches:
         raise ProviderError('指定成员不在本轮可用团队中。')

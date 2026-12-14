@@ -10,6 +10,16 @@ _BRIEF_REQUEST = re.compile(
 _SHORT_PARAGRAPH = re.compile(
     r'(?:^|[，,。；;！!？?\n])\s*(?:请|麻烦)?(?:你)?(?:帮我|替我)?(?:给我?|写|拟|起草|压缩成)[一1]小段'
     r'(?=(?:能|可|直接|原样|转发|发给|给|简短|文字|说明|通知|消息|建议|回复|话))')
+_MESSAGE_NOUN = r'(?:通知|公告|邀请函|消息|邮件|回信|短信|文案)'
+_TOPIC = r'[^，,。；;！!？?：:\n]'
+_WRITE_MESSAGE = re.compile(
+    r'(?:^|[，,。；;！!？?\n])\s*(?:[@＠][^\s，,：:。；;！!？?]{1,32}[\s，,：:]+)?'
+    r'(?:请|麻烦)?(?:你)?(?:帮我|替我)?'
+    rf'(?!{_TOPIC}{{0,32}}(?:代码|脚本|程序|教程|示例))'
+    r'(?:(?:重新|再|重)?(?:写|拟|起草|改写|只给我?|只要)(?:[一1这那]?(?P<unit>句|条|份|封|小?段|个|版))?'
+    rf'{_TOPIC}{{0,24}}?{_MESSAGE_NOUN}(?=$|[，,。；;！!？?\s])'
+    r'|(?:只|仅)?(?:把|将)(?:刚才|上面|之前|上一?|这|那)'
+    rf'{_TOPIC}{{0,10}}?{_MESSAGE_NOUN}{_TOPIC}{{0,48}}?(?:改成|改为|替换[成为]|换成|删掉|删除|调整为))')
 _EXPANDED_REQUEST = re.compile(r'(?:详细|展开|完整)(?:分析|解释|说明|报告|推导)')
 _NEGATED_SHORT = re.compile(r'(?:不要|别|不能|不必|不是|并非)(?:只|(?:给我?|用|写成|限制在)[一两二12]句)')
 _TRADEOFF_SUMMARY = re.compile(
@@ -27,6 +37,11 @@ def unquoted_request(text):
     return _QUOTED_REQUEST.sub(' ', split_report_quote(text)[2])
 
 
+def written_message_request(wording):
+    """Match an explicit composition command in the user's unquoted request."""
+    return _WRITE_MESSAGE.search(wording)
+
+
 def _short_request(text):
     wording = unquoted_request(text)
     wording = re.sub(r'(?:不用|无需|不必|不要|别)(?:再)?' + _EXPANDED_REQUEST.pattern, '', wording)
@@ -41,7 +56,9 @@ def requests_tradeoff_summary(text):
 def requests_short_answer(text):
     """Recognize an explicit request for short delivery in the user's own words."""
     wording = _short_request(text)
-    return bool(_BRIEF_REQUEST.search(wording) or _TRADEOFF_SUMMARY.search(wording) or _SHORT_PARAGRAPH.search(wording))
+    message = written_message_request(wording)
+    return bool(_BRIEF_REQUEST.search(wording) or _TRADEOFF_SUMMARY.search(wording)
+                or _SHORT_PARAGRAPH.search(wording) or message and message['unit'] in ('句', '小段'))
 
 
 def requests_short_paragraph(text):

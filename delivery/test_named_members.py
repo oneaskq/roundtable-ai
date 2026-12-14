@@ -177,6 +177,58 @@ class NamedMembersTests(TestCase):
         self.check_selected_member(alternate)
         self.assertEqual(self.task.goal, '比较两种方案')
 
+    def _ask_kimi(self, selection, recipient, *, followup=None):
+        if followup:
+            Message.objects.create(conversation=self.conversation, role='user', content=followup)
+            self.task = Task.objects.create(owner=self.conversation.owner, conversation=self.conversation,
+                                            goal=followup, status='waiting')
+        response = self.submit(expected_team=team_summary(self.team)['revision'],
+                               participant_ids=selection, direct_member_id=recipient, round_audience='member',
+                               discussion_mode='quick', expected_max_calls=1, client_request_id=str(uuid.uuid4()),
+                               expected_task=str(self.task.pk), expected_task_updated_at=self.task.updated_at.isoformat())
+        self.assertEqual(response.status_code, 202, response.content)
+        return self.task.runs.get()
+
+    def test_mention_during_a_single_call_keeps_the_model_already_chosen(self):
+        self.team['verifier'] = replace(self.team['challenger'], model='another-kimi-model')
+        first, second = self.ids[0], connection_revision(self.team['verifier'])
+        run = self._ask_kimi([first, second], second)
+        text = '@Kimi 请只改地点。'
+        note = self.client.post(self.base + '/team-messages',
+            {'run_id': str(run.pk), 'client_request_id': str(uuid.uuid4()), 'content': text},
+            content_type='application/json')
+        self.assertEqual(note.status_code, 201, note.content)
+        with patch('delivery.decision_team_engine.generate_reply', return_value='{"reply":"收到。"}') as call:
+            process_next_run()
+        self.assertEqual(call.call_count, 1)
+        self.assertEqual(call.call_args.kwargs['connection'].model, self.team['verifier'].model)
+        self.assertIn(text, call.call_args.args[0][0]['content'])
+        self.assertEqual(run.interjections.get().status, 'answered')
+
+    @patch('delivery.decision_team_engine.generate_reply', return_value='{"reply":"收到。"}')
+    def test_pending_mention_waits_for_its_variant_and_plain_notes_can_follow_a_change(self, call):
+        self.team['verifier'] = replace(self.team['challenger'], model='another-kimi-model')
+        first, second = self.ids[0], connection_revision(self.team['verifier'])
+        run = self._ask_kimi([first], first)
+        process_next_run()
+        named = run.interjections.create(target_provider='kimi', content='@Kimi 保留原句。',
+                                         client_request_id=uuid.uuid4(), public_order=run.next_public_order())
+        general = run.interjections.create(content='时间改成周二。', client_request_id=uuid.uuid4(),
+                                           public_order=run.next_public_order())
+        changed = self._ask_kimi([second], second, followup='换个说法。')
+        process_next_run()
+        self.assertNotIn(named.content, call.call_args.args[0][0]['content'])
+        self.assertIn(general.content, call.call_args.args[0][0]['content'])
+        self.assertEqual(changed.interjections.get().content, general.content)
+        named.refresh_from_db()
+        self.assertEqual(named.status, 'pending')
+        again = self._ask_kimi([second, first], first, followup='再问原来的型号。')
+        process_next_run()
+        self.assertEqual(call.call_count, 3)
+        self.assertEqual(call.call_args.kwargs['connection'].model, self.team['challenger'].model)
+        self.assertEqual(call.call_args.args[0][0]['content'].count(named.content), 1)
+        self.assertEqual(again.interjections.get().status, 'answered')
+
     def check_selected_member(self, alternate):
         selected_id = connection_revision(alternate)
         result = self.submit(direct_member_id=selected_id, round_audience='member',

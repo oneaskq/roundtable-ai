@@ -6,7 +6,7 @@ from django.db.models.fields.json import KeyTransform
 
 from workspace.models import Artifact, Message
 from .check_summaries import model_validation
-from .member_address import member_connection
+from .member_address import addressed_members, member_connection
 from .models import AgentStep, TeamInterjection, TeamRun
 from .provider import ProviderError
 from .published_reports import report_for_run
@@ -30,15 +30,26 @@ def _prior_notes(run):
 def _forward_pending(run, connections):
     """Carry interrupted turns into the next run that can answer them."""
     state = run.decision_state
-    for item in _prior_notes(run).filter(status='pending'):
+    pending = _prior_notes(run).filter(status='pending').annotate(
+        prior_participants=KeyTransform('participants', 'run__decision_state'),
+        prior_selected=KeyTransform('selected_members', 'run__decision_state'),
+        prior_direct=KeyTransform('direct_participant', 'run__decision_state'))
+    for item in pending:
         if item.target_provider:
             if state.get('direct_provider') and item.target_provider != state['direct_provider']:
                 continue
-            if 'selected_members' in state:
-                try:
-                    member_connection(connections, item.target_provider)
-                except ProviderError:
-                    continue  # Keep this note for a run with its intended recipient.
+            try:
+                recipient = member_connection(connections, item.target_provider, state.get('participants'),
+                                              direct_participant=state.get('direct_participant'))
+            except ProviderError:
+                continue  # No unambiguous recipient in this round.
+            # Participant IDs such as p1 are local to a run. Compare the
+            # provider and model, never a position in the new selection.
+            original = item.prior_participants or item.prior_selected
+            if original:
+                members = addressed_members(original, item.target_provider, item.prior_direct)
+                if {m.get('model') for m in members} != {recipient.model}:
+                    continue
         carried = TeamInterjection.objects.create(
             run=run, client_request_id=uuid.uuid4(), content=item.content,
             target_provider=item.target_provider, reply_to_step_id=item.reply_to_step_id,

@@ -51,6 +51,10 @@ test('single replies distinguish a saved note, a dispatched one and a correction
   run.status = 'completed';
   assert.equal(noteReceipt(run, 'answered', name), '已随本轮问题发给 Kimi');
   assert.equal(noteReceipt(run, 'pending', name), '本轮未处理，已留给下一轮');
+  run.decision.selected_members = [{provider:'kimi', model:'kimi-a'}];
+  assert.equal(noteReceipt(run, 'pending', name, 'kimi'), '本轮未处理，保留给 Kimi · kimi-a');
+  run.decision.selected_members.push({provider:'kimi', model:'kimi-b'});
+  assert.equal(noteReceipt(run, 'pending', name, 'kimi'), '本轮未处理，保留给 Kimi');
   assert.equal(noteReceipt(run, 'forwarded', name), '已转入后续提问');
   assert.equal(waiting(run, false, name).busy, false);
   run.decision = {recovery:{kind:'late_update'}};
