@@ -29,7 +29,7 @@ class QuickChatTests(TestCase):
         self.addCleanup(self.team_patch.stop)
         self.addCleanup(self.summary_patch.stop)
 
-    def start(self, content, *, calls=14, count=None, expected_status=202):
+    def start(self, content, *, calls=14, count=None, expected_status=202, **options):
         self.message.content = content
         self.message.save(update_fields=['content'])
         self.task.goal = content
@@ -41,17 +41,108 @@ class QuickChatTests(TestCase):
                 'expected_sources': sources_revision(SourceMaterial.objects.filter(conversation=self.conversation))}
         if count:
             body['participant_count'] = count
+        body.update(options)
         result = self.client.post(f'/api/conversations/{self.conversation.id}/collaborate',
                                   json.dumps(body), content_type='application/json')
         self.assertEqual(result.status_code, expected_status, result.content)
+        return result
+
+    @patch('delivery.decision_team_engine.generate_reply')
+    def test_long_history_rolls_back_before_billing_and_can_continue_with_the_current_question(self, generate):
+        for _ in range(3):
+            Message.objects.create(conversation=self.conversation, role='user', content='旧条件' * 3600)
+        self.message = Message.objects.create(conversation=self.conversation, role='user', content='新任务')
+        self.material('新材料每次640元。')
+        self.material('不发送的附件', included=False)
+        question = '@Kimi 这次材料的费用是多少？'
+        failure = self.start(question, calls=1, expected_status=409)
+        self.assertEqual(failure.json()['code'], 'history_too_long')
+        self.task.refresh_from_db()
+        self.assertEqual(self.task.status, 'waiting')
+        self.assertFalse(TeamRun.objects.exists())
+        self.assertFalse(AgentStep.objects.exists())
+        generate.assert_not_called()
+        generate.return_value = '{"reply":"640 元。"}'
+        self.start(question, calls=1, question_only=True, pause_memory=True, round_sources_only=True)
+        run = TeamRun.objects.get()
+        self.assertEqual(run.input_context, [{'role':'user','content':question}])
+        process_next_run()
+        run.refresh_from_db()
+        self.assertEqual((run.status, run.calls_used, generate.call_count), ('completed', 1, 1), run.error)
+        packet = generate.call_args.args[0][0]['content']
+        self.assertIn('新材料每次640元', packet)
+        self.assertTrue(json.loads(packet)['question_only'])
+        self.assertIn('仅带当前问题', generate.call_args.kwargs['system_instruction'])
+        self.assertNotIn('不发送的附件', packet)
+        self.assertNotIn('旧条件', packet)
+        self.assertTrue(run.decision_state['question_only'])
+        self.assertEqual(self.conversation.messages.filter(content__startswith='旧条件').count(), 3)
+
+    @patch('delivery.decision_team_engine.generate_reply')
+    def test_scoped_panel_uses_only_the_frozen_question_at_all_stages(self, generate):
+        self.message.content = '旧问题不应进入请求。'
+        self.message.save(update_fields=['content'])
+        Message.objects.create(conversation=self.conversation, role='assistant', content='旧答案也不能带入。')
+        self.message = Message.objects.create(conversation=self.conversation, role='user', content='新问题')
+
+        def respond(messages, **kwargs):
+            stage = AgentStep.objects.get(status='running').role
+            packet = json.loads(messages[0]['content'])
+            self.assertTrue(packet['question_only'], stage)
+            self.assertIn('仅带当前问题', kwargs['system_instruction'])
+            self.assertNotIn('旧问题', messages[0]['content'])
+            self.assertNotIn('旧答案', messages[0]['content'])
+            self.assertNotIn('preceding_public_reply', packet)
+            self.assertNotIn('followup_report', packet)
+            if stage == 'clarifier':
+                return json.dumps({'mode':'discussion','goal':'比较当前条件','questions':[]})
+            return json.dumps(fixture(stage), ensure_ascii=False)
+
+        generate.side_effect = respond
+        self.start('请比较当前两项方案的风险。', question_only=True, pause_memory=True, round_sources_only=True)
+        process_next_run()
+        run = self.task.runs.get()
+        self.assertEqual(run.status, 'completed', run.error)
+        self.assertGreater(generate.call_count, 3)
+
+    def test_shorter_history_requires_explicit_boolean_and_matching_memory_and_search_scope(self):
+        for choice in ({'question_only':'true'}, {'question_only':1}, {'question_only':None},
+                       {'question_only':True, 'pause_memory':True}, {'question_only':True, 'round_sources_only':True}):
+            self.start('千问呢？', calls=1, expected_status=400, **choice)
+        self.assertFalse(TeamRun.objects.exists())
+
+    @patch('delivery.decision_team_engine.generate_reply', return_value='{"reply":"收到。"}')
+    def test_current_question_does_not_retrieve_old_reports_or_consume_previous_pending_corrections(self, generate):
+        self.start('@Kimi 请把旧约定写成通知。', calls=1)
+        old = self.task.runs.get()
+        process_next_run()
+        note = old.interjections.create(client_request_id=uuid.uuid4(), public_order=old.next_public_order(),
+                                         content='旧的待办改到周一。')
+        self.message = Message.objects.create(conversation=self.conversation, role='user', content='新的问题')
+        self.task = Task.objects.create(owner=self.user, conversation=self.conversation, goal='新的问题', status='waiting')
+        self.start('@Kimi 改写这次通知。', calls=1, question_only=True, pause_memory=True, round_sources_only=True)
+        run = self.task.runs.get()
+        self.assertEqual(run.interjections.count(), 0)
+        process_next_run()
+        note.refresh_from_db()
+        self.assertEqual(note.status, 'pending')
+        packet = generate.call_args.args[0][0]['content']
+        self.assertNotIn('旧的待办', packet)
+        self.assertNotIn('旧约定', packet)
+        self.assertEqual(json.loads(packet)['conversation'], [{'role':'user', 'content':'@Kimi 改写这次通知。'}])
+        later = self.followup('@Kimi 接着处理上一次的补充。')
+        self.assertTrue(later.interjections.filter(content=note.content).exists())
 
     def test_address_syntax_is_narrow_and_group_requests_are_preserved(self):
         from .member_address import addressed_provider
-        for text, provider in [('千问呢？', 'qwen'), ('那 Kimi 呢', 'kimi'),
+        for text, provider in [('千问呢？', 'qwen'), ('那 Kimi 呢？', 'kimi'),
+                               ('DeepSeek，为什么？', 'deepseek'), ('千问：为何？', 'qwen'),
+                               ('Kimi，能帮我解释一下吗？','kimi'),
                                ('@DeepSeek 你怎么看？', 'deepseek'), ('Kimi，你觉得可行吗？', 'kimi')]:
             self.assertEqual(addressed_provider(text), provider, text)
         for text in ['千问的接口价格是多少', 'Kimi 和千问呢？', 'Kimi.ai 靠谱吗', 'https://example.org/@Kimi',
-                     'a@kimi.example', '@Kimi 请整个团队一起分析', '@Kimi @千问 你们怎么看', '资料里写着千问呢']:
+                     'a@kimi.example', 'DeepSeek为什么比Kimi快？', '@Kimi，千问请一起回答',
+                     '@Kimi 请整个团队一起分析', '@Kimi @千问 你们怎么看', '资料里写着千问呢']:
             self.assertEqual(addressed_provider(text), '', text)
 
     @patch('delivery.decision_team_engine.generate_reply')
@@ -450,6 +541,104 @@ class QuickChatTests(TestCase):
         self.assertEqual(run.steps.filter(role__startswith='analysis_', status='completed').count(), 3)
         self.assertEqual(run.decision_state['brief_draft']['goal'], text)
         self.assertNotIn('随便选一个', Message.objects.get(conversation=self.conversation, role='assistant').content)
+
+    def material(self, content, *, included=True):
+        SourceMaterial.objects.create(owner=self.user, conversation=self.conversation, kind='file',
+            name='本轮说明', media_type='text/plain', content=content, byte_size=len(content.encode()),
+            sha256=hashlib.sha256(content.encode()).hexdigest(), included=included, metadata={})
+
+    @patch('delivery.decision_team_engine.generate_reply')
+    def test_local_replacement_preserves_punctuation_and_time_across_two_models(self, generate):
+        from .run_presentation import serialize_run
+        from .published_reports import report_for_run
+        original = '各位书友，读书会改至周二下午三点，\n地点为青禾书屋。'
+        target = original.replace('青禾书屋', '青禾书屋二楼')
+        generate.side_effect = [
+            json.dumps({'reply':'可直接转发。','sendable_text':original}),
+            json.dumps({'reply':'已修改。','sendable_text':target.replace('周二', '周一').replace('，\n', '，')}),
+            '{"reply":"收到了。"}',
+        ]
+        self.start('@Kimi 写一条能直接发给书友的群通知。地点青禾书屋，周二下午三点。', calls=1)
+        process_next_run()
+        second = self.followup('@DeepSeek 只把刚才通知里的青禾书屋改成青禾书屋二楼，保留其他文字。')
+        process_next_run()
+        second.refresh_from_db()
+        self.assertEqual((second.status, second.calls_used, generate.call_count), ('completed', 1, 2), second.error)
+        row, = serialize_run(second)['discussion']
+        self.assertEqual(row['sendable_text'], target)
+        self.assertIn('系统逐字替换', row['full_text'])
+        self.assertEqual(row['draft_change'], {'start':original.index('青禾书屋'),'before':'青禾书屋','after':'青禾书屋二楼'})
+        self.assertNotIn('周一', row['full_text'])
+        saved = Message.objects.get(id=second.decision_state['result_message_id'])
+        public = report_for_run(saved.content, second)
+        self.assertEqual(public.count(target), 1)
+        self.assertEqual(json.loads(generate.call_args.args[0][0]['content'])['exact_edit']['old'], '青禾书屋')
+        self.followup('@千问 请解释刚才的修改。')
+        process_next_run()
+        next_input = json.loads(generate.call_args.args[0][0]['content'])['conversation']
+        self.assertEqual(next_input[-2]['content'], public)
+        self.assertNotIn('周一', next_input[-2]['content'])
+        self.assertEqual(generate.call_count, 3)
+
+    @patch('delivery.decision_team_engine.generate_reply')
+    def test_direct_material_is_sent_once_and_bound_to_the_real_source_snapshot(self, generate):
+        from .run_presentation import serialize_run
+        self.material('附注中有特殊说明。\n工作日每小时120元，周末另计。')
+        self.material('未勾选的机密材料', included=False)
+        generate.return_value = json.dumps({'reply': '工作日每小时120元。[S1]',
+            'source_quotes': [{'source': 'S1', 'quote':'工作日每小时120元', 'name':'模型伪造资料名'}]}, ensure_ascii=False)
+        self.start('@Kimi 资料里工作日的价格是多少？', calls=1)
+        process_next_run()
+        run = TeamRun.objects.get()
+        self.assertEqual((run.status, run.calls_used, generate.call_count), ('completed', 1, 1), run.error)
+        request = generate.call_args.args[0][0]['content']
+        packet = json.loads(request)
+        self.assertEqual(request.count('附注中有特殊说明'), 1)
+        self.assertNotIn('未勾选的机密材料', request)
+        self.assertNotIn('附注中有特殊说明', str(packet['conversation']))
+        self.assertEqual(packet['sources'][0]['reference'], 'S1')
+        self.assertNotIn('source_quotes', json.loads(run.steps.get().output))
+        presented = serialize_run(run)
+        self.assertNotIn('模型伪造资料名', str(presented))
+        row, = presented['discussion'][0]['source_quotes']
+        self.assertEqual((row['name'], row['excerpt'], row['line']), ('本轮说明', '工作日每小时120元', 2))
+        self.assertNotIn('sources', run.decision_state)
+        self.assertNotIn('_direct_references', presented['decision'])
+
+    @patch('delivery.decision_team_engine.generate_reply')
+    def test_requested_quote_missing_in_a_positive_answer_is_disclosed_even_without_an_id(self, generate):
+        from .run_presentation import serialize_run
+        self.material('工作日每小时120元，周末另计。')
+        generate.return_value = json.dumps({'reply':'票价是20元。','sendable_text':'工作日按20元结算。'}, ensure_ascii=False)
+        self.start('@Kimi 工作日的价格是多少？请附上出处，替我拟一条给客户的消息。', calls=1)
+        process_next_run()
+        run = TeamRun.objects.get()
+        self.assertEqual((run.status, run.calls_used, generate.call_count), ('completed', 1, 1), run.error)
+        self.assertTrue(json.loads(generate.call_args.args[0][0]['content'])['needs_quote'])
+        self.assertIn('明确要求出处', generate.call_args.kwargs['system_instruction'])
+        row, = serialize_run(run)['discussion']
+        self.assertIn('没有可定位的原文', row['source_warning'])
+        self.assertIn(row['source_warning'], row['full_text'])
+        self.assertIn(row['source_warning'], Message.objects.get(role='assistant').content)
+        self.assertNotIn('sendable_text', json.loads(run.steps.get().output))
+
+    @patch('delivery.decision_team_engine.generate_reply')
+    def test_an_unmatched_direct_quote_cannot_support_a_copyable_draft(self, generate):
+        from .run_presentation import serialize_run
+        self.material('本周价格为120元。')
+        generate.return_value = json.dumps({'reply': '本周20元。[S1]', 'sendable_text': '本周价格20元。',
+            'source_quotes': [{'source': 'S1', 'quote':'20元'}]}, ensure_ascii=False)
+        self.start('@Kimi 给我一句可直接发给同事的报价。', calls=1)
+        process_next_run()
+        run = TeamRun.objects.get()
+        self.assertEqual(run.status, 'completed', run.error)
+        row, = serialize_run(run)['discussion']
+        self.assertNotIn('source_quotes', row)
+        self.assertNotIn('sendable_text', row)
+        self.assertNotIn('sendable_text', json.loads(run.steps.get().output))
+        self.assertIn('逐字匹配', row['source_warning'])
+        self.assertIn(row['source_warning'], row['full_text'])
+        self.assertIn(row['source_warning'], Message.objects.get(role='assistant').content)
 
     @patch('delivery.decision_team_engine.generate_reply')
     def test_attached_source_prevents_quick_bypass(self, generate):

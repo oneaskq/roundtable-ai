@@ -254,6 +254,32 @@ class DecisionEngineTests(TestCase):
             self.assertNotIn(old_reply, json.dumps(self.packets[stage], ensure_ascii=False))
 
     @patch('delivery.decision_team_engine.generate_reply')
+    def test_one_previous_option_reaches_the_panel_without_the_prior_preference_or_an_invented_goal(self, generate):
+        self.context = [{'role':'user', 'content':'给我两个低成本改造方案。'},
+                        {'role':'assistant', 'content':'Kimi：1. 直接替换：价格低得惊人。\n2. **双轨试点**：一定不会失败。'},
+                        {'role':'user', 'content':'第二个有什么风险？'}]
+        self.state['discussion_mode'] = 'roundtable'
+        generate.side_effect = self.generator
+        self.prepared()
+        self.state['brief_user_confirmed'] = False
+        self.state['brief']['goal'] = '误读为直接替换'
+        run_decision(self.context, self.connections, self.state, self.before, self.after, lambda _: None)
+        for stage in ('analysis_p1', 'analysis_p2', 'analysis_p3', 'synthesizer'):
+            packet = self.packets[stage]
+            self.assertEqual(packet['brief']['previous_item'], {'position':2,'label':'双轨试点'}, stage)
+            self.assertNotIn('unconfirmed_reference', packet['brief'])
+            self.assertNotIn('一定不会失败', json.dumps(packet, ensure_ascii=False))
+            self.assertNotIn('双轨试点', json.dumps(packet.get('sources'), ensure_ascii=False))
+
+    @patch('delivery.decision_team_engine.generate_reply')
+    def test_changing_the_topic_does_not_prime_the_clarifier_with_an_old_reply(self, generate):
+        self.context.append({'role':'user', 'content':'换个话题，帮我比较两款租车方案。'})
+        generate.side_effect = self.generator
+        self.prepared()
+        self.assertNotIn('preceding_public_reply', self.packets['clarifier'])
+        self.assertNotIn('_resolves_reference', self.state)
+
+    @patch('delivery.decision_team_engine.generate_reply')
     def test_interjection_can_be_cited_as_user_statement_in_later_review(self, generate):
         def generated(messages, **kwargs):
             packet = json.loads(messages[0]['content'])

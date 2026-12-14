@@ -299,6 +299,66 @@ class TotalTests(SimpleTestCase):
 
 
 class PublicationTests(SimpleTestCase):
+    def test_releasing_a_requirement_preserves_advice_draft_and_history(self):
+        goal = '我们14人，甲限12人，必须同场。'
+        proposal = {'recommendation': '建议选甲，分两场，每场7人。', 'sendable_text': '想预订甲场地，分两场，每场7人。'}
+        run = SimpleNamespace(task=SimpleNamespace(goal=goal), decision_state={'summary': proposal}, source_snapshot=[])
+        for update in ('不需要同场', '不再要求同场', '无需同场', '可以分场', '不用同场', '我们不必同场了。',
+                       '更正，我们不再需要全部同场。', '现在允许分场', '不强制同场。'):
+            with self.subTest(update=update):
+                result = proposal.copy()
+                self.assertFalse(DecisionCheck([goal, update], {}).prepare_summary(result))
+                self.assertEqual(result, proposal)
+                self.assertEqual(display_summary(run, [(update, '')]), proposal)
+                self.assertTrue(DecisionCheck([goal, update, '又改回必须同场。'], {}).issue('建议选甲。'))
+
+    def test_split_prohibitions_and_what_ifs_do_not_invert_constraints(self):
+        fact = '我们14人，甲场地只能容纳12人。'
+        for rule in ('不能分场', '不可以分场', '不可分场', '不允许分场', '禁止分场', '不得分场', '必须同场'):
+            for hypothetical in ('', '如果可以分场就好了。', '可以分场吗？', '他认为“可以分场”。',
+                                 '原先可以分场。', '能否不需要同场？', '假设预算改变，可以分场。',
+                                 '可以分场的话该选谁？', '听说现在可以分场。', '如果不需要同场呢？'):
+                with self.subTest(rule=rule, hypothetical=hypothetical):
+                    check = DecisionCheck([fact, rule, hypothetical], {})
+                    self.assertIn('少2个座位', check.issue('建议选甲。'))
+        for clause in ('“必须同场”是另一组的要求。', '如果不能分场，选谁？', '需要同场吗？', '假如大家都要同场。'):
+            self.assertFalse(DecisionCheck([fact, clause], {}).issue('建议选甲。'), clause)
+        self.assertTrue(DecisionCheck(['我们14人不能分场，甲限12人。'], {}).issue('建议选甲。'))
+
+    def test_current_numbers_are_not_replaced_by_a_hypothetical_or_a_different_scope(self):
+        original = '我们14人，甲限12人，必须同场，预算300元。'
+        for update in (
+            '如果改成周五，我们12人，预算200元，可以分场。', '假如甲限20人，预算200元，能选谁？',
+            '之前我们12人，预算200元。', '听说甲限20人，现在我们14人。', '我们12人可以分场吗？',
+            '甲现在12人，乙现在13人。', '人均预算200元。每场预算200元。', '甲限14人还是12人？',
+            '甲容纳人数为12人。', '我们12人左右。预算200元到400元。', '预算200元或300元。',
+            '不需要同场了，但不能分场。', '其他人说“我们12人，预算200元，可以分场”。',
+        ):
+            with self.subTest(update=update):
+                check = DecisionCheck([original, update], {})
+                self.assertEqual(check.counts[-1], 14)
+                self.assertEqual(check.budgets[-1], 300)
+                self.assertIn('少2个座位', check.issue('建议选甲。'))
+
+    def test_explicit_corrections_replace_only_the_corresponding_constraint(self):
+        base = '我们14人，甲限12人，必须同场，预算300元。'
+        for update in ('人数更正为12人。', '人数从14人改为12人。', '现在一共12个人。', '总共12人。'):
+            with self.subTest(update=update):
+                check = DecisionCheck([base, update], {})
+                self.assertEqual(check.counts[-1], 12)
+                self.assertFalse(check.issue('建议选甲。'))
+                self.assertIn('人数已更新为12人', check.issue('我们14人，建议选乙。'))
+        for update in ('甲的容量改为16人。', '甲容量从12人改为14人。', '之前必须同场，现在可以分场。', '更正：无需在同一场地。'):
+            with self.subTest(update=update):
+                check = DecisionCheck([base, update], {})
+                self.assertEqual(check.counts[-1], 14)
+                self.assertFalse(check.issue('建议选甲。'))
+        check = DecisionCheck([base, '总预算从300元调整到250元。'], {})
+        self.assertTrue(check.issue('预算300元，足够。'))
+        self.assertFalse(check.issue('人均预算300元。'))
+        self.assertTrue(DecisionCheck(['14人不能分场，甲限12人。'], {}).issue('选甲。'))
+        self.assertTrue(DecisionCheck(['我们14个人必须在同一个会场，甲限12人。'], {}).issue('选甲。'))
+
     def test_the_latest_constraint_survives_unrelated_updates_and_quoted_history(self):
         check = DecisionCheck([GOAL, UPDATE, '预算改为250元。“现在12人”是之前的情况。'], {})
         for line in (WRONG, '建议预订甲场地。', '建议选甲。', DRAFT, '预算200元。'):

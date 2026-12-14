@@ -163,10 +163,10 @@
     return copy;
   }
 
-  function codeBlock(source, language) {
+  function codeBlock(source, language, copyLabel = "复制代码") {
     const block = node("section", "message-code-block");
     const header = node("div", "message-code-header");
-    const copy = copyButton(source, "复制代码", "message-code-copy");
+    const copy = copyButton(source, copyLabel, "message-code-copy");
     const label = language.trim().split(/\s+/)[0].slice(0, 40) || "代码";
     header.append(node("span", "message-code-language", label), copy);
     const pre = node("pre");
@@ -267,7 +267,8 @@
         const parts = key.replace(/\r\n?/g, "\n").split("\n");
         const id = row.section + "\n" + parts[0];
         if (!references.has(id)) references.set(id, []);
-        references.get(id).push({section:row.section, basisKind:row.basis_kind, line:row.line, entries, suffix, parts});
+        references.get(id).push({section:row.section, basisKind:row.basis_kind, line:row.line, entries, suffix, parts,
+          change:row.accepted_change});
       }
     }
     return references;
@@ -447,7 +448,7 @@
     return detail;
   }
 
-  function checkPreview(checks, add) {
+  function checkPreview(checks, add, highlight = false) {
     if (!checks) return;
     const {changes = [], missing = [], premises = [], coverage = [], shared = []} = checks;
     // Use only the server's matched note and author's original claim. Model
@@ -488,17 +489,35 @@
       const gaps = coverage.filter(row => row.missing.length).map(row => row.number);
       if (gaps.length) label.unshift("第 " + gaps.join("、") + " 条补充缺少部分复评");
       else if (missing.length) label.push(missing.join("、") + " 未记录复评");
-      add("补充后的复评", disclosure(label.join(" · "), group));
+      // Never infer that the final decision changed from a vote, or from free
+      // text. Only highlight a member's recorded revision tied to the last note.
+      const latest = Math.max(0, ...[...changes, ...coverage].map(row => row.number || 0));
+      const current = highlight && latest ? changes.filter(item => item.number === latest &&
+        item.note && item.by && item.reason) : [];
+      const focus = current.find(item => item.decision === "revise") || current.find(item => item.decision === "open");
+      if (focus) {
+        const value = node("div", "report-revision");
+        const who = focus.by + (focus.decision === "revise" ? " 修正了判断" : " 暂时无法确定");
+        const summary = gaps.length || missing.length ? label.join(" · ") : "对照你的补充与成员原判断";
+        value.append(node("div", "report-revision-text", who + " · " + focus.reason), disclosure(summary, group));
+        add("补充后的复评", value);
+      } else {
+        add("补充后的复评", disclosure(label.join(" · "), group));
+      }
     }
     if (shared.length) {
       const group = document.createDocumentFragment();
-      for (const check of shared) {
+      for (const [index, check] of shared.entries()) {
         const item = node("div", "report-check-item");
         item.append(node("div", "", "另一种可能 · " + check.alternative),
           node("div", "", "如何验证 · " + check.test), node("div", "", "会改变什么 · " + check.effect),
           node("div", "report-check-original", check.by + " 的判断 · " + check.own_claim),
           node("div", "report-check-original", check.about + " 的判断 · " + check.peer_claim));
-        group.append(disclosure(check.by + " 提出 · " + check.premise, item));
+        const detail = disclosure(check.by + " 提出 · " + check.premise, item);
+        group.append(detail);
+        if (highlight && index === 0 && check.test) {
+          group.append(node("div", "report-test-teaser", "可先验证 · " + check.test));
+        }
       }
       add("可能的盲区", group);
     }
@@ -520,6 +539,43 @@
     return card;
   }
 
+  function showDraftChange(container, item) {
+    const {start, before, after} = item.draft_change || {};
+    if (!Number.isInteger(start) || start < 0 || typeof before !== "string" || !before ||
+        typeof after !== "string" || !after || before === after || before.length > 140 || after.length > 140) return;
+    const text = container.querySelector(".sendable-draft .sendable-text");
+    if (!text || text.textContent !== item.sendable_text) return;
+    const chars = Array.from(text.textContent);
+    const next = Array.from(after);
+    if (chars.slice(start, start + next.length).join("") !== after) return;
+    // Mark just the changed part of a longer name. Keep combined emoji and
+    // combining characters intact by comparing complete graphemes.
+    let left = start, right = start + next.length;
+    if (typeof Intl.Segmenter === "function") {
+      const segments = new Intl.Segmenter(undefined, {granularity:"grapheme"});
+      const split = value => Array.from(segments.segment(value), part => part.segment);
+      const a = split(before), b = split(after);
+      let from = 0, end = 0;
+      while (from < a.length && from < b.length && a[from] === b[from]) ++from;
+      while (end < a.length - from && end < b.length - from && a.at(-1-end) === b.at(-1-end)) ++end;
+      if (from + end < b.length) {
+        left += Array.from(b.slice(0, from).join("")).length;
+        right -= Array.from(b.slice(b.length-end).join("")).length;
+      }
+    }
+    text.replaceChildren(document.createTextNode(chars.slice(0,left).join("")),
+      node("mark", "draft-change", chars.slice(left,right).join("")),
+      document.createTextNode(chars.slice(right).join("")));
+    const detail = node("details", "draft-comparison");
+    detail.dataset.analysisKey = item.id + "/edit";
+    const diff = node("div");
+    for (const [label, value] of [["原文",before],["改为",after]]) {
+      diff.append(node("small","",label),node("span","",value));
+    }
+    detail.append(node("summary","","对照改动"),diff);
+    text.parentNode.append(detail);
+  }
+
   function withoutTrailingDraft(text, draft) {
     if (!draft || !text) return text;
     const end = text.trimEnd();
@@ -528,6 +584,30 @@
     const before = end.slice(0, end.length - suffix.length);
     // Remove only an introduction immediately preceding this exact, server-checked draft.
     return before.replace(/(?:可(?:以)?(?:原样发送|直接发送|单独复制这(?:一)?行)|(?:可以|你可以|直接)(?:这样|这么)问)[：:]\s*$/u, "").trimEnd();
+  }
+
+  function acceptedPreview(row) {
+    const change = row.change;
+    const author = change.authors.join("、"), reviewer = change.reviewers.join("、");
+    const result = node("div", "accepted-change");
+    const primary = row.entries[0];
+    if (primary.type === "calculation") {
+      const expression = primary.expression.replace(/\*/g, " × ").replace(/\//g, " ÷ ").replace(/ +/g, " ");
+      result.append(node("strong", "accepted-math", expression + " = " + primary.result),
+        node("div", "accepted-scope", primary.scope));
+    } else {
+      result.append(node("div", "", change.objection));
+    }
+    const details = disclosure(author + " 已接受核验意见",
+      node("div", "report-check-original", "原主张 · " + change.original),
+      node("div", "", reviewer + " · " + change.objection),
+      node("div", "", author + " · " + change.response));
+    if (primary.type === "calculation")
+      details.append(node("small", "report-check-note", "系统核对了算式。输入数字和适用范围仍需对照原始资料。"));
+    details.append(...row.entries.slice(1).map(entry => sourceDetail(entry)));
+    result.append(details);
+    if (primary.type !== "calculation") result.append(sourceDetail(primary));
+    return result;
   }
 
   function reportPreview(decision, cited, draft, compact) {
@@ -541,35 +621,62 @@
     const checks = decision.discussion_checks;
     const explicit = ["roundtable", "deep"].includes(decision.discussion_mode);
     if (!explicit) checkPreview(checks, add);
-    const firstText = items => Array.isArray(items) && items.find(item => typeof item === "string" && item.trim());
+    // A repeated line should not displace a distinct condition or action.
+    // Compare whole text only. Keep near-matches, qualifiers and contradictory
+    // numbers, and retain every original line in the full report.
+    const shown = new Set(explicit ? [decision.summary.recommendation.trim()] : []);
+    const firstText = (items, stripDraft = false) => {
+      for (const item of Array.isArray(items) ? items : []) {
+        if (typeof item !== "string") continue;
+        const text = (stripDraft ? withoutTrailingDraft(item, draft) : item).trim();
+        if (!text || shown.has(text)) continue;
+        if (explicit) shown.add(text);
+        return text;
+      }
+      return "";
+    };
     const condition = firstText(decision.summary.conditions);
-    const next = withoutTrailingDraft(firstText(decision.summary.next_steps), draft);
+    const next = firstText(decision.summary.next_steps, true);
     if (!explicit && condition && !compact) add("成立条件", blocks(condition.split("\n")));
     if (!explicit && next && !compact) add("下一步", blocks(next.split("\n")));
     // Use an actual matched report citation. A member's stance alone provides no source link.
     // A matched excerpt attached only to a peer review may have been
     // superseded by a correction. It is still accessible in the full report.
     const basisRows = explicit ? cited.filter(row => row.section === "主要依据") : cited;
+    const conflict = basisRows.find(row => row.basisKind === "conflict");
+    // A correction is tied to the exact rendered finding, matching evidence
+    // and the original author's response. Keep uncertain or older cases in
+    // the full record, without promoting them to a current recommendation.
+    const accepted = explicit && !compact && !conflict && !decision.user_updates_during_discussion &&
+      !decision.last_update && cited.find(row => row.change?.authors?.length && row.change.reviewers?.length &&
+        row.change.original && row.change.objection && row.change.response);
+    if (accepted) add("成员更正", acceptedPreview(accepted));
+    const actions = () => {
+      if (!explicit || compact) return;
+      if (decision.summary.priority_quote && !decision.user_updates_during_discussion)
+        add("你补充的偏好", node("div", "", decision.summary.priority_quote));
+      if (condition) add("成立条件", blocks(condition.split("\n")));
+      if (next) add("下一步", blocks(next.split("\n")));
+      const gap = firstText(decision.summary.unknowns);
+      if (gap) add("尚待核实", node("div", "", gap));
+    };
+    if (!conflict) actions();
     if (basisRows.length) {
-      const first = basisRows.find(row => row.basisKind === "conflict")
-        || basisRows.find(row => row.basisKind === "correction") || basisRows[0];
+      const first = conflict || basisRows.find(row => row.basisKind === "correction") || basisRows[0];
       const evidence = node("div");
       appendInline(evidence, first.line);
       evidence.append(...first.entries.map(entry => sourceDetail(entry)));
       add(first.basisKind === "conflict" ? "依据有冲突" : "报告依据", evidence);
-    } else if (explicit && !compact) {
-      const basis = decision.summary.basis?.find(item => item.text && item.text !== decision.summary.recommendation);
+    } else if (explicit && !compact && !accepted) {
+      const basis = decision.summary.basis?.find(item => typeof item.text === "string" &&
+        item.text.trim() && !shown.has(item.text.trim()));
       if (basis) {
         const label = ({inference:"模型推断", user_stated:"你提供的信息"})[basis.status] || "待核实的依据";
         add(label, node("div", "", basis.text));
       }
     }
-    if (explicit) {
-      checkPreview(checks, add);
-      const gap = firstText(decision.summary.unknowns);
-      if (gap && !compact && gap !== condition && gap !== next) add("尚待核实", node("div", "", gap));
-      if (condition && !compact) add("成立条件", blocks(condition.split("\n")));
-    }
+    if (conflict) actions();
+    if (explicit) checkPreview(checks, add, !compact);
     if (decision.participants?.length && Array.isArray(decision.final_opinions)) {
       const current = decision.final_opinions.filter(opinion => opinion.subject && opinion.reason &&
         decision.participants.some(person => person.id === opinion.participant));
@@ -581,11 +688,75 @@
         add("成员意见", compact || checks || explicit ? disclosure("查看立场和理由", opinions) : opinions);
       }
     }
-    if (explicit && next && !compact) add("下一步", blocks(next.split("\n")));
     return preview;
   }
 
+  function linkDirectSources(body, references) {
+    const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+    const rows = [];
+    while (walker.nextNode()) {
+      const text = walker.currentNode;
+      if (!/[\[【]s\d/i.test(text.data) ||
+          text.parentElement?.closest("code, pre, button, a, blockquote, details, .sendable-draft")) continue;
+      rows.push(text);
+    }
+    for (const row of rows) {
+      const pieces = [];
+      let start = 0;
+      for (const match of row.data.matchAll(/\[(S[1-9]\d?)\]|【(S[1-9]\d?)】/gi)) {
+        const ref = (match[1] || match[2]).toUpperCase();
+        const targets = references.get(ref);
+        if (!targets) continue;
+        const text = row.data.slice(start, match.index);
+        const tail = text.match(/[\p{Script=Han}]{1,4}[，。！？,.!?]?\s*$/u)?.[0] || "";
+        pieces.push(document.createTextNode(text.slice(0, text.length - tail.length)));
+        const group = node("span", "direct-reference-group", tail);
+        const button = node("button", "direct-reference", ref);
+        button.type = "button";
+        button.title = "查看原文 " + ref;
+        button.setAttribute("aria-label", button.title);
+        button.setAttribute("aria-controls", targets.map(detail => detail.id).join(" "));
+        button.addEventListener("click", () => {
+          for (const target of targets) target.open = true;
+          targets[0].querySelector("summary").focus({preventScroll: true});
+          targets[0].scrollIntoView({block: "nearest"});
+        });
+        group.append(button);
+        pieces.push(group);
+        start = match.index + match[0].length;
+      }
+      if (pieces.length) row.replaceWith(...pieces, document.createTextNode(row.data.slice(start)));
+    }
+  }
+
+  function directSources(item, body = null) {
+    const result = document.createDocumentFragment();
+    if (item.source_warning) result.append(node("p", "direct-source-warning", item.source_warning));
+    const rows = Array.isArray(item.source_quotes) ? item.source_quotes : [];
+    const references = new Map();
+    for (const [index, row] of rows.entries()) {
+      if (!/^S[1-9]\d?$/.test(row?.source) || typeof row.excerpt !== "string" || !row.excerpt.trim() ||
+          !Number.isInteger(row.line) || row.line < 1 || !row.name) continue;
+      const detail = node("details", "report-evidence direct-source");
+      detail.setAttribute("data-analysis-key", item.id + "/quote/" + index);
+      detail.id = "direct-source-" + item.id + "-" + index;
+      if (!references.has(row.source)) references.set(row.source, []);
+      references.get(row.source).push(detail);
+      const quote = node("blockquote");
+      quote.append(document.createTextNode(row.prefix || ""), node("mark", "", row.excerpt),
+        document.createTextNode(row.suffix || ""));
+      detail.append(node("summary", "", "原文 " + row.source + " · " + row.name + " · 第 " + row.line + " 行"), quote);
+      if (row.extraction_note) detail.append(node("p", "", row.extraction_note));
+      detail.append(node("small", "", "已匹配原文，含义请结合上下文判断。"));
+      result.append(detail);
+    }
+    if (body && references.size) linkDirectSources(body, references);
+    return result;
+  }
+
   window.RoundtableMessage = Object.freeze({
+    directSources, showDraftChange,
+    literalJSON(text) { return codeBlock(String(text), "JSON", "复制 JSON"); },
     shortReply(text, draft, detailKey) {
       const result = document.createDocumentFragment();
       result.append(draftCard(draft));
@@ -605,11 +776,16 @@
       if (!decision || !ids?.length) return [];
       return resolveEvidence(evidenceIndex(decision), ids).map(entry => sourceDetail(entry, true));
     },
-    render(text, decision = null, expanded = false, sendableText = decision?.sendable_text) {
+    render(text, decision = null, expanded = false, sendableText = decision?.sendable_text,
+           chart = decision?.answer_chart, key = decision?.result_message_id) {
       const source = String(text ?? "").replace(/\r\n?/g, "\n");
       const draft = typeof sendableText === "string" && sendableText.trim() ? sendableText : "";
       const references = decision ? reportSources(decision) : null;
       const recommendation = decision?.summary?.recommendation;
+      const formatAnswer = value => {
+        const plain = part => blocks(part.split("\n"), 0, references);
+        return (!draft && chart && window.RoundtableCharts?.render(value, chart, plain, key)) || plain(value);
+      };
       if (typeof recommendation === "string" && recommendation.trim()) {
         const advice = recommendation.replace(/\r\n?/g, "\n").trim();
         const lead = "## 当前建议与条件\n" + advice;
@@ -627,9 +803,13 @@
             return legacy;
           }
           const draftFirst = Boolean(draft && decision.draft_first);
-          const result = draftFirst ? document.createDocumentFragment() : blocks(withoutTrailingDraft(advice, draft).split("\n"));
+          const result = draftFirst ? document.createDocumentFragment() : formatAnswer(withoutTrailingDraft(advice, draft));
           if (draft) result.append(draftCard(draft, decision.draft_from));
           else if (decision.short_delivery) result.append(copyButton(advice, "复制结论", "sendable-copy"));
+          if (!draft && !decision.short_delivery && decision.option_comparison) {
+            const comparison = window.RoundtableCharts?.comparison?.(decision, remainder);
+            if (comparison) result.append(comparison);
+          }
           const cited = [];
           const full = blocks((draftFirst ? source : remainder).split("\n"), 0, references, cited);
           const opinions = decision.final_opinions || [];
@@ -651,7 +831,9 @@
           return result;
         }
       }
-      const result = blocks(withoutTrailingDraft(source, draft).split("\n"), 0, references);
+      // A report with a stale summary must not place a chart over unrelated text.
+      const result = recommendation ? blocks(withoutTrailingDraft(source, draft).split("\n"), 0, references) :
+        formatAnswer(withoutTrailingDraft(source, draft));
       if (draft) result.append(draftCard(draft));
       return result;
     },

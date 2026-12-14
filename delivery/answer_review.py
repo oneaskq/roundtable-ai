@@ -1,4 +1,5 @@
 """Resolve an explicitly selected public answer, separately from instructions and evidence."""
+import re
 from uuid import UUID
 
 from workspace.models import Message
@@ -73,6 +74,71 @@ def validate_target(conversation, target, content):
         raise ReviewError('这个对话已有程序验收用例。请在新对话里粘贴要审查的文字。')
 
 
+def bind_review_span(value, target):
+    """Keep a verified location, never a second copy of the untrusted excerpt.
+
+    This optional locator is separate from claims, sources and evidence. A
+    quotation is not an assertion by the member. Check every other field as
+    usual, including their recommendation and sendable wording.
+    """
+    from .source_quotes import locate_quote
+
+    value.pop('_review_span', None)
+    quote = value.pop('review_quote', None)
+    if quote is None or quote == '':
+        return
+    text = target.get('untrusted_text') if isinstance(target, dict) else None
+    if isinstance(quote, str):
+        quote = quote.strip()
+        if 4 <= len(quote) <= 240 and re.search(r'\w', quote):
+            match = locate_quote(text, quote)
+            if (match and not match.lost_qualifier
+                    and text.find(quote) == text.rfind(quote)):
+                value['_review_span'] = {'start': match.start, 'end': match.end}
+                return
+    value['_review_span'] = {'unmatched': True}
+
+
+def review_passage(state, role, value):
+    """Only disclose positions in the saved question that owns this review."""
+    if role.startswith('analysis_'):
+        return _bound_passage(state, value)
+    return None
+
+
+def _bound_passage(state, value):
+    review = state.get('answer_review')
+    if not (isinstance(review, dict) and review.get('question_id')
+            and isinstance(value, dict) and isinstance(value.get('_review_span'), dict)):
+        return None
+    span = value['_review_span']
+    if span.get('unmatched') is True:
+        return {'unmatched': True}
+    start, end = span.get('start'), span.get('end')
+    if (type(start) is int and type(end) is int and 0 <= start < end <= MAX_INTERNAL
+            and 4 <= end - start <= 240):
+        return {'question_id': review['question_id'], 'start': start, 'end': end}
+    return None
+
+
+def append_review_context(state, value):
+    """A report may point back to its original, never treat it as a source."""
+    from .review_calculations import review_calculations, review_calculation_line
+
+    review = state['answer_review']
+    original = state['_answer_for_review']['untrusted_text']
+    if (passage := _bound_passage(state, value)) and not passage.get('unmatched'):
+        state['review_passage'] = passage
+    # Do not trust arithmetic, labels, coordinates or verdicts supplied by
+    # any model. Compute only from the original immutable, authorised text.
+    if checks := review_calculations(original):
+        state['review_arithmetic'] = [
+            {'line':review_calculation_line(row), 'question_id':review['question_id'],
+             'formula':f'{row["rate"]} × {row["count"]} = {row["calculated"]}',
+             'start':row['start'], 'end':row['end']} for row in checks
+        ]
+
+
 def review_question(task):
     """A later ordinary user turn cancels the binding, even in a reused waiting task."""
     if not task or not task.goal.startswith(QUESTION):
@@ -93,3 +159,27 @@ def bind_review(state, message):
     state['_answer_for_review'] = {'origin': target['kind'], 'untrusted_text': target['text']}
     state['pause_memory'] = True
     state['round_sources_only'] = True
+
+
+def review_is_current(run):
+    """A review's confirmed user turn takes the place of the clarifier step.
+
+    Check the saved selection at both consent and claim time. A different
+    message with the same question must not inherit approval or a checkpoint.
+    """
+    state = run.decision_state
+    if (run.workflow != 'decision_v1' or run.delivery_mode != 'text'
+            or state.get('discussion_mode') != 'deep' or state.get('direct_provider')
+            or state.get('pause_memory') is not True or state.get('round_sources_only') is not True
+            or state.get('public_search_query') or state.get('followup_report')
+            or not isinstance(state.get('participants'), list) or len(state['participants']) not in (2, 3)):
+        return False
+    message = review_question(run.task)
+    if not message or not isinstance(message.review_target, dict):
+        return False
+    target = message.review_target
+    kind, text = target.get('kind'), target.get('text')
+    return (kind in ('message', 'turn', 'pasted') and isinstance(text, str) and bool(text.strip())
+            and state.get('answer_review') == {'question_id': str(message.pk), 'kind': kind}
+            and state.get('_answer_for_review') == {'origin': kind, 'untrusted_text': text}
+            and state.get('brief') == {'goal': message.content, 'answers': '', 'questions': []})

@@ -6,7 +6,7 @@ WORDING_GUIDANCE = (
     '替用户拟可直接发给第三方的话时，只写用户明确给出的事实、意愿与承诺。'
     '把对方的未知条件写成问题。用户未确认的远程、调班、预算、时间或付款让步不能写成用户能做到的事，'
     '包括括号和条件句里的补充。没有说明已在核实时，不写“正在核实”。用户没答应跟进时，不添加“确认后我再通知”。'
-    '核验他人的话术时也要核对这一点。'
+    '正文里建议用户写进信件、公告或回复的引语，也要逐条核对。不能把建议采取的动作写成已在做。'
 )
 SENDABLE_INSTRUCTION = (
     '用户要可直接发、贴或转给第三方的话时，在 JSON 的独立字符串字段 sendable_text 给出可直接使用的正文，'
@@ -59,12 +59,12 @@ _CONFIRM = '这项承诺需要你先确认，才能写入对外回复。'
 # A reference to a fee or schedule is not itself an offer. Check for an action
 # by the sender and distinguish inquiries about the recipient's arrangements.
 _ACTION = re.compile(r'远程|调班|排班|加班|出差|到岗|到场|到职|入职|垫付|付费|付款|支付|缴纳|'
-                     r'交钱|付钱|打款|转账|承担|降薪|让步|预[订定]|下单|签约|签署|'
+                     r'交钱|付钱|打款|转账|承担|降薪|让步|预[订定]|确认订(?=下|好|[甲乙丙丁ABCD房票座])|下单|签约|签署|'
                      r'(?:付|交|缴|转|汇)(?:给你们?|给贵方)?(?:[一二三四五六七八九十百千万\d.]+元?)?'
                      r'(?:订金|定金|押金|租金|尾款|全款|预付款|费用|款)')
 _PAYMENT = re.compile(r'钱|订金|定金|押金|付款|支付|付费|预付|垫付|交费|转账|打款|费用|全款|尾款|承担.{0,8}费')
 _OFFER = re.compile(r'(?:我(?:们|方)?|本人|本方).{0,14}(?:可以|能够|愿意|承诺|保证|同意|接受|负责|会|能|就|先|'
-                    r'付|交|缴|转|预订|承担|签约|垫付)|(?:其余|其他|剩余)的?(?:时间|日子|日期|工作日|几天)'
+                    r'付|交|缴|转|预订|确认订|确定预订|承担|签约|垫付)|(?:其余|其他|剩余)的?(?:时间|日子|日期|工作日|几天)'
                     r'.{0,5}(?:可以|可|能|配合)|^(?:(?:也?可(?:以)?|愿意|今天|马上|立刻|到时|届时|现在|明天|就|先))+')
 _ASK = re.compile(r'请问|能否|能不能|是否|可不可以|要不要|需不需要|[吗么呢][？?]?$')
 _NEGATED = re.compile(r'(?:不(?:会|能|可|必|打算|准备|同意|接受|承诺|愿意|想|要)?|(?:没(?:有)?|未)(?:曾|确认|答应|同意|承诺|准备)?|无须|无法)(?:先|再)?$')
@@ -157,6 +157,12 @@ def _draft_context(words):
     return words[start:], intent
 
 
+def wants_sendable_text(conversation):
+    """Use the same intent check when requesting and publishing a separate draft."""
+    words = [item['content'] for item in conversation if item.get('role') == 'user']
+    return _draft_context(words)[1] == 'request'
+
+
 def _draft_label(text):
     for label in _DRAFT_LABEL.finditer(text):
         prefix = text[:label.start()]
@@ -241,8 +247,87 @@ def _has_message(body):
     return body.strip(_PUNCTUATION) not in ('', '您好', '你好', _CONFIRM.strip(_PUNCTUATION))
 
 
+_SUGGESTED_QUOTE = re.compile(
+    r'(?P<write>(?:建议|可(?:以)?|不妨|可改为|改为)(?:直接|这样|这么)?(?:写(?:成|为|道)?|说|回复|回信|表述为)'
+    r'|(?:建议|可以)?改(?:写)?[成为]|(?P<as>按))\s*[：:]?\s*$')
+_NOT_SUGGESTION = re.compile(
+    r'(?:不|没|别|莫|切勿|切忌|不可|不能|不要|不应|不推荐|避免|并非|不宜|能否|是否|能不能|'
+    r'不应当|不建议|反例[：:]?|错误示范[：:]?)\s*$')
+_FORWARDED_TEXT = re.compile(r'通知|公告|邮件|信(?:件|中|里|上)|回信|欢迎信|短信|回复|消息|发给|文案|口径|对外|群里|话术|公示|通告')
+_CONDITIONAL_PROGRESS = re.compile(
+    r'(?:若|如果|假如|只要|除非|待|等到|在).{0,30}(?:已经|确实|开始|正在|实际|核实后|确认后|同意|承诺|属实|为真)')
+
+
+def guard_suggested_quote(text, words):
+    """Check volunteered wording without treating an evidence quote as a draft."""
+    if (not isinstance(text, str) or not any(mark in text for mark in ('“', '「', '『', '‘', '"'))
+            or not any(_FORWARDED_TEXT.search(item) for item in [text, *words])):
+        return text
+    changes = []
+    for quoted in _QUOTE.finditer(text):
+        prefix = text[:quoted.start()]
+        lead = _SUGGESTED_QUOTE.search(prefix)
+        if not lead:
+            continue
+        context = re.split(r'[。！？!?；;\n]', prefix[:lead.start()])[-1]
+        if (_NOT_SUGGESTION.search(context) or _REPORTED.search(context) or _CONDITIONAL_PROGRESS.search(context)
+                or prefix.count('\x60') % 2 or prefix.rsplit('\n', 1)[-1].lstrip().startswith('>')
+                or re.search(r'(?:反例|错误示范|原话|引用|举例|例如|不能|反对|不建议)[^，,]{0,15}$', context)
+                or text[quoted.end():].lstrip().startswith(('吗', '?', '？', '是否', '是不', '合适吗', '的说法'))):
+            continue
+        tail = re.match(r'(?:表述|措辞|来写)', text[quoted.end():])
+        if lead['as'] and not tail:
+            continue
+        original = next(part for part in quoted.groups() if part is not None)
+        if not any(_IN_PROGRESS.match(part.strip(_PUNCTUATION)) or _FOLLOW_UP.fullmatch(part.strip(_PUNCTUATION))
+                   or _NOTIFICATION.fullmatch(part.strip(_PUNCTUATION)) for part in _CLAUSES.findall(original)):
+            continue
+        revised = _clean(original, words)
+        if revised == original:
+            continue
+        if _has_message(revised):
+            changes.append((quoted.start(), quoted.end(), quoted[0].replace(original, revised)))
+        else:
+            end = quoted.end() + (tail.end() if lead['as'] else 0)
+            changes.append((lead.start(), end, '可先省略未经确认的进展或后续承诺'))
+    for start, end, replacement in reversed(changes):
+        text = text[:start] + replacement + text[end:]
+    return text
+
+
+_PROGRESS_LIMIT = '只有确实已开始核实时，才能这样说明进展。'
+_PROGRESS_OPTION = re.compile(r'(?:写(?:上|成|明)?|表述为|改为|回复|宣布|通知|发)[：:\s]*$')
+
+
+def qualify_progress_options(options, words):
+    """Keep the proposed alternatives distinct from the actions actually taken."""
+    def qualify(item):
+        if not isinstance(item, dict) or not isinstance(item.get('name'), str):
+            return item
+        condition = item.get('conditions','')
+        if (not isinstance(condition, str) or _PROGRESS_LIMIT in condition or
+                re.search(r'(?:已|开始|正在|确实).{0,12}(?:核实|查证|确认|沟通|联系)', condition)):
+            return item
+        for quote in _QUOTE.finditer(item['name']):
+            if not _PROGRESS_OPTION.search(item['name'][:quote.start()]):
+                continue
+            body = next(value for value in quote.groups() if value is not None)
+            progress = _IN_PROGRESS.match(body)
+            if (not progress or progress['action'] not in ('核实','查证','确认')
+                    or _ASK.search(body) or body.endswith(('？','?'))
+                    or _authorized(body.strip(_PUNCTUATION),body,[progress['action']],words)):
+                continue
+            if not re.match(r'^(?:我(?:方|们)?|.{0,8}(?:社区|公司|团队|主办方))?正在', body):
+                continue
+            return {**item, 'conditions':_PROGRESS_LIMIT + condition}
+        return item
+    return [qualify(item) for item in options]
+
+
 def guard_draft(text, packet):
     words, intent = _draft_context(_user_words(packet))
+    if not packet.get('text_transformation'):
+        text = guard_suggested_quote(text, words)
     label = _draft_label(text)
     if not label and intent != 'request':
         return text

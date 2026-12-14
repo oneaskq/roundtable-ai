@@ -18,7 +18,7 @@ function setup({loseAck = false, beforeResponse, formatCheck = () => ({requested
   state.capabilities = {team:{revision:'team', default_member_ids:['a','b'],
     members:[{id:'a',provider:'kimi',model:'K1',ready:true},{id:'b',provider:'qwen',model:'Q1',ready:true}]}};
   function $(key) {
-    if (!nodes.has(key)) nodes.set(key, {value:'', listeners:{}, focus(){}, replaceChildren(...children){this.children = children;},
+    if (!nodes.has(key)) nodes.set(key, {value:'', dataset:{}, listeners:{}, focus(){}, replaceChildren(...children){this.children = children;},
       addEventListener(type, callback) { this.listeners[type] = callback; },
       requestSubmit() { return submit(); }});
     return nodes.get(key);
@@ -43,6 +43,7 @@ function setup({loseAck = false, beforeResponse, formatCheck = () => ({requested
       return {conversation: {id: state.conversation?.id || opt.body.client_message_id, sources_revision:state.conversation?.sources_revision},
         message:{id:opt.body.client_message_id},task:{id:'t',status:'waiting',goal:opt.body.content}};
     }});
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../static/text-limits.js'), 'utf8'), c);
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../static/delivery-intent.js'), 'utf8'), c);
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../static/mode-picker.js'), 'utf8'), c);
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../static/answer-review.js'), 'utf8'), c);
@@ -53,7 +54,7 @@ function setup({loseAck = false, beforeResponse, formatCheck = () => ({requested
   vm.runInContext(section('function promptAIConsent(', '$("#refresh-connection").addEventListener'), c);
   vm.runInContext(section('$("#request-reply").addEventListener', '$("#skip-clarification").addEventListener'), c);
   vm.runInContext(section('$("#composer").addEventListener("submit"', '$("#pause-task").addEventListener'), c);
-  const pagehide = app.indexOf('window.addEventListener("pagehide"');
+  const pagehide = app.indexOf('window.addEventListener("pagehide", composerDrafts.saveOnPageHide');
   vm.runInContext(app.slice(app.lastIndexOf('$("#message-input").addEventListener("input"', pagehide), pagehide), c);
   const confirm = async () => { $('#ai-consent-confirm').listeners.click(); await requested; };
   $('#message-input').value = '比较两份实习说明';
@@ -182,7 +183,7 @@ function withTwoKimi() {
   return f;
 }
 
-test('Auto and Instant wait for a specific model when two selected ones match a direct address', async () => {
+test('Auto and Low wait for a specific model when two selected ones match a direct address', async () => {
   for (const mode of ['auto', 'quick']) {
     const f = withTwoKimi();
     f.state.discussionMode = mode;
@@ -200,7 +201,8 @@ test('Auto and Instant wait for a specific model when two selected ones match a 
     picker.value = 'c';
     picker.listeners.change();
     assert.equal(confirm.disabled, false);
-    assert.match(f.$('#ai-consent-text').textContent, /1 次.*\nkimi · K2/);
+    assert.match(f.$('#ai-consent-text').textContent, /1 次/);
+    assert.deepEqual(f.$('#consent-models').children.map(row => row.text), ['kimi · K2']);
     assert.equal(f.$('#consent-recipients').hidden, true);
     await f.confirm();
     assert.equal(f.posts.length, 1);
@@ -405,8 +407,8 @@ test('a restricted round confirms its scope and reuses it when the same submissi
   vm.runInContext(section('$("#round-sources-only").addEventListener', '$("#logout").addEventListener'), f.context);
   f.$('#round-sources-only').listeners.change({target: {checked: true}});
   await f.submit();
-  assert.match(f.$('#ai-consent-text').textContent, /不联网检索/);
-  assert.match(f.$('#ai-consent-text').textContent, /暂停读取和学习个人记忆/);
+  assert.match(f.$('#consent-privacy').textContent, /不联网检索/);
+  assert.match(f.$('#consent-privacy').textContent, /暂停读取和学习个人记忆/);
   await f.confirm();
   assert.equal(f.posts[0].body.pause_memory, true);
   const sent = [];
@@ -432,7 +434,7 @@ test('a private turn can still use public search and save without learning', asy
   vm.runInContext(section('$("#pause-memory").addEventListener', '$("#logout").addEventListener'), f.context);
   f.$('#pause-memory').listeners.change({target: {checked:true}});
   await f.submit();
-  assert.match(f.$('#ai-consent-text').textContent, /自动检索.*暂停读取和学习/);
+  assert.match(f.$('#consent-privacy').textContent, /自动检索.*暂停读取和学习/);
   await f.submit('ai-consent-save');
   assert.equal(f.posts[0].body.pause_memory, true);
   assert.deepEqual(f.runs, []);
@@ -454,6 +456,9 @@ test('choosing one model authorizes one call and shows only comparable past usag
   assert.match(f.$('#consent-usage').textContent, /用时 不到 1 秒/);
   assert.match(f.$('#ai-consent-text').textContent, /只调用该成员 1 次/);
   assert.doesNotMatch(f.$('#ai-consent-text').textContent, /14 次|K1/);
+  assert.deepEqual(f.$('#consent-models').children.map(row => row.text), ['qwen · Q1']);
+  assert.match(f.$('#consent-privacy').textContent, /不联网检索/);
+  assert.equal(f.$('#consent-title').textContent, '本轮回答');
   await f.confirm();
   assert.equal(f.posts[0].body.content, '比较两份实习说明');
   assert.equal(f.state.aiConsentFor, null);
@@ -567,7 +572,7 @@ test('cancel preserves question and attachments; save only never starts a run', 
   const f = setup();
   f.state.conversation = {id:'with-materials',sources_revision:'rev1',included_sources_count:2};
   await f.submit();
-  assert.match(f.$('#ai-consent-text').textContent, /2 份材料/);
+  assert.match(f.$('#consent-scope').textContent, /2 份材料/);
   f.$('#ai-consent-cancel').listeners.click();
   assert.equal(f.$('#message-input').value, '比较两份实习说明');
   assert.equal(f.posts.length, 0);
@@ -735,7 +740,7 @@ test('a saved question opens setup directly and can start in place once its memb
   assert.equal(f.choices[0].memberId, initial.members[0].id);
 });
 
-test('a single selected model always requests Instant and cannot start a file run', async () => {
+test('a single selected model always requests Low and cannot start a file run', async () => {
   const f = setup();
   f.state.participantSelection = ['b'];
   f.state.discussionMode = 'deep';
@@ -773,4 +778,42 @@ test('homepage examples go into an editable new draft and never replace existing
   assert.equal(input.value, '');
   assert.equal(edits, 1);
   assert.deepEqual([posts, runs], [[], []]);
+});
+
+test('current question scope is opt-in per confirmation and binds both the saved message and the model call', async () => {
+  for (const mode of ['quick','roundtable','deep']) {
+    const f = setup(), c = f.context;
+    f.state.conversation = {id:'chat-123', sources_revision:'only', included_sources_count:1};
+    f.state.messages = [{role:'user',content:'长'.repeat(25000)}];
+    f.state.discussionMode = mode;
+    await f.submit();
+    const scope = f.$('#consent-current');
+    assert.equal(f.$('#consent-history').hidden, false);
+    assert.equal(f.$('#consent-long').hidden, false);
+    assert.equal(scope.checked, false);
+    scope.checked = true;
+    scope.listeners.change();
+    assert.match(f.$('#consent-scope').textContent, /只发送当前问题和所选 1 份/);
+    assert.match(f.$('#consent-privacy').textContent, /不联网检索。暂停读取和学习个人记忆/);
+    assert.deepEqual(f.posts, []);
+    f.$('#ai-consent-cancel').listeners.click();
+    await f.submit();
+    assert.equal(scope.checked, false);
+    scope.checked = true;
+    scope.listeners.change();
+    await f.confirm();
+    assert.equal(f.posts[0].body.pause_memory, true);
+    assert.equal(f.choices[0].questionOnly, true);
+    assert.equal(f.choices[0].mode, mode);
+    const sent = [];
+    Object.assign(c, {AbortController,setTimeout,clearTimeout,replyContextCurrent:()=>true,scheduleReplyPoll(){},
+      rememberSubmission:()=>true,forgetSubmission(){},clearReplyMonitoring(){},
+      api:async (_url,{body}) => {sent.push(body);return {task:{id:'t'},run:{id:'accepted'},queued:true};}});
+    vm.runInContext(section('async function requestReply(', 'async function checkPendingSubmission('), c);
+    await c.requestReply(false, null, f.choices[0]);
+    assert.equal(sent[0].question_only, true);
+    assert.equal(sent[0].pause_memory, true);
+    assert.equal(sent[0].round_sources_only, true);
+    assert.equal(sent[0].expected_max_calls, mode==='quick' ? 1 : 14);
+  }
 });

@@ -33,3 +33,39 @@ test('file revisions retain their workflow while unrelated follow-ups return to 
   assert.equal(requestedMode('这个计划为什么选周三？', true), 'text');
   assert.equal(requestedMode('改成文字说明', true), 'text');
 });
+
+test('a sentence about an export to be translated is not a file request', () => {
+  for (const message of ['翻译“给我一个 PDF 文件”', '请润色「生成 CSV 发给我」', '把“请输出 PPT”翻成英文',
+    '请翻译这句话：做一个 Word 文档。', 'Rewrite “Create a PDF” in a friendlier tone.']) {
+    assert.equal(requestedMode(message), 'text', message);
+    assert.equal(window.RoundtableDelivery.mentionsOfficeFormat(message), false, message);
+  }
+  for (const message of ['翻译“你好”，并导出为 PDF', '润色「做好计划」并生成 CSV 文件', '请生成“会议记录.docx”']) {
+    assert.equal(requestedMode(message), 'files', message);
+  }
+});
+
+test("only the question after a report quote can request an office file", () => {
+  const quoted = "引用第 2 份圆桌报告：\r\n> 生成可下载的 PDF 文档\r\n\r\n";
+  assert.equal(requestedMode(quoted + "解释一下"), "text");
+  assert.equal(window.RoundtableDelivery.mentionsOfficeFormat(quoted + "解释一下"), false);
+  assert.equal(requestedMode(quoted + "请生成一个 XLSX 文件"), "files");
+  assert.equal(window.RoundtableDelivery.mentionsOfficeFormat(quoted + "请生成一个 XLSX 文件"), true);
+});
+
+test("a negated output is neither a new file nor an edit of an older file", () => {
+  for (const message of ["不生成 PDF", "别再导出 Word", "我不需要 Excel", "无须生成 PPT",
+    "请导出 Word，无须生成任何文件", "请生成 Excel，但不生成文件", "请分析这份 PDF，别做成文档",
+    "只给译文：生成一份 PDF。", "用更轻松的口吻重写“请导出工作簿”"])
+    for (const previous of [false,true]) assert.equal(requestedMode(message, previous), "text", message);
+  for (const message of ["导出 CSV，不生成 PDF", "无须生成 Word，给我一份 Excel", "不用分析，直接生成 PDF",
+    "重写“周一见”，并生成文件", "只给译文：“发送一份 PDF”，并导出 PPT"])
+    assert.equal(requestedMode(message), "files", message);
+});
+
+test("literal JSON in chat and a downloadable JSON file are distinct", () => {
+  for (const message of ["请只输出 JSON。","把名单转成数据，仅提供有效 JSON","Give me only JSON."])
+    assert.equal(requestedMode(message), "text", message);
+  for (const message of ["请只输出 JSON 文件。","生成一个可下载的 JSON","Give me only JSON files."])
+    assert.equal(requestedMode(message), "files", message);
+});

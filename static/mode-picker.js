@@ -5,16 +5,16 @@
   // drafts and accepted runs; a style must never imply a different provider.
   const styles = [
     {value: "auto", label: "Auto", short: "自动", detail: "根据问题自动选择回答方式"},
-    {value: "quick", label: "Instant", short: "快速回答", detail: "由一个模型快速回答"},
-    {value: "roundtable", label: "Thinking", short: "多方讨论", detail: "让多个模型独立思考，互相核对"},
-    {value: "deep", label: "Pro", short: "深度审查", detail: "深入审查依据，找出共同盲点"},
+    {value: "quick", label: "Low", short: "快速回答", detail: "由一个模型快速回答"},
+    {value: "roundtable", label: "High", short: "多方讨论", detail: "让多个模型独立思考，互相核对"},
+    {value: "deep", label: "Max", short: "深度审查", detail: "深入审查依据，找出共同盲点"},
   ];
   function modes(count) {
     return styles.map((row, index) => count < 2 && index >= 2
       ? {...row, disabled: true, short: "需多选", detail: "选择至少两个模型后可用"} : row);
   }
   function audience(members, limit, preferred, providerName) {
-    const [, instant, thinking, pro] = styles;
+    const [, low, high, maxLevel] = styles;
     const items = [];
     // A provider mention can match more than one model. Surface those choices
     // together without changing the order or identity of the original roster.
@@ -23,12 +23,12 @@
     for (const member of ordered) {
       const duplicate = members.some(other => other.id !== member.id && other.provider === member.provider);
       const name = duplicate ? member.model : providerName(member.provider);
-      items.push({value: member.id, label: instant.label + " · " + name,
+      items.push({value: member.id, label: low.label + " · " + name,
         detail: (duplicate ? providerName(member.provider) : "单独回答") + " · 1 次调用", provider: member.provider});
     }
     if (members.length > 1) {
-      items.push({...thinking, value: "team", detail: "交叉核对 · 最多 " + limit + " 次调用"},
-        {...pro, detail: "深入审查 · 最多 " + limit + " 次调用"});
+      items.push({...high, value: "team", detail: "交叉核对 · 最多 " + limit + " 次调用"},
+        {...maxLevel, detail: "深入审查 · 最多 " + limit + " 次调用"});
     }
     return items;
   }

@@ -83,7 +83,10 @@ def discussion_output(step, output=None):
         try:
             value = _decision_step_output(step) if output is None else output
             if step.role.startswith('quick_'):
-                return final_quick_text(str(value.get('reply', '')))
+                reply = str(value.get('reply', ''))
+                if step.run.decision_state.get('_direct_checked'):
+                    return reply
+                return final_quick_text(reply)
             if step.role.startswith('reassess_'):
                 return ''  # Validated reasons are attached to the exact user note below.
             if step.role in ('clarifier', 'clarifier_peer'):
@@ -347,17 +350,33 @@ def _missed_direct_notes(run, step, user_notes):
             and note['order'] is not None and note['order'] < step.public_order]
 
 
+def _unseen_turn_notes(run, step, user_notes):
+    """Flag a late reply that appears below a note it could not have used."""
+    state = run.decision_state
+    supplied = state.get('_turn_inputs', {}).get(step.role)
+    cutoff = state.get('_analysis_input_order')
+    if not isinstance(supplied, list) or type(cutoff) is not int or step.public_order is None:
+        return []
+    return [note['id'] for note, _ in user_notes if note['id'] not in supplied
+            and note['order'] is not None and cutoff < note['order'] < step.public_order]
+
+
 def _full_member_text(item):
     """Copy and review only text cleared for the public conversation."""
     text = item['content']
     if (draft := item.get('sendable_text')) and draft not in text:
         text += '\n\n【拟稿】\n' + draft
+    if caution := (item.get('output_format') or {}).get('calculation_warning'):
+        text = '【复算提示】' + caution + '\n\n' + text
     if item.get('later_user_notes'):
         text = '【依据补充前的信息】\n' + text
+    if warning := item.get('source_warning'):
+        text += '\n\n【引文提示】' + warning
     return text
 
 
 def _member_turns(run, steps, discussion, goal, user_notes):
+    from .answer_review import review_passage
     from .draft_wording import public_draft_wording
     notes = {item['id']: item['content'] for item in discussion}
     final_draft = ''
@@ -385,9 +404,18 @@ def _member_turns(run, steps, discussion, goal, user_notes):
         content = discussion_output(step, output)
         draft = ''
         missed = []
+        passage = review_passage(run.decision_state, role, output) if run.workflow == 'decision_v1' else None
+        output_format = run.decision_state.get('_direct_format') or {}
+        if (run.workflow != 'decision_v1' or output_format.get('role') != role
+                or run.decision_state.get('direct_provider') != step.provider):
+            output_format = {}
+        references = run.decision_state.get('_direct_references') or {}
+        if (run.workflow != 'decision_v1' or references.get('role') != role
+                or run.decision_state.get('direct_provider') != step.provider):
+            references = {}
         if run.workflow == 'decision_v1':
-            missed = _missed_direct_notes(run, step, user_notes)
-            if not missed:
+            missed = _missed_direct_notes(run, step, user_notes) or _unseen_turn_notes(run, step, user_notes)
+            if not missed and not references.get('warning') and not output_format.get('calculation_warning'):
                 draft = _step_sendable_text(step, output, turn, goal, user_notes, prior_order, run.decision_state)
             content = public_draft_wording(content, draft)
             if turn and isinstance(turn.get('text'), str):
@@ -420,11 +448,30 @@ def _member_turns(run, steps, discussion, goal, user_notes):
                        and run.status == 'completed'
                        and run.decision_state.get('response_kind') in ('direct_member', 'quick_group')
                        and (role == 'clarifier' or role.startswith('quick_')) and requests_short_answer(goal))
+        view = {}
+        if (run.workflow == 'decision_v1' and run.status == 'completed'
+                and (role.startswith('quick_') or role == 'clarifier') and isinstance(output, dict)
+                and run.decision_state.get('response_kind') in ('direct_member', 'quick', 'quick_group')
+                and (role == 'clarifier' or run.decision_state.get('response_kind') == 'direct_member')
+                and not (draft or withheld or turn or passage or missed or references.get('warning')
+                         or output_format.get('calculation_warning') or output_format.get('issues')
+                         or output_format.get('type') == 'json')):
+            from .answer_charts import answer_view, selection
+            choice = selection(output['visual']) if 'visual' in output else None
+            view = answer_view(content, goal, choice)
         discussion.append({'id': str(step.id), 'kind': 'assistant', 'provider': step.provider,
+            **view,
             'role': role, 'label': label, 'model': step.model, 'content': content,
             'created_at': step.updated_at.isoformat(), 'target_provider': '', 'status': step.status,
             'order': step.public_order, **({'turn': turn} if turn is not None else {}),
             **({'later_user_notes': missed} if missed else {}),
+            **({'review_passage': passage} if passage else {}),
+            **({'draft_change':output_format['draft_change']} if draft and output_format.get('draft_change') else {}),
+            **({'output_format': {k:v for k, v in output_format.items() if k != 'role'}}
+               if output_format and not output_format.get('draft_change')
+               and (not missed or output_format.get('calculation_warning')) and not draft else {}),
+            **({'source_quotes': references['quotes']} if references.get('quotes') else {}),
+            **({'source_warning': references['warning']} if references.get('warning') else {}),
             **({'draft_withheld': True} if withheld else {}),
             **({'draft_first': True} if draft_first else {}),
             **({'sendable_text': draft} if draft else {})})
@@ -510,6 +557,12 @@ def _timeline(run, steps, decision):
             if not final_draft and user_notes:
                 if fallback := _reply_question(run.decision_state, discussion, user_notes[-1]):
                     decision['draft_from'], final_draft = fallback
+        if not (final_draft or decision.get('short_delivery') or decision.get('review_target')
+                or run.decision_state.get('answer_review')):
+            from .answer_charts import answer_view
+            summary = decision['summary']
+            decision.update(answer_view(summary.get('recommendation'), goal, summary.get('visual'),
+                                        latest=latest_request, options=summary.get('options')))
     if final_draft:
         if requests_short_answer(latest_request):
             decision['draft_first'] = True

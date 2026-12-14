@@ -9,29 +9,45 @@
   <script src="{% static 'appearance.js' %}?v=1"></script>
   <meta name="referrer" content="no-referrer">
   <title>圆桌 · 看清依据，自己判断</title>
-  <link rel="stylesheet" href="{% static 'app.css' %}?v=0.35.16">
+  <link rel="stylesheet" href="{% static 'app.css' %}?v=0.37.0">
+  <link rel="stylesheet" href="{% static 'home.css' %}?v=0.37.0">
+  <link rel="stylesheet" href="{% static 'attachments.css' %}?v=0.37.0">
   <link rel="icon" type="image/svg+xml" href="{% static 'favicon.svg' %}?v=3">
-  <link rel="stylesheet" href="{% static 'report-followup.css' %}?v=0.34.0">
-  <script src="{% static 'report-followup.js' %}?v=0.26.0" defer></script>
-  <script src="{% static 'message-format.js' %}?v=0.35.7" defer></script>
-  <script src="{% static 'sources.js' %}?v=0.28.1" defer></script>
-  <link rel="stylesheet" href="{% static 'discussion-status.css' %}?v=0.33.0">
-  <script src="{% static 'discussion-timing.js' %}?v=2" defer></script>
-  <script src="{% static 'discussion-presentation.js' %}?v=0.35.13" defer></script>
-  <script src="{% static 'delivery-intent.js' %}?v=0.35.0" defer></script>
+  <link rel="stylesheet" href="{% static 'report-followup.css' %}?v=0.37.0">
+  <script src="{% static 'text-limits.js' %}?v=0.37.0" defer></script>
+  <script src="{% static 'report-followup.js' %}?v=0.37.0" defer></script>
+  <script src="{% static 'report-navigation.js' %}?v=0.37.0" defer></script>
+  <link rel="stylesheet" href="{% static 'answer-charts.css' %}?v=0.37.0">
+  <script src="{% static 'answer-charts.js' %}?v=0.37.0" defer></script>
+  <script src="{% static 'message-format.js' %}?v=0.37.0" defer></script>
+  <script src="{% static 'attachment-files.js' %}?v=0.37.0" defer></script>
+  <script src="{% static 'sources.js' %}?v=0.37.0" defer></script>
+  <link rel="stylesheet" href="{% static 'discussion-status.css' %}?v=0.37.0">
+  <script src="{% static 'discussion-timing.js' %}?v=0.37.0" defer></script>
+  <script src="{% static 'discussion-presentation.js' %}?v=0.37.0" defer></script>
+  <script src="{% static 'delivery-intent.js' %}?v=0.37.0" defer></script>
   <script src="{% static 'conversation-outline.js' %}?v=1" defer></script>
-  <script src="{% static 'model-settings.js' %}?v=0.35.0" defer></script>
-  <script src="{% static 'composer-drafts.js' %}?v=0.35.1" defer></script>
-  <script src="{% static 'mode-picker.js' %}?v=0.35.14" defer></script>
-  <script src="{% static 'answer-review.js' %}?v=0.35.0" defer></script>
+  <script src="{% static 'model-settings.js' %}?v=0.37.0" defer></script>
+  <script src="{% static 'composer-drafts.js' %}?v=0.37.0" defer></script>
+  <script src="{% static 'mode-picker.js' %}?v=0.37.0" defer></script>
+  <script src="{% static 'answer-review.js' %}?v=0.37.0" defer></script>
   <script src="{% static 'decision-journal.js' %}?v=0.35.0" defer></script>
-  <script src="{% static 'app.js' %}?v=0.35.16" defer></script>
+  <script src="{% static 'discussion-example.js' %}?v=0.37.0" defer></script>
+  <script src="{% static 'app.js' %}?v=0.37.0" defer></script>
 </head>
 <body>
   <div class="csrf-holder" hidden>{% csrf_token %}</div>
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
   <div id="loading-screen" class="loading-screen" role="status"><span class="roundtable-logo" aria-hidden="true"></span><p>正在打开圆桌</p></div>
 
+  <template id="password-eye">
+    <button class="password-toggle" type="button" aria-pressed="false">
+      <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+        <g class="eye-show"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3.1"/></g>
+        <g class="eye-hide"><path d="m3 3 18 18M9.8 5.2A11 11 0 0 1 12 5c6.4 0 10 7 10 7s-.8 1.6-2.5 3.3M6.2 6.9A19 19 0 0 0 2 12s3.6 7 10 7c2.2 0 4.2-.9 5.8-1.9M9.8 9.8a3.1 3.1 0 0 0 4.4 4.4"/></g>
+      </svg>
+    </button>
+  </template>
   <main id="auth-screen" class="auth-screen"{% if open_trial %} data-open-trial="true"{% endif %} hidden>
     <a class="brand auth-brand" href="/"><span class="roundtable-logo" aria-hidden="true"></span>圆桌 AI</a>
     <section class="auth-panel">
@@ -40,9 +56,20 @@
         <div id="auth-tabs" class="segmented" role="group" aria-label="账号操作"><button type="button" id="tab-login" class="active">登录</button><button type="button" id="tab-register">创建账号</button></div>
         <form id="auth-form">
           <label>邮箱<input id="auth-email" name="email" type="email" autocomplete="username" placeholder="you@example.com" maxlength="254" required></label>
-          <label><span id="auth-password-label">密码</span><input id="auth-password" name="password" type="password" autocomplete="current-password" aria-labelledby="auth-password-label" placeholder="输入你的密码" required>
+          <div class="password-field">
+            <label for="auth-password" id="auth-password-label">密码</label>
+            <div class="password-control">
+              <input id="auth-password" name="password" type="password" autocomplete="current-password" placeholder="输入你的密码" required>
+            </div>
             <span id="auth-password-hint" class="password-hint" role="status" hidden>密码至少 12 位，不能全是数字。</span>
-          </label>
+          </div>
+          <div class="password-field" id="auth-password-confirm-field" hidden>
+            <label for="auth-password-confirm">确认密码</label>
+            <div class="password-control">
+              <input id="auth-password-confirm" type="password" autocomplete="new-password" placeholder="再输入一次密码" aria-describedby="auth-password-match" disabled>
+            </div>
+            <span id="auth-password-match" class="password-hint" role="status" hidden></span>
+          </div>
           <label id="auth-name-field" hidden>怎么称呼你<input id="auth-name" name="display_name" maxlength="80" autocomplete="nickname" placeholder="你的名字（选填）"></label>
           <label id="auth-invite-field" hidden>邀请码<input id="auth-invite" name="invite_code" maxlength="128" autocomplete="off" placeholder="输入管理员提供的邀请码"></label>
           <label id="auth-code-field" hidden>验证码或恢复码<input id="auth-code" name="otp" autocomplete="one-time-code" maxlength="32" placeholder="验证器验证码或恢复码"></label>
@@ -58,8 +85,14 @@
           <button type="submit" id="recovery-request-submit" class="button primary wide">发送恢复邮件</button>
         </form>
         <form id="recovery-confirm-form" hidden>
-          <label>新密码（至少 12 位，不能全是数字）<input id="recovery-password" type="password" autocomplete="new-password" minlength="12" maxlength="1024" required></label>
-          <label>再次输入新密码<input id="recovery-password-confirm" type="password" autocomplete="new-password" minlength="12" maxlength="1024" required></label>
+          <div class="password-field">
+            <label for="recovery-password">新密码（至少 12 位，不能全是数字）</label>
+            <div class="password-control"><input id="recovery-password" type="password" autocomplete="new-password" minlength="12" maxlength="1024" required></div>
+          </div>
+          <div class="password-field">
+            <label for="recovery-password-confirm">确认新密码</label>
+            <div class="password-control"><input id="recovery-password-confirm" type="password" autocomplete="new-password" minlength="12" maxlength="1024" required></div>
+          </div>
           <p id="recovery-confirm-error" class="form-error" role="alert" hidden></p>
           <button type="submit" id="recovery-confirm-submit" class="button primary wide">设置新密码</button>
         </form>
@@ -68,6 +101,12 @@
           <button type="button" id="auth-back" class="text-button" hidden>返回登录</button>
         </div>
         <p id="register-note" class="form-note" hidden>{% if open_trial %}注册后可直接使用默认模型，不限次数，无需个人密钥。{% else %}每个账号拥有独立的数据空间。{% endif %}</p>
+        <div class="auth-example">
+          <button type="button" class="example-trigger" aria-controls="discussion-example" aria-haspopup="dialog">
+            <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="8"/><path d="M8 6.7 13 10l-5 3.3Z"/></svg>
+            免登录看一场讨论
+          </button>
+        </div>
         <p class="auth-footnote">圆桌 · {% if local_preview %}本地内测{% elif open_trial %}公开试用{% else %}内测版{% endif %}</p>
       </div>
     </section>
@@ -151,10 +190,30 @@
         <div id="chat-scroll" class="chat-scroll" tabindex="0" aria-label="对话内容"><div id="chat-content" class="chat-content">
         <div id="chat-empty" class="chat-empty">
           <h1>今天想弄清什么问题？</h1>
+          <div class="home-intro">
+            <span>让不同的 AI 独立判断，互相核对。</span>
+            <button type="button" class="example-trigger" aria-controls="discussion-example" aria-haspopup="dialog">
+              <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="8"/><path d="M8 6.7 13 10l-5 3.3Z"/></svg>
+              看讨论示例
+            </button>
+          </div>
         </div>
         <div id="messages" class="messages" aria-live="polite"></div>
-        <div id="reply-feedback" class="reply-feedback" role="status" aria-live="polite" hidden><p id="reply-feedback-text"></p><div class="reply-actions"><button type="button" id="request-reply" class="button primary">开始协作</button><button type="button" id="setup-saved-question" class="button primary" aria-controls="composer-options" hidden>去配置模型</button><button type="button" id="retry-pending-submission" class="button" hidden>继续同一次提交</button><button type="button" id="stop-waiting" class="text-button" hidden>停止等待</button><button type="button" id="refresh-conversation" class="text-button">刷新状态</button></div></div>
+        <div id="reply-feedback" class="reply-feedback" role="status" aria-live="polite" hidden>
+          <p id="reply-feedback-text"></p>
+          <section id="resume-card" aria-labelledby="resume-heading" hidden>
+            <h3 id="resume-heading"></h3>
+            <p id="resume-description"></p>
+            <details id="resume-saved" hidden>
+              <summary id="resume-count"></summary>
+              <ul id="resume-steps"></ul>
+            </details>
+            <p id="resume-budget"></p>
+            <p id="resume-blocked" hidden></p>
+          </section>
+          <div class="reply-actions"><button type="button" id="request-reply" class="button primary">开始协作</button><button type="button" id="setup-saved-question" class="button primary" aria-controls="composer-options" hidden>去配置模型</button><button type="button" id="retry-pending-submission" class="button" hidden>继续同一次提交</button><button type="button" id="stop-waiting" class="text-button" hidden>停止等待</button><button type="button" id="refresh-conversation" class="text-button">刷新状态</button></div></div>
         <section id="team-progress" data-icon-deepseek="{% static 'icons/deepseek.png' %}" data-icon-kimi="{% static 'icons/kimi.svg' %}" data-icon-qwen="{% static 'icons/qwen.png' %}" class="team-progress" aria-label="团队协作进度" hidden>
+          <ol id="discussion-stages" class="discussion-stages" aria-label="本轮讨论进展" hidden></ol>
           <div class="team-wait-line">
             <span id="team-wait-mark" class="team-wait-mark" aria-hidden="true" hidden><i></i><i></i><i></i></span>
             <p id="team-progress-text" class="team-progress-text" role="status" aria-live="polite" aria-atomic="true"></p>
@@ -166,17 +225,25 @@
           <div class="outline-marks"></div><span class="outline-preview" aria-hidden="true" dir="auto" hidden></span>
         </nav>
         <div class="composer-wrap">
-          <button id="scroll-to-bottom" class="scroll-to-bottom icon-button" type="button" aria-label="查看最新消息" title="查看最新消息" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16m-6-6 6 6 6-6"/></svg></button>
+          <button id="scroll-to-bottom" class="scroll-to-bottom icon-button" type="button" aria-label="查看最新消息" title="查看最新消息" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16m-6-6 6 6 6-6"/></svg>回到最新</button>
           <section id="ai-consent" class="ai-consent" aria-label="确认本轮模型调用" hidden>
             <div class="consent-details" tabindex="0" role="region" aria-label="本轮调用范围和费用">
-              <div id="consent-audience-label" hidden><span>本轮回答</span>
+              <div id="consent-audience-label" hidden><span id="consent-title">本轮回答</span>
                 <button type="button" id="consent-audience" class="mode-trigger" aria-haspopup="menu" aria-controls="mode-menu" aria-expanded="false" aria-describedby="consent-recipients"><span class="mode-current">确认方式</span><svg class="chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
                 <p id="consent-recipients" role="status" hidden></p>
+                <span id="consent-method" hidden></span>
               </div>
               <p id="ai-consent-text"></p>
+              <ul id="consent-models" aria-label="接收本轮内容的模型" hidden></ul>
+              <label id="consent-history" class="one-turn-choice" hidden>
+                <input type="checkbox" id="consent-current" aria-describedby="consent-scope consent-privacy">
+                <span>仅带当前问题</span><small id="consent-long" hidden>历史较长，可缩小范围</small>
+              </label>
+              <p id="consent-scope" hidden></p>
+              <p id="consent-privacy" hidden></p>
               <p id="consent-usage" aria-live="polite" hidden></p>
             </div>
-            <div class="consent-actions"><button id="ai-consent-cancel" class="text-button" type="button">取消</button><button id="ai-consent-save" class="text-button" type="submit" form="composer" hidden>仅保存</button><button id="ai-consent-confirm" class="button primary" type="button" aria-describedby="consent-recipients">确认并开始讨论</button></div>
+            <div class="consent-actions"><button id="ai-consent-cancel" class="text-button" type="button">取消</button><button id="ai-consent-save" class="text-button" type="submit" form="composer" hidden>仅保存</button><button id="ai-consent-confirm" class="button primary" type="button" aria-describedby="consent-recipients ai-consent-text consent-models consent-scope consent-privacy">确认并开始讨论</button></div>
           </section>
           <form id="composer" class="composer">
             <section id="clarification-prompt" aria-labelledby="clarification-heading" aria-live="polite" hidden>
@@ -189,7 +256,7 @@
               <button id="draft-as-answer" type="button" hidden>改为回答</button>
               <button id="member-reply-clear" type="button" aria-label="取消点名，发给全体成员">×</button>
             </div>
-            <label class="sr-only" for="message-input">给圆桌发消息</label><textarea data-reply-style="{{ reply_style_pattern }}" id="message-input" rows="1" maxlength="12000" placeholder="有问题，尽管问" aria-describedby="composer-hint composer-count" required></textarea>
+            <label class="sr-only" for="message-input">给圆桌发消息</label><textarea data-reply-style="{{ reply_style_pattern }}" data-no-search="{{ no_search_pattern }}" data-no-memory="{{ no_memory_pattern }}" data-quote-pattern="{{ quote_pattern }}" id="message-input" rows="1" data-limit="12000" placeholder="有问题，尽管问" aria-describedby="composer-hint composer-count composer-length-note" required></textarea>
             <div class="composer-bottom">
               <button id="sources-open" class="icon-button sources-open" type="button" aria-label="添加材料" aria-haspopup="dialog" aria-controls="sources-dialog" title="添加或查看参考材料" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
               <div class="discussion-mode" hidden>
@@ -227,7 +294,7 @@
                   </details>
                 </div>
               </details>
-              <span id="composer-count" class="composer-count" aria-live="off">0 / 12000</span>
+              <span id="composer-count" class="composer-count" aria-live="off" hidden></span>
               <button type="button" id="skip-clarification" class="text-button" hidden>跳过，继续讨论</button>
               <div class="send-wrap">
                 <button id="stop-round" type="button" aria-label="停止本轮" title="停止本轮" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="3" fill="currentColor" stroke="none"/></svg></button>
@@ -244,7 +311,7 @@
           <div id="home-team" class="home-team" hidden>
             <button id="home-team-settings" class="home-team-pill" type="button" aria-controls="composer-options">查看讨论成员</button>
           </div>
-          <div class="composer-status"><span id="availability-text">正在读取模型状态；现在可以保存需求。</span><span id="draft-status" role="status" hidden></span></div>
+          <div class="composer-status"><span id="composer-length-note" role="status" hidden></span><span id="availability-text">正在读取模型状态；现在可以保存需求。</span><span id="draft-status" role="status" hidden></span></div>
           <p class="chat-disclaimer">圆桌 AI 也可能出错，请核实重要信息。</p>
           <section id="draft-conflict" class="draft-conflict" aria-label="草稿版本冲突" hidden>
             <p role="status">草稿有两个版本。输入框保留了此页的内容。</p>
@@ -263,21 +330,32 @@
       <section id="security-view" class="view content-view" hidden></section>
     </main>
   </div>
+  {% include "discussion_example.html" %}
   <dialog id="review-dialog" class="review-dialog" aria-labelledby="review-title" aria-describedby="review-purpose">
     <form id="review-form" autocomplete="off">
       <div class="dialog-heading"><h2 id="review-title">审查这个回答</h2><button type="button" id="review-close" class="icon-button" aria-label="关闭">×</button></div>
       <p id="review-purpose">先各自判断，再交叉核对。说清哪些结论站得住、哪些还缺依据。</p>
+      <aside id="review-setup" hidden>
+        <p id="review-setup-note"></p>
+        <button class="button" type="button" id="review-configure">管理模型与密钥</button>
+      </aside>
       <fieldset id="review-fields">
-        <label><span id="review-source-label">粘贴一段回答</span>
-          <textarea id="review-original" rows="5" placeholder="粘贴要核对的回答，最多 12,000 字。请先移除敏感信息。" required maxlength="12000" dir="auto"></textarea>
+        <label><span class="review-field-title"><span id="review-source-label">粘贴一段回答</span><span class="review-counter" id="review-original-count"></span></span>
+          <textarea id="review-original" rows="5" placeholder="粘贴要核对的回答，请先移除敏感信息。" required dir="auto" aria-labelledby="review-source-label" aria-describedby="review-original-count review-length-note"></textarea>
         </label>
-        <label>审查重点（选填）
-          <textarea id="review-focus" rows="2" maxlength="1000" placeholder="例如，推荐这个方案的依据可靠吗？" dir="auto"></textarea>
+        <label><span class="review-field-title"><span id="review-focus-label">审查重点（选填）</span><span class="review-counter" id="review-focus-count"></span></span>
+          <textarea id="review-focus" rows="2" placeholder="例如，推荐这个方案的依据可靠吗？" dir="auto" aria-labelledby="review-focus-label" aria-describedby="review-focus-count review-length-note"></textarea>
         </label>
-        <div class="review-model-title"><span id="review-model-label">参与模型</span><span id="review-model-note" aria-live="polite"></span></div>
+        <p id="review-length-note" role="status" hidden></p>
+        <div id="review-model-title" class="review-model-title"><span id="review-model-label">参与模型</span><span id="review-model-note" aria-live="polite"></span></div>
         <div id="review-members" role="group" aria-labelledby="review-model-label" aria-describedby="review-model-note"></div>
+        <label id="review-history" class="one-turn-choice" hidden>
+          <input type="checkbox" id="review-current" aria-describedby="review-scope">
+          <span>仅带当前问题</span><small id="review-long" hidden>历史较长，可缩小范围</small>
+        </label>
       </fieldset>
       <p id="review-scope"></p>
+      <p id="review-availability" role="status" hidden></p>
       <p class="form-error" role="alert" id="review-error" hidden></p>
       <div class="dialog-actions"><button type="button" class="button" id="review-cancel">取消</button><button type="submit" class="button primary" id="review-start" disabled>开始审查</button></div>
     </form>
@@ -294,21 +372,65 @@
   <dialog id="form-dialog" aria-labelledby="dialog-title"><form id="dialog-form"><div class="dialog-heading"><h2 id="dialog-title"></h2><button type="button" class="icon-button" id="dialog-close" aria-label="关闭">×</button></div><div id="dialog-fields"></div><p id="dialog-error" class="form-error" role="alert" hidden></p><div class="dialog-actions"><button type="button" id="dialog-cancel" class="button">取消</button><button type="submit" id="dialog-submit" class="button primary">保存</button></div></form></dialog>
   <dialog id="acceptance-dialog" class="acceptance-dialog" aria-labelledby="acceptance-title" aria-describedby="acceptance-description"><form id="acceptance-form"><div class="dialog-heading"><h2 id="acceptance-title">程序验收用例</h2><button type="button" class="icon-button" id="acceptance-close" aria-label="关闭程序验收">×</button></div><p id="acceptance-description" class="acceptance-description">用输入和预期输出验收 Python 程序（main.py）。</p><details class="acceptance-help"><summary>填写规则</summary><p>按原文逐字比较，包含空格和换行。最多 5 个用例，每项输入和预期输出各最多 2,000 字符；空字符串也有效。移除全部用例并保存，即可清除标准。</p></details><p id="acceptance-environment" class="notice" role="status"></p><div id="acceptance-cases" class="acceptance-cases"></div><div class="acceptance-edit-actions"><button type="button" id="acceptance-add" class="button">＋ 添加用例</button><span id="acceptance-count"></span></div><p id="acceptance-error" class="form-error" role="alert" hidden></p><button type="button" id="acceptance-reload" class="text-button" hidden>重新载入已保存的用例（放弃本次修改）</button><div class="dialog-actions"><button type="button" id="acceptance-cancel" class="button">取消</button><button type="submit" id="acceptance-save" class="button primary">保存用例</button></div></form></dialog>
   <dialog id="sources-dialog" class="sources-dialog" aria-labelledby="sources-title" aria-describedby="sources-description">
-    <div class="dialog-heading"><h2 id="sources-title">参考材料</h2><button type="button" id="sources-close" class="icon-button" aria-label="关闭参考材料">×</button></div>
-    <p id="sources-description" class="sources-description">支持 PDF、Word（DOCX）、TXT、MD、CSV、JSON 与 PNG/JPG 截图（单份 ≤ 2 MB），也可读取网页或直接粘贴文字。</p>
+    <div class="dialog-heading">
+      <h2 id="sources-title">添加材料</h2>
+      <button type="button" id="sources-close" class="icon-button" aria-label="关闭参考材料">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+      </button>
+    </div>
+    <p id="sources-description" class="sr-only">拍照、从相册选择图片、上传文件，或添加网页和文字。仅在你确认后才会把勾选的材料发送给模型。</p>
     <section id="sources-library">
-      <div class="source-add-actions"><button type="button" id="source-upload" class="button primary">上传文件</button><button type="button" id="source-link-toggle" class="button" aria-expanded="false" aria-controls="source-link-form">添加网页</button><button type="button" id="source-paste-toggle" class="button" aria-expanded="false" aria-controls="source-paste-form">粘贴文字</button></div>
+      <div class="source-add-actions" role="group" aria-label="选择照片或文件">
+        <button type="button" id="source-camera" class="source-action" aria-label="相机" title="拍摄文字材料">
+          <span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9a2 2 0 0 1 2-2h2l1.4-2.1A2 2 0 0 1 10 4h4a2 2 0 0 1 1.6.9L17 7h2a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/><circle cx="12" cy="13" r="3.5"/></svg></span>相机
+        </button>
+        <button type="button" id="source-album" class="source-action" title="从相册中选择图片">
+          <span><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="4"/><circle cx="8.5" cy="8.5" r="1.6"/><path d="m4 18 4.5-4 3 2.5 5-6 4.5 5"/></svg></span><span class="source-album-label">相册</span><span class="source-images-label">图片</span>
+        </button>
+        <button type="button" id="source-upload" class="source-action" aria-label="文件" title="上传文件">
+          <span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/><path d="M3 10h18"/></svg></span>文件
+        </button>
+      </div>
+      <input id="source-camera-input" type="file" accept="image/*" capture="environment" hidden>
+      <input id="source-album-input" type="file" accept="image/*" multiple hidden>
       <input id="source-file" type="file" accept=".txt,.md,.csv,.json,.docx,.pdf,.png,.jpg,.jpeg" multiple hidden>
-      <form id="source-paste-form" class="source-link-form" hidden><label>材料名称（可选）<input id="source-paste-name" maxlength="100" placeholder="例如：公司的实习说明"></label><label>材料文字<textarea id="source-paste-text" required maxlength="12000" rows="4"></textarea></label><button id="source-paste-save" type="submit" class="button primary">添加文字</button></form>
+      <div class="source-other-actions">
+        <button type="button" id="source-link-toggle" class="source-extra" aria-expanded="false" aria-controls="source-link-form">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 15 6-6m-4-2 2-2a4.3 4.3 0 1 1 6 6l-2 2m-4 4-2 2a4.3 4.3 0 1 1-6-6l2-2"/></svg>添加网页
+        </button>
+        <button type="button" id="source-paste-toggle" class="source-extra" aria-expanded="false" aria-controls="source-paste-form">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="3" width="8" height="4" rx="1.5"/><path d="M8 5H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2M8 11.5h8M8 16h5"/></svg>粘贴文字
+        </button>
+      </div>
+      <form id="source-paste-form" class="source-link-form" hidden><label>材料名称（可选）<input id="source-paste-name" maxlength="100" placeholder="例如：公司的实习说明"></label><label>材料文字<textarea id="source-paste-text" required aria-describedby="source-paste-limit" rows="4"></textarea><span id="source-paste-limit" class="source-paste-limit">每份最多 12,000 字符</span></label><button id="source-paste-save" type="submit" class="button primary">添加文字</button></form>
       <form id="source-link-form" class="source-link-form" hidden><label for="source-url">公开网页地址</label><div class="source-link-input"><input id="source-url" type="url" placeholder="https://example.com/article" maxlength="2048" autocomplete="off" required><button id="source-fetch" class="button primary" type="submit">读取</button></div><p>读取时会连接该网站；不会携带你的登录信息。</p></form>
-      <div class="source-list-heading"><span id="sources-count"></span><button type="button" id="sources-refresh" class="text-button">重新载入</button></div>
+      <div class="source-list-heading" id="source-list-heading" hidden><span id="sources-count"></span><button type="button" id="sources-refresh" class="text-button">重新载入</button></div>
       <p id="sources-status" class="sources-status" role="status" aria-live="polite" hidden></p>
       <div id="sources-list" class="sources-list"></div>
-      <details class="source-help"><summary>材料如何使用</summary><p>仅勾选的材料会发给团队。点击材料名称可核对提取的文字，图片识别有误时可取消勾选，再粘贴校正后的内容。</p><p>每份最多 12,000 字符，每个对话最多 8 份材料，所选正文合计最多 16,000 字符。仅保存提取文字。</p></details>
+      <details class="source-help"><summary>支持的格式与使用方式</summary><p>支持 PDF、Word（DOCX）、TXT、MD、CSV、JSON、PNG 和 JPG。单份上传上限 2 MB，较大的照片（最多 24 MB）会尝试在本机缩小后上传。相机和相册的打开方式由设备和浏览器决定。</p><p>仅勾选的材料会发给团队。点击材料名称可核对提取的文字，图片识别有误时可点「校正文字」另存并选用校正版。</p><p>每份最多 12,000 字符，每个对话最多 8 份材料，所选正文合计最多 16,000 字符。仅保存提取文字。</p></details>
     </section>
-    <section id="source-preview" class="source-preview" hidden><button type="button" id="source-preview-back" class="text-button">← 返回材料</button><h3 id="source-preview-title"></h3><p id="source-preview-meta" class="source-preview-meta"></p><a id="source-preview-link" target="_blank" rel="noopener noreferrer" hidden>查看原网页 ↗</a><pre id="source-preview-content" tabindex="0" aria-label="提取的材料正文"></pre></section>
+    <section id="source-preview" class="source-preview" hidden>
+      <div class="source-preview-tools">
+        <button type="button" id="source-preview-back" class="text-button">← 返回材料</button>
+        <button type="button" id="source-correct" aria-controls="source-correction-form" class="button" hidden>校正文字</button>
+      </div>
+      <h3 id="source-preview-title"></h3>
+      <p id="source-preview-meta" class="source-preview-meta"></p>
+      <a id="source-preview-link" target="_blank" rel="noopener noreferrer" hidden>查看原网页 ↗</a>
+      <pre id="source-preview-content" tabindex="0" aria-label="提取的材料正文"></pre>
+      <form id="source-correction-form" hidden>
+        <label for="source-correction">校正识别文字</label>
+        <textarea id="source-correction" rows="7" aria-describedby="source-correction-limit source-correction-note" required></textarea>
+        <span id="source-correction-limit" class="source-paste-limit"></span>
+        <p id="source-correction-note">另存为一份文字材料。本轮只勾选这张图片的新校正版，原识别内容和其他版本仍保留。</p>
+        <div class="source-correction-actions">
+          <button type="button" id="source-correction-cancel" class="button">取消</button>
+          <button type="submit" id="source-correction-save" class="button primary">保存并选用校正版</button>
+        </div>
+      </form>
+    </section>
     <p id="sources-error" class="form-error" role="alert" hidden></p>
-    <div class="source-dialog-footer"><button type="button" id="sources-cancel-request" class="text-button" hidden>停止等待</button><button type="button" id="sources-done" class="button">完成</button></div>
+    <div class="source-dialog-footer" id="source-dialog-footer" hidden><button type="button" id="sources-cancel-request" class="text-button" hidden>停止等待</button><button type="button" id="sources-done" class="button">完成</button></div>
   </dialog>
   <div id="mode-menu" class="mode-menu" role="menu" hidden></div>
 </body>

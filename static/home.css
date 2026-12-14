@@ -1,0 +1,175 @@
+/* A first visit should explain the value of comparing answers before a call. */
+.home-intro, .auth-example {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 0 6px;
+  font-size: 14px;
+  line-height: 1.6;
+  color: var(--muted);
+  margin-top: 8px;
+}
+.auth-example { margin-top: 16px; }
+.auth-card:has(#auth-form[hidden]) .auth-example { display: none; }
+.auth-card:has(#auth-form:not([hidden])) .auth-footnote { margin-top: 14px; }
+.example-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 36px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 99px;
+  background: transparent;
+  color: var(--ink-secondary);
+  font-weight: 500;
+  gap: 5px;
+}
+.example-trigger:hover, .example-trigger:focus-visible { background: var(--surface-hover); }
+.example-trigger svg { width: 16px; height: 16px; }
+.example-trigger svg path { fill: currentColor; stroke-width: .6; }
+#review-setup {
+  padding: 12px 14px;
+  margin-top: 14px;
+  border-radius: var(--r-md);
+  background: var(--surface-subtle);
+  border: 1px solid var(--line);
+}
+#review-setup p { margin: 0 0 8px; color: var(--ink-secondary); }
+#review-setup .button { min-height: 34px; font-size: 13px; }
+.review-return { margin: 0 0 14px; }
+#consent-method { color: var(--muted); font-weight: 400; }
+#ai-consent-text { color: var(--ink); }
+#consent-models {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 5px;
+  margin: 10px 0 7px;
+  padding: 0;
+  list-style: none;
+}
+#consent-models li {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  border: 1px solid var(--panel-border);
+  border-radius: 7px;
+  background: var(--surface-subtle);
+  color: var(--ink-secondary);
+  padding: 2px 7px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+#consent-scope, #consent-privacy { color: var(--muted); line-height: 1.6; }
+#review-fields > .one-turn-choice, .one-turn-choice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 7px;
+  min-height: 34px;
+  margin: 3px 0;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink);
+  cursor: pointer;
+}
+.one-turn-choice input { accent-color: var(--ink); width: 15px; height: 15px; margin: 0; padding: 0; flex: none; }
+.one-turn-choice small { font-weight: 400; font-size: 12px; color: var(--muted); }
+#review-fields > #review-history { margin-top: 10px; }
+#review-history:has(:checked) small, #consent-history:has(:checked) small { display: none; }
+@media (max-height: 520px) {
+  #consent-models { margin-block: 5px; }
+}
+#discussion-example {
+  --example-accent: #156b54;
+  --example-tint: #eef8f3;
+  width: min(550px, 100vw - 28px);
+  line-height: 1.6;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+}
+:root[data-theme="dark"] #discussion-example { --example-accent: #89d8bd; --example-tint: #233a33; }
+#discussion-example p, #discussion-example h3 { margin: 0; }
+#discussion-example .dialog-heading { align-items: flex-start; margin-bottom: 14px; }
+#discussion-example h2 { font-size: 20px; margin-top: 3px; }
+#example-caption { font-size: 12px; color: var(--muted); }
+.example-switch {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0,1fr));
+  gap: 3px;
+  padding: 3px;
+  margin-block: 14px;
+  border-radius: var(--r-md);
+  background: var(--surface-muted);
+}
+.example-switch button {
+  min-height: 39px;
+  border: 0;
+  padding: 5px 8px;
+  border-radius: var(--r-sm);
+  font-size: 14px;
+  color: var(--muted);
+  background: transparent;
+}
+.example-switch button[aria-pressed="true"] {
+  background: var(--paper);
+  color: var(--ink);
+  font-weight: 600;
+  box-shadow: var(--shadow-xs);
+}
+.example-switch button:focus-visible { outline: 2px solid var(--ink); }
+.example-rest { display: flex; align-items: center; justify-content: space-between; margin: 14px 0 9px; gap: 8px; flex-wrap: wrap; }
+.example-rest label { font-size: 14px; font-weight: 550; }
+.example-rest select { width: auto; min-height: 40px; padding: 6px 12px; }
+#example-finish { color: var(--example-accent); font-size: 14px; }
+#example-visual .chart-original, .example-plain { white-space: pre-line; }
+.example-question { border-radius: var(--r-md); background: var(--bubble); padding: 12px 15px; }
+.example-voices { display: grid; gap: 10px; padding: 18px 2px; }
+.example-voices p { display: grid; grid-template-columns: auto 1fr; gap: 14px; color: var(--ink-secondary); }
+.example-voices strong { color: var(--ink); font-weight: 600; }
+.example-conditions { border: 0; margin: 0; padding: 0; min-width: 0; }
+.example-conditions legend { font-weight: 600; padding: 0 2px; margin-bottom: 5px; }
+.example-conditions label {
+  display: flex;
+  align-items: center;
+  padding: 8px 10px;
+  cursor: pointer;
+  border-radius: var(--r-sm);
+  gap: 9px;
+}
+.example-conditions label:hover { background: var(--surface-hover); }
+.example-conditions label:has(:checked) { background: var(--example-tint); color: var(--example-accent); }
+.example-conditions input[type="radio"] {
+  appearance: auto;
+  width: 16px;
+  min-height: 16px;
+  height: 16px;
+  flex: none;
+  accent-color: var(--example-accent);
+  margin: 0;
+  padding: 0;
+}
+.example-result { margin: 16px 2px 0; padding-left: 14px; border-left: 3px solid var(--example-accent); }
+#discussion-example h3 { font-size: 16px; font-weight: 600; margin-bottom: 4px; }
+.example-result p { color: var(--ink-secondary); }
+#discussion-example .dialog-actions { flex-wrap: wrap; margin-top: 18px; padding-top: 14px; }
+@media (max-width: 760px) {
+  .home-intro { flex-direction: column; gap: 8px; margin-top: 12px; }
+  .example-trigger { min-height: 42px; }
+  .example-conditions label { min-height: 44px; }
+  #discussion-example { padding: 18px; max-height: calc(100dvh - 24px); }
+  .example-voices p { gap: 10px; }
+}
+@media (max-width: 360px) {
+  .example-voices p { grid-template-columns: 1fr; gap: 2px; }
+}
+@media (max-height: 520px) {
+  .chat-view:has(#starter-prompts[hidden]) .home-intro { display: none; }
+}
+@media (max-height: 380px) {
+  .chat-empty .home-intro { display: none; }
+}
+@media (forced-colors: active) {
+  .example-conditions label:has(:checked) { outline: 1px solid Highlight; outline-offset: -1px; }
+}

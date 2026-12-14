@@ -5,11 +5,16 @@ from django.views.decorators.csrf import ensure_csrf_cookie
 from django.views.generic import TemplateView
 from operations.version import APP_VERSION
 from workspace.reply_style import COMMAND_PATTERN
+from workspace.memory_rules import NO_MEMORY_PATTERN, QUOTED_PATTERN
+from delivery.public_research import NO_SEARCH_PATTERN
 
 urlpatterns = [
     path('health/', lambda request: JsonResponse({'application': 'roundtable-internal', 'version': APP_VERSION})),
     path('', ensure_csrf_cookie(TemplateView.as_view(template_name='app.html', extra_context={
         'reply_style_pattern': COMMAND_PATTERN,
+        'no_search_pattern': NO_SEARCH_PATTERN,
+        'no_memory_pattern': NO_MEMORY_PATTERN,
+        'quote_pattern': QUOTED_PATTERN,
         'local_preview': lambda: settings.ENVIRONMENT == 'development',
         'open_trial': lambda: (settings.ENVIRONMENT == 'production' and settings.REGISTRATION_MODE == 'open'
                                and settings.UNLIMITED_HOURLY),

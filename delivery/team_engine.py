@@ -75,8 +75,14 @@ def _json(value):
         raise ProviderError('本次团队资料格式无效，请检查后重试。') from None
 
 
+class HistoryLimitError(ProviderError):
+    """The full selected conversation will not fit a single member request."""
+
+
 def _public_context(context):
-    if not isinstance(context, list) or not context or len(context) > 100:
+    if isinstance(context, list) and len(context) > 100:
+        raise HistoryLimitError('团队对话内容超过本轮上限，请新建会话后继续。')
+    if not isinstance(context, list) or not context:
         raise ProviderError('团队对话内容无效或超过本轮上限，请新建会话后继续。')
     public = []
     for item in context:
@@ -89,7 +95,7 @@ def _public_context(context):
     if not any(item['role'] == 'user' and item['content'].strip() for item in public):
         raise ProviderError('请先保存需要团队处理的需求。')
     if len(_json(public)) > MAX_CONTEXT_JSON_CHARS:
-        raise ProviderError('当前对话超过团队本轮上下文上限，请导出后新建会话。')
+        raise HistoryLimitError('当前对话超过团队本轮上下文上限，请导出后新建会话。')
     return public
 
 

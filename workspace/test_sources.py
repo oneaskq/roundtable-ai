@@ -137,6 +137,96 @@ class SourceAPITests(TestCase):
             kind='file', name='example.txt', media_type='text/plain', content=text,
             sha256=hashlib.sha256(text.encode()).hexdigest(), byte_size=len(text.encode()), included=included)
 
+    def _ocr(self, text='每周一 14:3O 例会'):
+        source = self.create_source(text)
+        source.name = '例会.png'
+        source.media_type = 'image/png'
+        source.metadata = {'ocr': True}
+        source.save()
+        return source
+
+    def _correct(self, item, text, revision=None):
+        if revision is None:
+            revision = self.client.get(self.url).json()['revision']
+        return self.client.post(f'/api/sources/{item.pk}', json.dumps({'revision':revision, 'correction':text}),
+                                content_type='application/json')
+
+    def test_correction_preserves_ocr_and_selects_only_the_new_version_in_its_group(self):
+        original = self._ocr()
+        other = self.create_source()
+        revision = self.client.get(self.url).json()['revision']
+        edited = '每周一 14:30 例会\n负责签到 ☀️'
+        with patch('delivery.provider.generate_reply', side_effect=AssertionError('no model')):
+            response = self._correct(original, edited, revision)
+        self.assertEqual(response.status_code, 201, response.content)
+        result = response.json()
+        previous = SourceMaterial.objects.get(pk=result['source']['id'])
+        self.assertTrue(previous.included)
+        self.assertEqual(previous.content, edited)
+        self.assertEqual(previous.sha256, hashlib.sha256(edited.encode()).hexdigest())
+        self.assertEqual(previous.byte_size, len(edited.encode()))
+        self.assertEqual(previous.metadata['corrected_from'], str(original.pk))
+        self.assertTrue(previous.metadata['user_corrected'])
+        self.assertIn('校正', previous.name)
+        self.assertNotIn('content', result['source'])
+        self.assertNotEqual(result['revision'], revision)
+        self.assertEqual(self._correct(original, edited, revision).status_code, 409)
+        self.assertEqual(self._correct(original, edited).status_code, 409)
+        self.assertEqual(self._correct(previous, '尝试修改历史记录').status_code, 400)
+        again = self._correct(original, '每周一 14:30 例会')
+        self.assertEqual(again.status_code, 201)
+        original.refresh_from_db()
+        self.assertFalse(original.included)
+        self.assertEqual(original.content, '每周一 14:3O 例会')
+        previous.refresh_from_db()
+        self.assertFalse(previous.included)
+        self.assertEqual(previous.content, edited)
+        selected = {row['id'] for row in again.json()['sources'] if row['included']}
+        self.assertEqual(selected, {str(other.pk), again.json()['source']['id']})
+
+    def test_correction_names_do_not_collide_after_deleting_an_older_version(self):
+        source = self._ocr()
+        first = self._correct(source, '校对第一次').json()['source']
+        second = self._correct(source, '校对第二次').json()['source']
+        SourceMaterial.objects.get(pk=first['id']).delete()
+        again = self._correct(source, '校对第三次').json()['source']
+        self.assertIn('校正2 · ', second['name'])
+        self.assertIn('校正3 · ', again['name'])
+        self.assertEqual(again['metadata']['corrected_from'], str(source.pk))
+        self.assertFalse(SourceMaterial.objects.get(pk=second['id']).included)
+
+    def test_correction_requires_a_current_ocr_version_and_a_valid_complete_text(self):
+        original = self._ocr()
+        before = self.client.get(self.url).json()
+        for invalid in [original.content, ' ', '控制\x00字符', '🪴'*12001, ['text'], None]:
+            with self.subTest(kind=type(invalid)):
+                self.assertEqual(self._correct(original, invalid).status_code, 400)
+        self.assertEqual(self.client.get(self.url).json(), before)
+        other = self.create_source('其他')
+        self.assertEqual(self._correct(original, '过期版本', before['revision']).status_code, 409)
+        self.assertEqual(self._correct(other, '文本文件').status_code, 400)
+        self.client.force_login(self.other)
+        self.assertEqual(self._correct(original, '跨账号', before['revision']).status_code, 404)
+        self.client.force_login(self.owner)
+        Task.objects.create(owner=self.owner, conversation=self.conversation, goal='讨论', status='running')
+        self.assertEqual(self._correct(original, '讨论中').status_code, 409)
+        self.assertEqual(SourceMaterial.objects.count(), 2)
+        original.refresh_from_db()
+        self.assertTrue(original.included)
+
+    def test_correction_over_limit_never_unchecks_or_removes_an_existing_source(self):
+        original = self._ocr('原'*6000)
+        self.create_source('其'*10000)
+        self.assertEqual(self._correct(original, '改'*6001).status_code, 409)
+        original.refresh_from_db()
+        self.assertTrue(original.included)
+        self.assertEqual(self._correct(original, '改'*6000).status_code, 201)
+        for _ in range(5):
+            self.create_source(included=False)
+        before = self.client.get(self.url).json()
+        self.assertEqual(self._correct(original, '再改一版').status_code, 409)
+        self.assertEqual(self.client.get(self.url).json(), before)
+
     def test_first_two_materials_are_in_one_draft_before_a_question_is_sent(self):
         draft_id = uuid.uuid4()
         project = Project.objects.create(owner=self.owner, title='测试项目')

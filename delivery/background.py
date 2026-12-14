@@ -9,6 +9,7 @@ from django.utils import timezone
 
 from workspace.models import Task, TaskEvent
 from workspace.conversation_lock import lock_conversation
+from .answer_review import review_is_current
 from .models import AgentStep, TeamRun
 
 
@@ -141,7 +142,13 @@ def claim_next_run():
                 stop_queued(run, '账号或任务状态已改变，后台任务已停止且未调用模型。')
                 continue
             now = timezone.now()
-            if resumed and not AgentStep.objects.filter(run=run, role='clarifier', status='completed').exists():
+            if 'answer_review' in run.decision_state:
+                # Reviews start at analysis. Their checkpoint must retain
+                # the approved answer and the explicit restart authorization.
+                if not review_is_current(run) or (resumed and not run.decision_state.get('_restart')):
+                    stop_queued(run, '审查原文或授权范围已改变，请重新选择回答并确认。')
+                    continue
+            elif resumed and not AgentStep.objects.filter(run=run, role='clarifier', status='completed').exists():
                 stop_queued(run, '问题整理记录不完整，后续步骤未自动开始。')
                 continue
             if not TeamRun.objects.filter(pk=run.pk, status='queued', started_at__isnull=True,

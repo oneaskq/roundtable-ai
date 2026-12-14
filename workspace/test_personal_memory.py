@@ -123,6 +123,17 @@ class PersonalMemoryTests(TestCase):
         self.assertEqual(recall(self.alice.pk, '不要使用个人记忆。比较两个实习。'), ())
         self.assertEqual([v for _, v in candidates('我喜欢喝茶。我不喜欢喝茶。')], ['我不喜欢喝茶'])
 
+    def test_restricted_material_scope_is_already_private_before_a_team_run_is_created(self):
+        first = self.submit('我喜欢散步。只依据我提供的材料。')
+        self.assertFalse(Memory.objects.exists())
+        updated = self.client.post('/api/messages/' + first['message']['id'] + '/edit',
+                                   {'expected_content':first['message']['content'], 'content':'我喜欢游泳。不要联网。',
+                                    'client_edit_id':str(uuid.uuid4())}, content_type='application/json')
+        self.assertEqual(updated.status_code, 201, updated.content)
+        self.assertFalse(Memory.objects.exists())
+        self.submit('我喜欢游泳。')
+        self.assertEqual(list(Memory.objects.values_list('content', flat=True)),['我喜欢游泳'])
+
     def test_paused_save_and_edit_leave_other_conversations_enabled(self):
         body = {'content': '我喜欢散步', 'pause_memory': True, 'client_message_id': str(uuid.uuid4())}
         saved = self.client.post('/api/conversations', body, content_type='application/json')

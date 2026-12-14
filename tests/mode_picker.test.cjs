@@ -16,7 +16,7 @@ test("the composer and confirmation use the same custom menu and truthful style 
     assert.doesNotMatch(markup, new RegExp('<select[^>]*id="' + id + '"'));
   }
   const rows = Array.from(picker.modes(3));
-  assert.deepEqual(rows.map(row => row.label), ["Auto", "Instant", "Thinking", "Pro"]);
+  assert.deepEqual(rows.map(row => row.label), ["Auto", "Low", "High", "Max"]);
   assert.deepEqual(rows.map(row => row.value), ["auto", "quick", "roundtable", "deep"]);
   assert.ok(rows.every(row => row.detail && !row.detail.includes("圆桌")));
   assert.doesNotMatch(markup.match(/<details id="team-picker"[\s\S]*?<\/details>/)[0], /圆桌/);
@@ -191,12 +191,12 @@ test("reflow reveals the focused row in either menu without moving pointer selec
     revealed.push(name);
   }});
   const keyboard = {matches: selector => selector === ":focus-visible"};
-  const button = {...keyboard, ...row("Pro"), parentElement:panel, closest: () => null};
+  const button = {...keyboard, ...row("Max"), parentElement:panel, closest: () => null};
   const input = {...keyboard, parentElement:models,
     closest: selector => selector === ".participant-option" ? row("Kimi") : null};
   for (const node of [button, input, {...button, matches: () => false}, {...button, parentElement:null}, null]) {
     ctx.document.activeElement = node;
     resize();
   }
-  assert.deepEqual(revealed, ["Pro", "Kimi"]);
+  assert.deepEqual(revealed, ["Max", "Kimi"]);
 });

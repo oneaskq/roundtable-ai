@@ -433,6 +433,9 @@ class ProviderTransportTests(SimpleTestCase):
             self.opener.return_value.open.side_effect = error
             with self.subTest(error=type(error).__name__), self.assertRaises(ProviderError) as caught:
                 generate_reply(self.messages, self.connection)
+            from .provider import temporary_provider_failure
+            code = error.code if isinstance(error, urllib.error.HTTPError) else None
+            self.assertEqual(temporary_provider_failure(caught.exception), code in (None, 429, 500))
             self.assertNotIn('synthetic-secret', str(caught.exception))
             self.assertEqual(self.opener.return_value.open.call_count, 1)
 

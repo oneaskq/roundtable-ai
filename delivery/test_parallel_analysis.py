@@ -210,7 +210,10 @@ class ParallelDatabaseTests(TransactionTestCase):
     def test_out_of_order_completed_sibling_survives_multiple_invalid_results(self):
         self.run_parallel(interrupted=('analysis_p1', 'analysis_p3'))
 
-    def run_parallel(self, interrupted=()):
+    def test_connection_drop_keeps_slow_valid_analyses_and_needs_owner_confirmation(self):
+        self.run_parallel(interrupted=('analysis_p2',), transport_error=True)
+
+    def run_parallel(self, interrupted=(), *, transport_error=False):
         user = get_user_model().objects.create_user(email='parallel@example.test', password='ExamplePass123!')
         self.client.force_login(user)
         conversation = Conversation.objects.create(owner=user, title='讨论')
@@ -238,6 +241,8 @@ class ParallelDatabaseTests(TransactionTestCase):
                 stage = AgentStep.objects.get(status='running').role
             payload_styles[stage] = '用英文回复、回答简短一些' in system
             if not continuing and stage in interrupted:
+                if transport_error:
+                    raise ProviderError('连接失败。', diagnostic_code='transport_error')
                 return {'choices': [{'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': '{"claims":'}}]}
             return {'choices': [{'finish_reason': 'stop', 'message': {
                 'role': 'assistant', 'content': json.dumps(fixture(stage), ensure_ascii=False)}}]}
@@ -271,6 +276,7 @@ class ParallelDatabaseTests(TransactionTestCase):
                 saved = dict(completed.values_list('role', 'public_order'))
                 self.assertEqual(set(saved), set(analysis_calls) - set(interrupted))
                 self.assertEqual(retry_details(run)['needed'], 4 + len(interrupted))
+                self.assertEqual(retry_details(run).get('kind'), 'temporary_provider' if transport_error else None)
                 self.assertFalse(run.steps.filter(role__startswith='review_', status='completed').exists())
                 url = f'/api/conversations/{conversation.id}/runs/{run.pk}/continue'
                 request = {'revision': run.updated_at.isoformat(), 'confirm_cost': False}

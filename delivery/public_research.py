@@ -26,11 +26,14 @@ _PRIVATE = re.compile(r'(?i)https?://|[\w.+-]+@[\w.-]+\.\w+|(?<!\d)1[3-9]\d[ -]?
                       r'(?:手机号|学号|身份证号|家庭住址|微信号|电子邮箱|银行卡号|我的名字|我叫)\s*[:：是为]?\s*\S+|'
                       r'(?:api[_ -]?key|access[_ -]?token|password|密码|密钥)\s*[:=：]\s*\S+')
 
-_DECLINED = re.compile(r'(?:别|不要|不用|无需|不必|不需要|禁止|不允许|不希望|不想|请勿|不)\s*(?:再|额外|主动)?'
-                       r'(?:联网|搜索|检索|查证|上网|查资料|查了|(?:在|到|去|从)?(?:网上|线上|网络上)(?:查|搜|找|检索))'
-                       r'|(?<![不非])(?:只|仅)(?:使用|用|看|参考|依据|根据|分析)(?:(?:我|用户)(?:给你?|提供|上传)的?|已有|现有|所给|本轮|当前|这些|这份)?'
+_DECLINED = re.compile(r'(?:别|不要|不用|无需|无须|不必|不需要|禁止|不允许|不能|不希望|不想|请勿|不)\s*(?:再|额外|主动|尝试)?\s*'
+                       r'(?:联网|搜索|检索|查证|上网|查资料|查了|查网页|浏览网页|访问网络|查网络资料|(?:在|到|去|从)?(?:网上|线上|网络上)(?:查|搜|找|检索))'
+                       r'|(?<![不非])(?:只|仅)(?:使用|用|看|参考|依据|根据|分析)(?:(?:我|用户)?(?:给你?|提供|上传)的?|已有|现有|所给|本轮|当前|这些|这份)?'
                        r'(?:资料|材料|附件|上传的文件)'
-                       r'|\b(?:do not|don[\'’]t|no need to|never)\s+(?:search|browse|look up)\b', re.I)
+                       r'|\b(?:do not|don[\'’]t|no need to|never)\s+(?:search|browse|look up|use (?:the )?(?:internet|web))\b', re.I)
+
+# Render this same local preference detector in the consent UI.
+NO_SEARCH_PATTERN = _DECLINED.pattern
 
 
 def declines_public_search(text):

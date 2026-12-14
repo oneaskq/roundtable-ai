@@ -31,6 +31,8 @@ function setup(store = new Map()) {
     pendingSubmission: () => null, memberReplyPending: () => false,
     api: (url, args) => { calls.push({url, body: args.body}); return new Promise(resolve => { finish = resolve; }); }
   });
+  ctx.window = {};
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../static/text-limits.js'), 'utf8'), ctx);
   vm.runInContext(getRun + send + clarify + lookupWait + monitor, ctx);
   return {ctx, run, input, state, target, calls, ack: () => finish({accepted: true})};
 }

@@ -227,3 +227,52 @@ def compact_report_questions(text):
             kept_lines.append(lines[index])
             keep.remove(question)
     return ''.join(lines[:first] + kept_lines + lines[last:])
+
+
+# Only a complete, affirmative answer to a single trade-off question can
+# retire a generic request to choose a priority. Keep partial or hedged replies.
+_CRITERION = r'[\u4e00-\u9fffA-Za-z0-9]{1,12}'
+_PAIR = re.compile(
+    rf'^(?:请问|对你来说|对您来说|你觉得|您觉得)?[，,]?(?P<a>{_CRITERION}?)(?:还是|和|与|、|或)(?P<b>{_CRITERION}?)'
+    r'[，,]?(?:你|您)?(?:哪个更重要|哪项更重要|哪一个更重要|更看重哪(?:个|项|一个)|更倾向哪(?:个|项|一个)|哪个优先|哪项优先|如何取舍)[呢？?。]*$')
+_PRIORITY_ANSWER = re.compile(
+    rf'^(?:(?:我|我们)?(?:更|最|优先|首先)?(?:看重|在意|重视|偏好|考虑|关注|注重|在乎)(?:的是)?(?P<first>{_CRITERION})'
+    rf'|(?:我觉得|我选|我更想选)?(?P<second>{_CRITERION}?)(?:更重要|最重要|第一|优先|为先)?)$')
+_OPEN_PRIORITY = re.compile(
+    r'^(?:用户的?|你的?|您的?)?(?:个人)?(?:偏好|优先级|侧重点|取舍|偏好顺序)'
+    r'(?:还|尚|仍|有)?(?:未(?:确定|定|确认|说明|明确|给出|选择)|不(?:确定|明确|清楚|明)|待(?:明确|确认|确定))$')
+_ASK_PRIORITY = re.compile(
+    r'^(?:请|需要|需|先|请先|还需)?(?:问清|核实|确认|明确|补充|确定)(?:你的?|用户的?|您的?)?(?:偏好|优先级|侧重点|取舍)$')
+
+
+def answered_priority(brief, latest):
+    """Return the user's own exact reply, with no inference about other criteria."""
+    questions = brief.get('questions')
+    supplied = brief.get('answers')
+    if (not isinstance(questions, list) or len(questions) != 1 or not isinstance(questions[0], str)
+            or not isinstance(supplied, str) or supplied != latest or not 1 < len(supplied) <= 40):
+        return ''
+    pair = _PAIR.fullmatch(re.sub(r'\s+', '', questions[0]))
+    response = _PRIORITY_ANSWER.fullmatch(re.sub(r'[ \t]', '', supplied.strip().rstrip('。!！')))
+    if not pair or not response:
+        return ''
+    choice = response['first'] or response['second']
+    options = pair['a'], pair['b']
+    if (any(re.search(r'如果|前提|可能|或者|以及|[不没无都再但或与和还等]', part) for part in (*options, choice))
+            or any(word in supplied for word in ('好像', '大概', '也许', '暂时', '要看', '假如', '看情况'))):
+        return ''
+    # The answer may specify “总成本” for “成本”, but never guess what
+    # “前者”, “都要” or a different criterion means.
+    matches = [option for option in options if choice == option or choice == '总' + option]
+    return supplied if len(matches) == 1 else ''
+
+
+def without_answered_priority(item):
+    """Drop only standalone repeats of the generic question, not other missing details."""
+    plain = item.strip().rstrip('。？?！!').strip()
+    if _OPEN_PRIORITY.fullmatch(plain) or _ASK_PRIORITY.fullmatch(plain):
+        return ''
+    # In a narrow conjunction preserve the other independent check verbatim.
+    both = re.fullmatch(r'((?:请|请先|先|还需)?(?:确认|核实|核对|明确)(?:费用|总价|价格|工期|时长|预算|报价|库存|交期))'
+                        r'(?:和|与|及)(?:你的?|用户的?)?(?:偏好|优先级)([。！!]?)', item.strip())
+    return (both[1] + both[2]) if both else item

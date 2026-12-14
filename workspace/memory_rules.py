@@ -44,6 +44,11 @@ _NO_MEMORY = re.compile(
     r"|\b(?:do not|don[’']t|never)\s+(?:remember|memorize|use (?:my )?memories|save (?:this|to memory))\b", re.I)
 
 
+NO_MEMORY_PATTERN = _NO_MEMORY.pattern
+# Python's \Z is a strict end-of-input anchor, also in multiline mode.
+QUOTED_PATTERN = QUOTED.pattern.replace(r'\Z', r'(?![\s\S])')
+
+
 def declines_memory(content):
     """A request not to remember a turn can precede or follow the preference."""
     return bool(_NO_MEMORY.search(QUOTED.sub(' ', content)))

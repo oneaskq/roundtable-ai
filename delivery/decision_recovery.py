@@ -204,9 +204,13 @@ def _validated_legacy_checkpoint(run):
 
 def retry_details(run):
     late = run.error == LATE_UPDATE
-    if run.status != 'failed' or not (late or format_failure(run.error)):
+    if run.status != 'failed':
         return None
-    checkpoint = run.decision_state.get('_recovery') or legacy_checkpoint(run)
+    saved = run.decision_state.get('_recovery')
+    transient = isinstance(saved, dict) and saved.get('interruption') == 'temporary_provider'
+    if not (late or transient or format_failure(run.error)):
+        return None
+    checkpoint = saved or legacy_checkpoint(run)
     if not checkpoint:
         return None
     if late and (not run.input_context or not checkpoint.get('late_update')
@@ -237,7 +241,7 @@ def retry_details(run):
         needed += sum(
             s.position >= failed.position
             and (
-                s.role.startswith('review_')
+                (s.role.startswith('review_') and (s.role == failed.role or s.status != 'completed'))
                 or s.role.startswith('response_') and s.role[9:] in authors
             )
             for s in steps
@@ -248,7 +252,7 @@ def retry_details(run):
             if cached_response(failed, state, _sources(checkpoint['public'], state), claims) is not None:
                 needed -= 1
     return {
-        **({'kind': 'late_update'} if late else {}),
+        **({'kind': 'late_update'} if late else {'kind': 'temporary_provider'} if transient else {}),
         'stage': failed.role,
         'label': failed.label,
         'remaining': max(0, run.max_calls - run.calls_used),

@@ -10,6 +10,7 @@ from .decision_checks import answer_required, current_rechecks, rechecked_claims
 from .decision_integrity import survey_limit
 from .decision_review import bridge_is_cited, explains_metric_limit, metric_link, review_contact_inference
 from .provider import ProviderError
+from .source_quotes import usable_quote
 from .team_engine import _public_context
 from .user_basis import basis_quote
 
@@ -29,7 +30,7 @@ def _items(value, name, limit=12):
     return value
 
 
-def _decision_conversation(context):
+def _decision_conversation(context, *, direct_report=None):
     from .report_followups import split_report_quote
     # Old assistant reports are only used via the explicit read-only reference.
     # Filter before sizing the packet: long unrelated reports shouldn't crowd out this question.
@@ -41,6 +42,11 @@ def _decision_conversation(context):
             raise ProviderError('团队对话内容格式无效。')
         if item.get('role') != 'assistant':
             pending.append({**item, 'content': split_report_quote(item['content'])[2]})
+        elif direct_report is not None and not (
+                item['content'].startswith('## 当前建议与条件\n') or item['content'] == direct_report.get('report')):
+            # A single member still needs preceding ordinary answers. Reports
+            # belong only in the selected, bounded, read-only followup field.
+            pending.append(item)
     return _public_context(pending)
 
 
@@ -106,7 +112,7 @@ def _recorded_citation(item, allowed, source_map):
         return ref if fields.get('source', ref) == ref else None
     source = source_map.get(entry.get('source'))
     if (not source or source['sha256'] != entry.get('source_sha256') or not entry.get('excerpt')
-            or entry['excerpt'] not in source['content']
+            or not usable_quote(source['content'], entry['excerpt'])
             or fields.get('source', ref) not in (ref, entry['source'])
             or any(fields[k] != entry['excerpt'] for k in ('quote', 'excerpt') if k in fields)):
         return None
@@ -129,7 +135,7 @@ def _evidence(candidates, state, source_map, *, related_ids=()):
         scope = item.get('scope', '')
         if (not isinstance(ref, str) or not isinstance(quote, str) or not quote.strip()
                 or len(quote) > 1000 or not isinstance(scope, str) or not scope.strip() or len(scope) > 500
-                or ref not in source_map or quote not in source_map[ref]['content']):
+                or ref not in source_map or not usable_quote(source_map[ref]['content'], quote)):
             continue
         source = source_map[ref]
         key = hashlib.sha256((source['sha256'] + '\0' + quote).encode('utf-8')).hexdigest()
@@ -233,7 +239,7 @@ def _finding(item, reviewer, claim, state, source_map, sequence):
         quote = item['refuted_quote']
         quote = quote.strip() if isinstance(quote, str) else ''
         original = claim.get('text', '')
-        if quote and quote in original and (quote == original or sum(c.isalnum() for c in quote) >= 4):
+        if quote and usable_quote(original, quote) and (quote == original or sum(c.isalnum() for c in quote) >= 4):
             target = quote
         else:
             verdict = 'unverified'

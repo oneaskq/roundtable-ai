@@ -23,7 +23,11 @@
       const kind = result?.decision?.response_kind;
       if (kind === "quick_group" || kind === "direct_member") continue;
       const report = message.role === "assistant" && kind !== "quick" ? result : null;
-      entries.push({message, report, sendable: result?.decision?.sendable_text, time: message.created_at || "", order: 0});
+      const quick = kind === "quick" ? result?.discussion?.find(row => row.role === "clarifier") : null;
+      entries.push({message, report, sendable: result?.decision?.sendable_text, time: message.created_at || "", order: 0,
+        ...(quick?.answer_chart ? {chart:quick.answer_chart} : {}),
+        ...(quick?.schedule_warning ? {scheduleWarning:quick.schedule_warning} : {}),
+        ...(quick?.number_warning ? {numberWarning:quick.number_warning} : {})});
     }
     for (const bundle of bundles) {
       entries.push({bundle, time: bundle.created_at || "", order: 1});
@@ -100,6 +104,7 @@
       if (role.startsWith("analysis_")) action = phases.analysis;
       else if (role.startsWith("review_") || role === "extra_review") action = phases.review;
       else if (role.startsWith("response_") || role === "extra_response") action = phases.response;
+      else if (role.startsWith("reassess_")) action = "根据你的补充复核";
       else if (role.startsWith("mention_") || role.startsWith("quick_")) action = "回复";
       else if (role === "clarifier" || role === "clarifier_peer") action = "梳理问题";
       else if (role === "synthesizer") action = "整理结论";
@@ -109,6 +114,57 @@
     }
     const phrases = [...groups].map(([action, members]) => [...members].join("、") + "正在" + action);
     return {busy: true, text: phrases.join("；") || "团队正在处理本轮问题"};
+  }
+
+  // Stage labels reflect actual saved steps. A 14-call ceiling is not a
+  // progress denominator: author replies and additional checks are optional.
+  function stageProgress(run) {
+    if (run?.workflow !== "decision_v1" || run.status !== "running" || run.decision?.direct_provider ||
+        !["deep", "roundtable"].includes(run.decision?.discussion_mode)) return [];
+    const steps = run.steps || [];
+    const group = pattern => steps.filter(step => pattern.test(step.role));
+    const groups = [
+      ["独立分析", group(/^analysis_p\d+$/), ["analysis"]],
+      ["交叉核验", group(/^review_p\d+$/), ["review"]],
+      ["按需回应", group(/^(?:response_p\d+|extra_review|extra_response|reassess_.+)$/), ["response", "extra_review"]],
+      ["整理建议", group(/^synthesizer$/), ["synthesis"]],
+    ];
+    if (!groups[0][1].length || !groups[1][1].length || !groups[3][1].length) return [];
+    const running = groups.findIndex(([, rows]) => rows.some(row => row.status === "running"));
+    const phase = running >= 0 ? running : groups.findIndex(([, , names]) => names.includes(run.decision.phase));
+    if (phase < 0) return [];
+    return groups.map(([title, rows], index) => {
+      const saved = rows.filter(row => row.status === "completed").length;
+      const total = rows.filter(row => row.status !== "skipped").length;
+      const complete = saved === total && total > 0;
+      const status = complete ? "done" : !total ? "skipped" : phase === index ? "active" : "pending";
+      if (status === "skipped" && index === 2) title = "无需回应";
+      if (index === 2 && rows.some(r => r.status === "running" && /^reassess_|^extra_review$/.test(r.role))) title = "补充复核";
+      return {title, status, count: index < 2 && status === "active" && total > 1 ? saved + "/" + total : ""};
+    });
+  }
+
+  function renderStages(element, run) {
+    if (!element) return;
+    const rows = stageProgress(run);
+    const key = JSON.stringify(rows);
+    if (element.dataset.progress === key) return;
+    element.dataset.progress = key;
+    element.hidden = !rows.length;
+    const statusLabel = {done:"已完成", active:"进行中", pending:"未开始", skipped:"已跳过"};
+    element.replaceChildren(...rows.map(({title, status, count}) => {
+      const item = document.createElement("li");
+      item.dataset.state = status;
+      if (status === "active") item.setAttribute("aria-current", "step");
+      item.setAttribute("aria-label", [title, statusLabel[status], count && "已完成 " + count].filter(Boolean).join("，"));
+      item.textContent = title;
+      if (count) {
+        const amount = document.createElement("span");
+        amount.textContent = count;
+        item.append(amount);
+      }
+      return item;
+    }));
   }
 
   function noteReceipt(run, status, providerName, target) {
@@ -152,7 +208,7 @@
 
   function recoveryAvailability(recovery) {
     const {needed, remaining, budget} = recovery;
-    const hourly = budget?.unlimited ? "，不限使用次数。" :
+    const hourly = budget?.unlimited ? "，本小时不限使用次数。" :
       budget ? `，本小时剩 ${budget.remaining} 次。` : "。";
     const allowance = `至少需 ${needed} 次调用，本轮剩 ${remaining} 次` + hourly;
     if (remaining < needed) return {enabled: false, allowance, limit: "round"};
@@ -160,5 +216,30 @@
     return {enabled: true, allowance};
   }
 
-  window.RoundtableDiscussion = {timeline, waiting, noteReceipt, turnPresentation, recoveryAvailability};
+  function resumeInfo(run) {
+    const recovery = run.decision.recovery;
+    const updating = recovery.kind === "late_update";
+    const label = recovery.label || "中断步骤";
+    const review = Boolean(run.decision.answer_review);
+    const names = (run.decision.participants || []).map(person => person.label || person.model).filter(Boolean);
+    const saved = recovery.saved || [];
+    const title = updating ? "已收到补充，建议待更新" : label + " 未完成";
+    const description = updating ? "旧建议已撤下。确认后，会结合你的补充重新整理。" :
+      recovery.kind === "temporary_provider" ?
+        (run.error || "模型连接中断。") + "已发出的请求可能计费，建议稍后再继续。" :
+      (run.error || "").replace(label, "").trim().replace(/^的/, "").replace(/[，,。]?本轮未标记完成。$/, "。") ||
+        "这一步中断了，确认后可以继续。";
+    const reuse = updating ? (run.decision.discussion_mode
+      ? "沿用原分析，请成员按最新补充复评。次数不足时优先保留一次总结，并标明未完成的复评。"
+      : "沿用原分析和核验，按最新补充重新给出建议。点名可能增加一次回复。")
+      : "从「" + label + "」核对并继续。" + (saved.length ? "沿用已保存的 " + saved.length + " 步。" : "");
+    const scope = review ? "沿用原回答和资料，不联网检索，暂停个人记忆。" : "沿用原成员和资料。";
+    const variable = /^(?:analysis_|review_|extra_review)/.test(recovery.stage) ?
+      "如有质疑，可能需要成员再回应。" : "";
+    return {title, description, reuse, scope, variable, names, saved,
+      action:updating ? "按补充更新建议" : review ? "继续审查" : "继续讨论"};
+  }
+
+  window.RoundtableDiscussion = {timeline, waiting, stageProgress, renderStages, noteReceipt, turnPresentation,
+    recoveryAvailability, resumeInfo};
 })();

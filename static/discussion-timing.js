@@ -8,7 +8,12 @@
   function elapsed(run, end) {
     const start = time(run.created_at);
     if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return "";
-    const pause = Number(run.decision?.clarification_wait_ms) || 0;
+    let pause = Math.max(0, Number(run.decision?.clarification_wait_ms) || 0);
+    for (const wait of Array.isArray(run.decision?.resume_waits) ? run.decision.resume_waits : []) {
+      if (!Array.isArray(wait)) continue;
+      const from = time(wait[0]), to = time(wait[1]);
+      if (from >= start && to > from && end > from) pause += Math.min(to, end) - from;
+    }
     return duration(end - start - pause);
   }
   function metrics(run) {
@@ -33,7 +38,8 @@
     const first = metrics(run);
     const tick = () => {
       if (!element.isConnected || element.closest("[hidden]")) { clearInterval(timer); return; }
-      element.textContent = ["已用 " + elapsed(run, Date.now()), ...first].join(" · ");
+      const total = elapsed(run, Date.now());
+      element.textContent = [total && "已用 " + total, ...first].filter(Boolean).join(" · ");
     };
     tick();
     timer = setInterval(tick, 1000);

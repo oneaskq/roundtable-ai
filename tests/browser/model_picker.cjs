@@ -1,88 +1,8 @@
 // Optional browser check. Run explicitly, outside the dependency-free Node suite.
 const {test} = require("node:test");
 const assert = require("node:assert/strict");
-const {execFileSync} = require("node:child_process");
-const fs = require("node:fs");
 const path = require("node:path");
-const {chromium, firefox, webkit} = require("playwright-core");
-
-const root = path.resolve(__dirname, "../..");
-const origin = "https://roundtable.invalid";
-const members = [
-  {id: "a", provider: "deepseek", model: "deepseek-flash", ready: true},
-  {id: "b", provider: "kimi", model: "kimi-k3.1-pro", ready: true},
-  {id: "c", provider: "qwen", model: "qwen3.7-plus", ready: true},
-];
-const fixtures = new Map([
-  ["/api/auth/me", {authenticated: true, user: {id: 1, display_name: "体验者"}}],
-  ["/api/capabilities", {team: {
-    configured: true, decision_ready: true, quick_ready: true, revision: "test",
-    members, default_member_ids: members.map(m => m.id),
-  }}],
-  ["/api/projects", {projects: []}],
-  ["/api/conversations", {conversations: []}],
-]);
-
-function renderHome() {
-  const win = process.platform === "win32";
-  const venv = path.join(root, ".venv314", win ? "Scripts/python.exe" : "bin/python");
-  const python = process.env.ROUNDTABLE_TEST_PYTHON || (fs.existsSync(venv) ? venv : win ? "python" : "python3");
-  const script = [
-    "import os, sys, django",
-    "sys.path.insert(0, os.getcwd())",
-    "os.environ['DJANGO_SETTINGS_MODULE'] = 'config.test_settings'",
-    "django.setup()",
-    "from django.template.loader import render_to_string",
-    "print(render_to_string('app.html', {'open_trial': True, 'csrf_token': 'test'}))",
-  ].join("\n");
-  return execFileSync(python, ["-I", "-B", "-X", "utf8", "-c", script],
-    {cwd: root, encoding: "utf8", windowsHide: true});
-}
-
-async function isolatedPage(browser, errors, mobile, roster = members) {
-  const page = await browser.newPage({
-    serviceWorkers: "block", hasTouch: mobile,
-    // Playwright supports touch in Firefox, but not its mobile viewport flag.
-    isMobile: mobile && browser.browserType().name() !== "firefox",
-    viewport: mobile ? {width: 390, height: 844} : {width: 1280, height: 800},
-  });
-  const body = renderHome();
-  const drafts = [];
-  const team = {...fixtures.get("/api/capabilities").team, members: roster,
-    default_member_ids: roster.filter(m => m.ready).slice(0, 3).map(m => m.id)};
-  page.setDefaultTimeout(5000);
-  page.on("pageerror", e => errors.push(e.message));
-  // No running server, browser profile or provider connection. Only the in-memory draft accepts writes.
-  await page.route("**/*", route => {
-    const req = route.request();
-    const url = new URL(req.url());
-    const key = url.pathname;
-    if (url.origin === origin && key === "/api/drafts") {
-      if (req.method() === "GET") return route.fulfill({json: {drafts}});
-      if (req.method() === "POST") {
-        const {content, conversation_id, project_id} = req.postDataJSON();
-        const revision = new Date().toISOString();
-        drafts[0] = {content, conversation_id, project_id, updated_at: revision};
-        return route.fulfill({json: {saved: true, revision}});
-      }
-    }
-    if (url.origin === origin && req.method() === "GET") {
-      if (key === "/") return route.fulfill({body, contentType: "text/html; charset=utf-8"});
-      if (key === "/api/capabilities") return route.fulfill({json: {team}});
-      if (fixtures.has(key)) return route.fulfill({json: fixtures.get(key)});
-      if (/^\/static\/[\w/-]+\.(css|js|svg|png)$/.test(key)) {
-        const file = path.join(root, key);
-        if (fs.existsSync(file)) return route.fulfill({path: file});
-      }
-    }
-    errors.push(req.method() + " " + url.origin + key);
-    return route.abort();
-  });
-  await page.goto(origin);
-  await page.locator("#message-input:enabled").waitFor();
-  await page.locator("#discussion-mode").waitFor();
-  return page;
-}
+const {root, origin, members, isolatedPage, launch} = require("./isolated.cjs");
 
 function checkMenu(menu) {
   const issues = [];
@@ -103,16 +23,6 @@ function checkMenu(menu) {
   return issues;
 }
 
-function launch() {
-  const name = process.env.ROUNDTABLE_TEST_BROWSER || "chromium";
-  const engines = {chromium, firefox, webkit};
-  if (!Object.hasOwn(engines, name)) throw new Error("Unknown browser " + name);
-  const executablePath = process.env["ROUNDTABLE_TEST_" + name.toUpperCase()];
-  if (executablePath) return engines[name].launch({executablePath});
-  if (name !== "chromium") return engines[name].launch();
-  return chromium.launch({channel: process.platform === "win32" ? "msedge" : "chromium"});
-}
-
 test("actual layout keeps all four answer styles readable and the focused row visible", async t => {
   const browser = await launch();
   t.after(() => browser.close());
@@ -127,10 +37,10 @@ test("actual layout keeps all four answer styles readable and the focused row vi
       await trigger.press("ArrowDown");
       await menu.waitFor();
       const labels = await menu.locator(".mode-name").allTextContents();
-      assert.deepEqual(labels, ["Auto", "Instant", "Thinking", "Pro"]);
+      assert.deepEqual(labels, ["Auto", "Low", "High", "Max"]);
       assert.deepEqual(await menu.evaluate(checkMenu), [], [width, height, rule].join(" "));
       const steps = labels.concat("选择模型…").map(label => [label, "ArrowDown"]);
-      steps.push(["Auto", "End"], ["选择模型…", "ArrowUp"], ["Pro", "Home"], ["Auto", "Escape"]);
+      steps.push(["Auto", "End"], ["选择模型…", "ArrowUp"], ["Max", "Home"], ["Auto", "Escape"]);
       for (const [label, key] of steps) {
         const focused = menu.locator("button:focus");
         assert.ok((await focused.innerText()).includes(label));
@@ -213,9 +123,9 @@ test("touch and keyboard share one model list with the header, without sending t
   await draft.fill(text);
   await trigger.tap();
   await menu.locator('[data-value="roundtable"]').tap();
-  assert.equal(await trigger.innerText(), "Thinking");
+  assert.equal(await trigger.innerText(), "High");
   await trigger.tap();
-  assert.match(await menu.locator('[aria-checked="true"]').innerText(), /Thinking/);
+  assert.match(await menu.locator('[aria-checked="true"]').innerText(), /High/);
   await menu.locator(".mode-models").tap();
   await menu.locator("#participant-options").waitFor();
   const icons = options.locator("img.team-chat-logo");
@@ -232,15 +142,15 @@ test("touch and keyboard share one model list with the header, without sending t
   await options.locator("label").nth(1).tap();
   await page.locator("#team-picker summary").tap();
   await trigger.tap();
-  assert.deepEqual(await menu.locator("button:disabled .mode-name").allTextContents(), ["Thinking", "Pro"]);
+  assert.deepEqual(await menu.locator("button:disabled .mode-name").allTextContents(), ["High", "Max"]);
   await menu.locator('[data-value="quick"]').tap();
-  assert.equal(await trigger.innerText(), "Instant");
+  assert.equal(await trigger.innerText(), "Low");
   assert.equal(await draft.inputValue(), text);
   assert.ok((await saved).ok());
   await page.reload();
   await page.locator("#message-input:enabled").waitFor();
   assert.equal(await draft.inputValue(), text);
-  assert.equal(await trigger.innerText(), "Instant");
+  assert.equal(await trigger.innerText(), "Low");
   assert.equal(await options.locator("input:checked").count(), 1);
   assert.equal(await page.locator("#team-names").textContent(), "千问");
   assert.deepEqual(errors, []);
@@ -297,7 +207,9 @@ test("changing the mode or available height keeps the whole draft readable", asy
     await page.locator("#discussion-mode").tap();
     await page.locator('#mode-menu [data-value="' + value + '"]').tap();
   };
-  // The draft fits beside Auto, but the wider Thinking button needs the row.
+  // Force a long localized label without relying on a font-specific width
+  // difference between Auto and High.
+  await page.addStyleTag({content: '#discussion-mode[title*="互相核对"] { min-width: 118px; }'});
   const text = "读书会明天几点开始";
   await input.fill(text);
   assert.equal(await input.evaluate(n => n.form.classList.contains("is-multiline")), false);
@@ -346,7 +258,7 @@ test("a restored group draft respects the visible Auto mode after another tab na
   await draft.fill(text);
   await trigger.click();
   await page.locator('#mode-menu [data-value="deep"]').click();
-  assert.equal(await trigger.innerText(), "Pro");
+  assert.equal(await trigger.innerText(), "Max");
   await saved;
   // Model selection is shared across tabs. Draft settings stay in this tab.
   await page.evaluate(() => localStorage.setItem("roundtable:participants:1", JSON.stringify(["a"])));
@@ -372,7 +284,7 @@ test("a restored group draft respects the visible Auto mode after another tab na
   assert.equal(await trigger.innerText(), "Auto");
   await page.keyboard.press("Enter");
   await page.locator("#ai-consent").waitFor();
-  assert.equal(await page.locator("#consent-audience").innerText(), "Instant · Kimi");
+  assert.equal(await page.locator("#consent-audience").innerText(), "Low · Kimi");
   assert.equal(await draft.inputValue(), text);
   assert.deepEqual(errors, []);
 });
@@ -420,7 +332,7 @@ test("mobile selection feedback stays inside both menus and clears on close", as
     if (nested) await page.locator("#mode-menu .picker-back").tap();
     await page.keyboard.press("Escape");
     await header.tap();
-    assert.match(await count.innerText(), /Instant/);
+    assert.match(await count.innerText(), /Low/);
     await header.tap();
   }
   assert.deepEqual(errors, []);
@@ -473,7 +385,7 @@ test("a selection limit keeps the attempted model and the reason together in a s
   await key("Escape");
   await page.setViewportSize({width: 540, height: 240});
   await header.tap();
-  assert.match(await hint.innerText(), /Instant/);
+  assert.match(await hint.innerText(), /Low/);
   await rows.first().tap();
   await verify(rows.first(), 1, /请至少保留一个模型/);
   await rows.nth(1).tap();
@@ -547,13 +459,13 @@ test("a missing addressee can be fixed beside a wrapped draft without replacing 
   assert.equal(await draft.inputValue(), text);
   assert.equal(await page.locator("#ai-consent").isVisible(), false);
   await page.keyboard.press("Enter");
-  assert.equal(await page.locator("#consent-audience").innerText(), "Instant · Kimi");
+  assert.equal(await page.locator("#consent-audience").innerText(), "Low · Kimi");
   await page.locator("#ai-consent-cancel").tap();
   await draft.fill("请把下面这句话改得简短一些。");
   await page.locator("#discussion-mode").tap();
   await menu.locator('[data-value="quick"]').tap();
   await draft.press("Enter");
-  assert.equal(await page.locator("#consent-audience").innerText(), "Instant · DeepSeek");
+  assert.equal(await page.locator("#consent-audience").innerText(), "Low · DeepSeek");
   assert.deepEqual(errors, []);
 });
 
@@ -583,19 +495,20 @@ test("a provider with multiple models requires a specific choice and preserves t
     await audience.tap();
     assert.equal(await menu.locator('[aria-checked="true"]').count(), 0);
     assert.deepEqual(await menu.locator(".mode-name").allInnerTexts(), [
-      "Instant · kimi-2026-example-extended-a", "Instant · kimi-2026-example-extended-b",
-      "Instant · DeepSeek", "Thinking", "Pro",
+      "Low · kimi-2026-example-extended-a", "Low · kimi-2026-example-extended-b",
+      "Low · DeepSeek", "High", "Max",
     ]);
     await menu.locator('[data-value="c"]').tap();
     assert.equal(await confirm.isEnabled(), true);
-    assert.equal(await audience.innerText(), "Instant · kimi-2026-example-extended-b");
+    assert.equal(await audience.innerText(), "Low · kimi-2026-example-extended-b");
     const visibleID = await audience.locator(".mode-current").evaluate(label => {
       const bounds = label.closest(".consent-details").getBoundingClientRect();
       const rect = label.getBoundingClientRect();
       return rect.top >= bounds.top && rect.bottom <= bounds.bottom && label.scrollWidth <= label.clientWidth + 1;
     });
     assert.equal(visibleID, true);
-    assert.match(await page.locator("#ai-consent-text").innerText(), /1 次.*\nKimi · kimi-2026-example-extended-b/);
+    assert.match(await page.locator("#ai-consent-text").innerText(), /1 次/);
+    assert.deepEqual(await page.locator("#consent-models li").allTextContents(), ["Kimi · kimi-2026-example-extended-b"]);
     await audience.tap();
     await menu.locator('[data-value="team"]').tap();
     assert.equal(await note.innerText(), "DeepSeek + Kimi ×2");

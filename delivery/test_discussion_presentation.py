@@ -52,6 +52,24 @@ class DiscussionPresentationTests(TestCase):
         self.run.decision_state['_analysis_input_order'] = 2
         self.assertEqual(missed(), [['乙也开放预约。', '甲的报价只含20张。']] * 2)
 
+    def test_delayed_reviews_mark_only_unseen_notes_between_input_and_publication(self):
+        for i in range(1, 4):
+            step = self.step(f'review_p{i}', {'findings': [{'reason': '先核实租金。'}]}, i)
+            step.public_order = (2, 5, 6)[i - 1]
+            step.save(update_fields=['public_order'])
+        notes = [TeamInterjection.objects.create(run=self.run, client_request_id=uuid.uuid4(), content=words,
+                  public_order=order, status='included') for order, words in
+                 ((1, '优先同场'), (3, '加两人'), (4, '租金改为200'), (7, '确认预算'))]
+        self.run.decision_state.update(_analysis_input_order=1, _turn_inputs={
+            'review_p1': [], 'review_p2': [], 'review_p3': [str(notes[1].pk)]})
+        data = serialize_run(self.run)
+        self.assertNotIn('_turn_inputs', data['decision'])
+        rows = {item['role']: item for item in data['discussion'] if item['kind'] == 'assistant'}
+        self.assertNotIn('later_user_notes', rows['review_p1'])
+        self.assertEqual(rows['review_p2']['later_user_notes'], [str(notes[1].pk), str(notes[2].pk)])
+        self.assertEqual(rows['review_p3']['later_user_notes'], [str(notes[2].pk)])
+        self.assertIn('依据补充前的信息', rows['review_p2']['full_text'])
+
     def test_direct_answer_marks_only_unseen_notes_already_visible_when_the_answer_arrived(self):
         self.run.decision_state = {'response_kind': 'direct_member', 'direct_provider': 'deepseek'}
         self.run.task.goal = '给一句可原样发给场地方的问题。'

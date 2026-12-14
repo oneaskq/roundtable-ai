@@ -147,3 +147,41 @@ class ComparisonTests(SimpleTestCase):
     def test_malformed_comparison_is_not_published(self):
         with self.assertRaises(ProviderError):
             self.run_with_options([{'name': '', 'tradeoffs': '未知'}])
+
+
+class AcceptedCorrectionTests(SimpleTestCase):
+    def test_an_accepted_change_requires_an_exact_claim_response_and_calculation(self):
+        state = {
+            'discussion_mode':'deep','phase':'completed',
+            'participants':[{'id':'p1','label':'甲'}, {'id':'p2','label':'乙'}],
+            'analyses':[{'participant':'p1','claims':[{
+                'id':'P1C1','author':'p1','text':'半年只需500元。','verification_status':'refuted',
+                'verification_ids':['R1'],'metric':'费用','proposal':'A','evidence_ids':[]}]}],
+            'reviews':[{'id':'R1','author':'p1','reviewer':'p2','claim_id':'P1C1','verdict':'refuted',
+                        'categories':['reasoning'],'reason':'请复算总价','impact':'总价','important':True,
+                        'evidence_ids':['E1']}],
+            'responses':[{'finding_id':'R1','author':'p1','decision':'accept','changed':True,
+                          'reason':'原来的乘法有误。','change_basis':'corrected_reasoning','new_evidence_ids':[]}],
+            'evidence':[{'id':'E1','type':'calculation','expression':'100*6','result':'600',
+                         'status':'executed','scope':'按每月100元计算。'}]}
+        row, = report_references(state)
+        self.assertEqual(row['accepted_change'],{'authors':['甲'],'reviewers':['乙'],'original':'半年只需500元。',
+                                               'objection':'请复算总价','response':'原来的乘法有误。'})
+        for mutate in (
+            lambda s: s.update(last_update='U2'),
+            lambda s: s.update(user_updates_during_discussion=True),
+            lambda s: s['reviews'][0].update(important=False),
+            lambda s: s['responses'][0].update(decision='reject'),
+            lambda s: s['responses'][0].update(changed=False),
+            lambda s: s['responses'][0].update(author='p2'),
+            lambda s: s['analyses'][0]['claims'][0].update(verification_status='unverified'),
+            lambda s: s['analyses'][0]['claims'][0].update(verification_ids=['R2']),
+            lambda s: s['evidence'].append(dict(s['evidence'][0])),
+            lambda s: s['evidence'][0].update(scope=''),
+            lambda s: s['evidence'][0].update(result='500'),
+            lambda s: s['evidence'][0].update(status='failed'),
+            lambda s: s['evidence'][0].update(expression='1/3'),
+        ):
+            variant = deepcopy(state)
+            mutate(variant)
+            self.assertFalse(any('accepted_change' in row for row in report_references(variant)), variant)

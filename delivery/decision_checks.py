@@ -7,6 +7,7 @@ import re
 
 from . import decision_prompts as prompts
 from .decision_arithmetic import arithmetic_warning
+from .decision_constraints import asserted_clauses, room_requirement
 from .decision_questions import unquoted_request
 from .json_parsing import normalize_reassessment_group
 
@@ -33,10 +34,14 @@ def _condition_sources(statements):
     sources = {}
     for index, turn in enumerate(statements):
         own = re.sub(r'^【协作过程中的用户发言[^】]*】\s*', '', unquoted_request(turn))
-        for clause in re.finditer(r'[^，,。；;！!\n]+', own):
+        room = room_requirement(own)
+        for clause in asserted_clauses(own):
             text = clause.group().strip()
-            if (not 2 <= len(text) <= 100 or not _CONDITION.search(text) or text not in turn
-                    or _REPORTED_OR_NEGATED.search(text) or re.search(r'[?？]|假设|假如|如果|举例|例如', text)):
+            # Preserve the position of a release such as "不需要同场" even
+            # when the phrase contains no generic correction keyword.
+            explicit = room and room[1] == text
+            if (not 2 <= len(text) <= 100 or text not in turn
+                    or (not explicit and (not _CONDITION.search(text) or _REPORTED_OR_NEGATED.search(text)))):
                 continue
             sources.pop(text, None)
             sources[text] = (index, clause)
@@ -72,7 +77,9 @@ def member_brief(packet, state):
     # The original user wording is in conversation. Retain questions so a short
     # answer can be understood. The draft itself remains available in the log.
     brief = {k: draft[k] for k in ('questions', 'answers') if draft.get(k)}
-    if state.get('_resolves_reference') and (goal := draft.get('goal') or draft.get('unconfirmed_reference')):
+    if state.get('_previous_item'):
+        brief['previous_item'] = state['_previous_item']
+    elif state.get('_resolves_reference') and (goal := draft.get('goal') or draft.get('unconfirmed_reference')):
         brief['unconfirmed_reference'] = goal
     return {**packet, 'brief': brief, 'brief_user_confirmed': False}
 
@@ -261,6 +268,12 @@ def rechecked_claims(check):
     return check.get('by_claim') or (check,)
 
 
+def revised_claims(checks):
+    """An original claim is distinct from its replacement, even if a peer once supported it."""
+    return {row['claim_id']: row['decision'] for check in checks.values() for row in rechecked_claims(check)
+            if row.get('claim_id') and row.get('decision') in ('revise', 'open')}
+
+
 def record_recheck(state, value, own, updates):
     """Attribute each decision to its own claim without counting an author twice."""
     item = value.get('reassessment')
@@ -356,6 +369,8 @@ def scope_reminder(pair, statements):
     # condition. Skip it when the affected requirement is ambiguous.
     current, clause = source
     later = [clause.string[clause.end():], *(unquoted_request(t) for t in statements[current + 1:])]
+    if room_requirement(rule) and any(room_requirement(t) for t in later):
+        return ''
     if any(re.search(r'作废|撤回|撤销|更正|取消|放宽|不再|现在允许|现在可以|改为|改成|说错|弄错|纠正', t) for t in later):
         return ''
     return rule

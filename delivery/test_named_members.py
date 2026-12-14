@@ -189,6 +189,162 @@ class NamedMembersTests(TestCase):
         self.assertEqual(response.status_code, 202, response.content)
         return self.task.runs.get()
 
+    def _ask_low(self, goal):
+        Message.objects.filter(conversation=self.conversation, role='user').update(content=goal)
+        self.task.goal = goal
+        self.task.save()
+        return self._ask_kimi(self.ids, self.ids[0])
+
+    @patch('delivery.decision_team_engine.generate_reply')
+    def test_complete_multiline_envelope_recovers_without_a_second_model_call(self, generate):
+        generate.return_value = '\x60\x60\x60json {"reply":"1. 提交样稿\n2. 等待确认",} \x60\x60\x60'
+        run = self._ask_low('列出两条建议。')
+        process_next_run()
+        run.refresh_from_db()
+        self.assertEqual((run.status, run.calls_used, generate.call_count), ('completed', 1, 1))
+        body = '1. 提交样稿\n2. 等待确认'
+        self.assertEqual(json.loads(run.steps.get().output), {'reply':body})
+        self.assertTrue(Message.objects.get(pk=run.decision_state['result_message_id']).content.endswith(body))
+
+    @patch('delivery.decision_team_engine.generate_reply')
+    def test_low_preserves_a_requested_long_form_answer_in_one_call(self, generate):
+        body = '\n\n'.join(f'{n}. {("这是用户要求保留的示例。" * 20)}' for n in range(1, 11))
+        self.assertGreater(len(body), 2000)
+        generate.return_value = json.dumps({'reply': body}, ensure_ascii=False)
+        run = self._ask_low('每段保留原文，按序写出这十段。')
+        process_next_run()
+        run.refresh_from_db()
+        self.assertEqual((run.status, run.calls_used, run.max_calls), ('completed', 1, 1))
+        self.assertEqual(generate.call_count, 1)
+        instruction = generate.call_args.kwargs['system_instruction']
+        self.assertIn('单独向你提问', instruction)
+        self.assertNotIn('用一两句', instruction)
+        self.assertIn('Kimi', json.loads(generate.call_args.args[0][0]['content'])['member'])
+        self.assertEqual(json.loads(run.steps.get().output)['reply'], body)
+        self.assertTrue(Message.objects.get(pk=run.decision_state['result_message_id']).content.endswith(body))
+
+    @patch('delivery.decision_team_engine.generate_reply')
+    def test_low_uses_only_the_last_expression_and_does_not_publish_an_incorrect_draft(self, generate):
+        generate.return_value = '{"reply":"答案是 75。", "sendable_text":"75"}'
+        run = self._ask_low('算一下（0.2＋0.1）× 2500 等于多少？')
+        process_next_run()
+        run.refresh_from_db()
+        self.assertEqual((run.status, run.calls_used, generate.call_count), ('completed', 1, 1))
+        sent = json.loads(generate.call_args.args[0][0]['content'])
+        self.assertEqual(sent['verified_calculation'], {'expression': '(0.2+0.1)*2500', 'result': '750'})
+        output = json.loads(run.steps.get().output)
+        self.assertEqual(output['original_reply'], '答案是 75。')
+        self.assertNotIn('sendable_text', output)
+        self.assertIn('系统复算得到 (0.2+0.1)×2500 = 750', output['reply'])
+        self.assertIn(output['reply'], Message.objects.get(pk=run.decision_state['result_message_id']).content)
+
+    @patch('delivery.decision_team_engine.generate_reply')
+    def test_low_transform_preserves_source_decisions_through_history_and_export(self, generate):
+        from .published_reports import report_for_run
+        from .run_presentation import serialize_run
+        body = '选甲。更正，选乙。\n\n原文：选甲，100元，比乙110元便宜20元。'
+        generate.return_value = json.dumps({'reply': body}, ensure_ascii=False)
+        run = self._ask_low('请把下面这段话转换为简体中文，别改数字：“' + body + '”')
+        process_next_run()
+        run.refresh_from_db()
+        self.assertEqual((run.status, run.calls_used, generate.call_count), ('completed', 1, 1))
+        instruction = generate.call_args.kwargs['system_instruction']
+        self.assertIn('本轮是文字处理', instruction)
+        self.assertNotIn('sendable_text', instruction)
+        self.assertNotIn('少数成员', instruction)
+        self.assertNotIn(body, instruction)
+        self.assertTrue(json.loads(generate.call_args.args[0][0]['content'])['text_transformation'])
+        saved = Message.objects.get(pk=run.decision_state['result_message_id']).content
+        self.assertTrue(saved.endswith(body), saved)
+        self.assertEqual(json.loads(run.steps.get().output)['reply'], body)
+        public = serialize_run(run)
+        self.assertEqual(public['discussion'][0]['content'], body)
+        self.assertEqual(report_for_run(saved, run, public_run=public), saved)
+
+    @patch('delivery.decision_team_engine.generate_reply')
+    def test_low_transform_and_check_still_flags_a_wrong_price_comparison(self, generate):
+        body = '选甲，100元，比乙110元便宜20元。'
+        generate.return_value = json.dumps({'reply': body}, ensure_ascii=False)
+        run = self._ask_low('先重写并核对差额，原文是“' + body + '”')
+        process_next_run()
+        run.refresh_from_db()
+        self.assertEqual((run.status, run.calls_used), ('completed', 1))
+        self.assertNotIn('text_transformation', json.loads(generate.call_args.args[0][0]['content']))
+        self.assertIn('差额不一致', json.loads(run.steps.get().output)['reply'])
+
+    @patch('delivery.decision_team_engine.generate_reply')
+    def test_low_limits_and_drafts_use_only_relevant_instructions(self, generate):
+        generate.return_value = '{"reply":"请问周三能否见面？","sendable_text":"请问周三能否见面？"}'
+        run = self._ask_low('帮我写一句可直接发给同事的消息，问周三能否见面。')
+        process_next_run()
+        run.refresh_from_db()
+        self.assertEqual((run.status, run.calls_used), ('completed', 1))
+        instruction = generate.call_args.kwargs['system_instruction']
+        self.assertIn('sendable_text', instruction)
+        self.assertIn('限制针对整个答复', instruction)
+        self.assertIn('不能写成用户能做到的事', instruction)
+
+    @patch('delivery.decision_team_engine.generate_reply')
+    def test_single_reply_reports_count_mismatch_without_adding_a_call(self, generate):
+        from .run_presentation import serialize_run
+        original = '1. 从附近出发\n2. 约好时间'
+        generate.return_value = json.dumps({'reply':original, 'output_format':{'type':'json'}})
+        run = self._ask_low('请给我三条建议，每条单独一行。')
+        process_next_run()
+        run.refresh_from_db()
+        self.assertEqual((run.status, run.calls_used, generate.call_count), ('completed', 1, 1))
+        turn = serialize_run(run)['discussion'][0]
+        self.assertEqual(turn['content'], original)
+        self.assertIn('2 个列表项', turn['output_format']['issues'][0])
+        self.assertNotIn('type', turn['output_format'])
+
+    @patch('delivery.decision_team_engine.generate_reply')
+    def test_single_reply_literal_json_is_validated_and_preserved_in_history(self, generate):
+        from .run_presentation import serialize_run
+        payload = '{"fee":0.1234567890123456789,"text":"**保留**"}'
+        generate.return_value = '{"reply":' + payload + '}'
+        run = self._ask_low('整理成费用明细，只输出 JSON。')
+        process_next_run()
+        run.refresh_from_db()
+        self.assertEqual((run.status, run.calls_used, generate.call_count), ('completed', 1, 1))
+        turn = serialize_run(run)['discussion'][0]
+        self.assertEqual(turn['content'], payload)
+        self.assertEqual(turn['output_format'], {'type':'json'})
+        self.assertIn('用户只需要 JSON', generate.call_args.kwargs['system_instruction'])
+        self.assertTrue(Message.objects.get(pk=run.decision_state['result_message_id']).content.endswith(payload))
+
+    @patch('delivery.decision_team_engine.generate_reply')
+    def test_embedded_arithmetic_warning_survives_history_copy_and_review_without_a_draft(self, generate):
+        from .published_reports import report_for_run
+        from .run_presentation import serialize_run
+        original = '按报价算，12.5×8=90元。'
+        generate.return_value = json.dumps({'reply':original, 'sendable_text':'请确认费用是否为90元。'})
+        run = self._ask_low('帮我写一条可直接发给同事的消息，请他确认费用。单价12.5元，数量8件。')
+        process_next_run()
+        run.refresh_from_db()
+        self.assertEqual((run.status, run.calls_used, generate.call_count), ('completed', 1, 1))
+        turn = serialize_run(run)['discussion'][0]
+        self.assertEqual(turn['content'], original)
+        self.assertIn('100元', turn['output_format']['calculation_warning'])
+        self.assertTrue(turn['full_text'].startswith('【复算提示】'))
+        self.assertNotIn('sendable_text', turn)
+        self.assertNotIn('sendable_text', json.loads(run.steps.get().output))
+        saved = Message.objects.get(pk=run.decision_state['result_message_id']).content
+        self.assertIn(turn['full_text'],saved)
+        self.assertEqual(report_for_run(saved,run),saved)
+
+    @patch('delivery.decision_team_engine.generate_reply')
+    def test_embedded_arithmetic_does_not_interfere_with_copying_or_translation(self, generate):
+        from .run_presentation import serialize_run
+        original = '按报价算，12.5×8=90元。'
+        generate.return_value = json.dumps({'reply':original})
+        run = self._ask_low('把“' + original + '”改成简体中文，文字和数字都保留。')
+        process_next_run()
+        run.refresh_from_db()
+        turn = serialize_run(run)['discussion'][0]
+        self.assertEqual(turn['content'],original)
+        self.assertNotIn('output_format',turn)
+
     def test_mention_during_a_single_call_keeps_the_model_already_chosen(self):
         self.team['verifier'] = replace(self.team['challenger'], model='another-kimi-model')
         first, second = self.ids[0], connection_revision(self.team['verifier'])

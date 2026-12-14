@@ -24,7 +24,7 @@ from . import execution
 from .member_address import member_connection
 from .models import AgentStep, RequestBudget, TeamRun
 from .planning import PlanToolsUnavailable
-from .provider import ProviderError, generate_reply, merge_token_usage, usage_tracking
+from .provider import ProviderError, generate_reply, merge_token_usage, temporary_provider_failure, usage_tracking
 from .public_research import declines_public_search, search_provider_name, set_automatic_search, suggested_query
 from .run_inputs import note_entry, schedule_steps
 from .run_presentation import quoted_member_turn
@@ -154,13 +154,19 @@ class TeamExecution:
         self._claim_steps([(role, label, connection)], clear_output=True)
 
     def before_batch(self, items):
-        self._claim_steps(items, clear_output=False)
+        reviews = all(role.startswith('review_') for role, _, _ in items)
+        if reviews:
+            self.stage_checkpoint.clear()
+        return self._claim_steps(items, clear_output=False, require_quiet=reviews)
 
-    def _claim_steps(self, items, *, clear_output):
+    def _claim_steps(self, items, *, clear_output, require_quiet=False):
         # Single and parallel calls acquire their entire budget and pending
         # steps atomically. A failed claim rolls back every member of the batch.
         count = len(items)
         with self.locked():
+            if require_quiet and self.run.interjections.filter(status='pending').exists():
+                # No budget charged. The serial reviewer will collect this note.
+                return False
             active_style.set(current_style(self.owner.pk, self.conversation.id))
             now = timezone.now()
             if not self.active_task().update(updated_at=now):
@@ -239,7 +245,8 @@ class TeamExecution:
                 from .report_followups import resolve_report, split_report_quote
                 ordinal, excerpt, question = split_report_quote(content)
                 if ordinal:
-                    report = resolve_report(self.conversation, content)
+                    report = resolve_report(self.conversation, content,
+                                            excerpt_only=bool(self.run.decision_state.get('question_only')))
                     discussion.append({'member': '此前圆桌报告', 'role': '用户引用的历史分析，须重新核查',
                                        'content': excerpt, 'prior_evidence': (report or {}).get('prior_evidence', [])})
                     content = question
@@ -420,10 +427,25 @@ class TeamExecution:
             if later or entry not in member_context:
                 member_context.append(entry)
         quoted_turns = [quoted for item in pending if (quoted := quoted_member_turn(item))]
+        references, format_check = {}, {}
         answer = quick_member_reply(member_context, quoted_turns, conn, 'quick_' + member['id'], '点名回复',
                                     self.before_step, self.after_step, direct_member=member['label'],
-                                    followup_report=state.get('followup_report'), sources=state.get('sources'))
+                                    followup_report=state.get('followup_report'), sources=state.get('sources'),
+                                    references=references, question_only=state.get('question_only', False),
+                                    format_check=format_check)
+        # New single-member replies were already checked against the actual
+        # request, including any notes received before dispatch. Reapplying
+        # legacy advice cleanup to each paragraph can corrupt translations.
+        state['_direct_checked'] = True
         quick_content = f'{member["label"]}：{answer}'
+        if note := format_check.get('calculation_warning'):
+            quick_content = f'{member["label"]}：【复算提示】{note}\n\n{answer}'
+        if format_check:
+            state['_direct_format'] = {'role': 'quick_' + member['id'], **format_check}
+        if references:
+            state['_direct_references'] = {'role': 'quick_' + member['id'], **references}
+            if warning := references.get('warning'):
+                quick_content += '\n\n【引文提示】' + warning
         state.update(phase='completed', stop_reason='已由指定成员回复。')
         state.pop('sources', None)
         self.synthesis_seen = {i.id for i in pending}
@@ -478,7 +500,8 @@ class TeamExecution:
                 AgentStep.objects.create(run=self.run, position=position, role=role, label='群聊回复',
                                          provider=connection.provider, model=connection.model)
             answer = quick_member_reply(self.context, replies, connection, role, '群聊回复', self.before_step, self.after_step,
-                                        followup_report=state.get('followup_report'), sources=state.get('sources'))
+                                        followup_report=state.get('followup_report'), sources=state.get('sources'),
+                                        question_only=state.get('question_only', False))
             replies.append({'member': connection.provider_label, 'content': answer})
         if self.run.interjections.filter(status='pending').exists():
             if self.run.interjections.filter(status='pending', target_provider='').exists():
@@ -581,6 +604,8 @@ class TeamExecution:
             allow_extra_round=lambda: TeamRun.objects.filter(pk=self.run.pk, calls_used__lte=self.run.max_calls - 3).exists(),
             has_pending_interjections=lambda: self.run.interjections.filter(status='pending').exists(),
             parallel_analysis=not db_connection.in_atomic_block,
+            parallel_review=(not db_connection.in_atomic_block
+                             and state.get('discussion_mode') in ('roundtable', 'deep')),
             before_batch=self.before_batch, restart=restart, checkpoint=self.capture, reuse_response=self.reuse,
         )
 
@@ -767,9 +792,12 @@ class TeamExecution:
             return RunResult(error.status, error.message)
         except ProviderError as error:
             role = self.stage_checkpoint.get('stage', '')
-            recover = (self.run.workflow == 'decision_v1' and format_failure(str(error))
+            transient = temporary_provider_failure(error)
+            recover = (self.run.workflow == 'decision_v1' and (format_failure(str(error)) or transient)
                        and (role.startswith(('analysis_', 'response_', 'review_', 'reassess_'))
                             or role in ('extra_response', 'extra_review', 'synthesizer')))
+            if recover and transient:
+                self.stage_checkpoint['interruption'] = 'temporary_provider'
             self.end_run(str(error), recover=recover)
             return RunResult(502, str(error))
         except Exception as exc:

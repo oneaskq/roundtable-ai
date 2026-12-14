@@ -160,6 +160,18 @@ def _docx(raw):
         raise SourceParseError('Word文件损坏或格式不受支持。') from None
 
 
+def corrected_text(original, text, number):
+    """Create a distinct user-authored text source; never alter the OCR record."""
+    content = _bounded_text(text.replace('\r\n', '\n').replace('\r', '\n'))
+    raw = content.encode('utf-8')
+    name = f'校正{number} · {PurePosixPath(original.name).stem[:172]}.txt'
+    metadata = {'extraction': 'user', 'format': 'txt', 'original_stored': False,
+                'user_corrected': True, 'corrected_from': str(original.pk),
+                'scope': '用户校正的识别文字，未核对原图。引用时请注明来自校正版。'}
+    return {'name': name, 'content': content, 'media_type': 'text/plain', 'source_url': '',
+            'byte_size': len(raw), 'sha256': hashlib.sha256(raw).hexdigest(), 'metadata': metadata}
+
+
 def parse_uploaded_source(uploaded):
     name = _safe_name(uploaded.name)
     extension = PurePosixPath(name).suffix.lower()

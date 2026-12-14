@@ -71,6 +71,13 @@ class ProviderError(Exception):
         self.diagnostic_code = diagnostic_code
 
 
+def temporary_provider_failure(error):
+    """Only explicit transport interruptions can be resumed by the owner."""
+    return isinstance(error, ProviderError) and error.diagnostic_code in {
+        'transport_error', 'http_408', 'http_429', 'http_500', 'http_502', 'http_503', 'http_504',
+    }
+
+
 def safe_provider_diagnostic(error):
     """Return only an allowlisted error category, never an upstream response body."""
     code = getattr(error, 'diagnostic_code', '')
@@ -266,7 +273,7 @@ def _request(connection, suffix, payload=None, *, timeout=50):
     except urllib.error.HTTPError as error:
         raise _http_error(error) from None
     except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException):
-        raise ProviderError('模型服务连接失败或超时；本次没有自动重试。') from None
+        raise ProviderError('模型服务连接失败或超时；本次没有自动重试。', diagnostic_code='transport_error') from None
     except ConnectionError as error:
         raise ProviderError(str(error)) from None
     except (ValueError, KeyError, IndexError, TypeError, RecursionError):

@@ -21,17 +21,26 @@
       const byId = (id) => document.getElementById(id);
       const ui = Object.fromEntries([
         "sources-open", "source-chips", "sources-dialog", "sources-close", "sources-done", "sources-description",
-        "sources-library", "source-upload", "source-file", "source-link-toggle", "source-link-form", "source-url", "source-fetch",
+        "sources-title", "source-list-heading", "source-dialog-footer", "source-camera", "source-camera-input",
+        "source-album", "source-album-input", "sources-library", "source-upload", "source-file", "source-link-toggle", "source-link-form", "source-url", "source-fetch",
         "sources-list", "sources-count", "sources-status", "sources-refresh", "sources-error", "sources-cancel-request",
-        "source-paste-toggle", "source-paste-form", "source-paste-name", "source-paste-text", "source-paste-save",
+        "source-paste-toggle", "source-paste-form", "source-paste-name", "source-paste-text", "source-paste-limit", "source-paste-save",
         "source-preview", "source-preview-back", "source-preview-title", "source-preview-meta", "source-preview-link", "source-preview-content",
+        "source-correct", "source-correction-form", "source-correction", "source-correction-limit",
+        "source-correction-save", "source-correction-cancel",
       ].map((id) => [id, byId(id)]));
       let context = { conversationId: null, revision: null, running: false, blocked: false };
       let sources = [], revision = null, loaded = false, loading = false, busy = false;
       let generation = 0, listSequence = 0, detailSequence = 0, mutationSequence = 0;
       let listController = null, detailController = null, mutationController = null;
       let busySignature = "false:false", previewId = null, deletingId = null;
-      let draftId = crypto.randomUUID();
+      let draftId = crypto.randomUUID(), progress = "", photoNote = "", processingPhoto = false;
+      let batchSaved = 0, backgroundError = "";
+      const pickers = [["source-camera","source-camera-input"],["source-album","source-album-input"],["source-upload","source-file"]];
+      const openedFor = new WeakMap();
+      // Unsaved corrections live only in this conversation and this page.
+      const corrections = new Map();
+      let editingRevision = "";
       const current = (token) => token === generation && (context.conversationId || context.allowDraft) && !context.blocked;
       const getState = () => ({ revision, sources: sources.map((item) => ({ ...item })), loaded, loading, busy });
       const notifyBusy = () => {
@@ -49,7 +58,10 @@
       const resetPreview = () => {
         detailSequence++; detailController?.abort(); detailController = null; previewId = null;
         ui["source-preview"].hidden = true; ui["sources-library"].hidden = false;
-        ui["source-preview-content"].textContent = ""; ui["source-preview-title"].textContent = "";
+        ui["source-preview-content"].textContent = ""; ui["source-preview-content"].hidden = false;
+        ui["source-correction-form"].hidden = true; ui["source-correction"].value = "";
+        ui["source-correct"].hidden = true; editingRevision = "";
+        ui["source-preview-title"].textContent = "";
         ui["source-preview-meta"].textContent = ""; ui["source-preview-link"].hidden = true;
         ui["source-preview-link"].removeAttribute("href");
       };
@@ -60,16 +72,36 @@
         ui["sources-open"].title = "添加或查看参考材料";
         ui["sources-open"].setAttribute("aria-label", selected.length ? `参考材料，已选 ${selected.length} 份` : "添加材料");
         ui["source-chips"].replaceChildren();
+        if (busy || backgroundError) {
+          const label = backgroundError ? "材料处理有问题，点此查看" : (progress || "正在处理材料…");
+          const activity = make("button", "source-chip pending-source", label);
+          activity.type = "button"; activity.title = label;
+          activity.addEventListener("click", () => open());
+          ui["source-chips"].append(activity);
+        }
         for (const item of selected) {
           const chip = make("button", "source-chip", item.name || "参考材料");
           chip.type = "button"; chip.title = sourceLabel(item); chip.disabled = context.blocked;
           chip.addEventListener("click", () => open(item.id)); ui["source-chips"].append(chip);
         }
-        ui["source-chips"].hidden = !selected.length;
+        ui["source-chips"].hidden = !selected.length && !busy && !backgroundError;
         ui["sources-count"].textContent = sources.length ? `${selected.length} / ${sources.length} 份已选 · ${number(selected.reduce((sum, item) => sum + (Number(item.char_count) || 0), 0))} 字符` : "已添加 0 份";
-        const status = loading ? "正在读取材料…" : busy ? "正在处理材料…" : context.running ? "任务处理期间可预览材料，暂不能更改选择。" : "";
+        ui["sources-title"].textContent = sources.length ? "参考材料" : "添加材料";
+        ui["source-list-heading"].hidden = !sources.length && (!context.conversationId || loaded || loading);
+        const editing = !ui["source-correction-form"].hidden;
+        ui["source-dialog-footer"].hidden = !busy && !loading && (!sources.length || editing);
+        ui["source-correct"].disabled = !editable() || sources.length >= 8;
+        ui["source-correction"].disabled = !editable();
+        ui["source-correction-save"].disabled = !editable();
+        ui["source-correction-cancel"].disabled = busy;
+        ui["source-preview-back"].disabled = busy;
+        ui["source-correct"].title = sources.length >= 8 ? "需空出一份材料的位置" : "";
+        if (editing) updateCorrection();
+        const status = loading ? "正在读取材料…" : busy ? progress || "正在处理材料…" :
+          context.running ? "任务处理期间可预览材料，暂不能更改选择。" :
+          sources.length >= 8 ? "已添加 8 份，删除一份后可继续添加。" : sources.length ? photoNote : "";
         ui["sources-status"].textContent = status; ui["sources-status"].hidden = !status;
-        ui["source-upload"].disabled = !editable() || sources.length >= 8;
+        for (const [btn] of pickers) ui[btn].disabled = !editable() || sources.length >= 8;
         ui["source-link-toggle"].disabled = !editable() || sources.length >= 8;
         ui["source-paste-toggle"].disabled = !editable() || sources.length >= 8;
         ui["source-paste-save"].disabled = !editable() || sources.length >= 8;
@@ -77,13 +109,13 @@
         ui["source-fetch"].disabled = !editable() || sources.length >= 8;
         ui["sources-refresh"].disabled = busy || loading || !context.conversationId || context.blocked;
         ui["sources-cancel-request"].hidden = !busy && !loading;
+        ui["sources-cancel-request"].textContent = processingPhoto ? "取消处理" : "停止等待";
+        ui["sources-done"].textContent = busy ? "收起" : "完成";
+        ui["sources-done"].title = busy ? "收起面板，在当前页面继续处理" : "完成";
         const focusId = document.activeElement?.dataset?.sourceId;
         ui["sources-list"].replaceChildren();
-        if (!sources.length && !loading && !busy) {
-          ui["sources-list"].append(make("p", "source-empty", context.conversationId && !loaded
-            ? "重新载入材料后即可使用。"
-            : "暂未添加参考材料。可上传文件、读取网页或直接粘贴文字。"));
-        }
+        if (!sources.length && !loading && !busy && context.conversationId && !loaded)
+          ui["sources-list"].append(make("p","source-empty","重新载入材料后即可使用。"));
         for (const item of sources) {
           const row = make("div", `source-row${item.included ? "" : " excluded"}`);
           const selectedBox = make("input"); selectedBox.type = "checkbox"; selectedBox.checked = Boolean(item.included);
@@ -94,7 +126,8 @@
           const name = make("button", "source-name", item.name || "未命名材料"); name.type = "button";
           name.addEventListener("click", () => preview(item.id));
           const url = safeLink(item.source_url);
-          let origin = item.kind === "web" ? "网页" : "文件";
+          let origin = item.kind === "web" ? "网页" : item.metadata?.user_corrected ? "用户校正版" :
+            item.metadata?.ocr ? "图片识别" : "文件";
           if (url) origin = new URL(url).hostname;
           body.append(name, make("span", "source-row-meta", `${origin} · ${number(item.char_count)} 字符${item.included ? "" : " · 本轮未选"}`));
           if (item.metadata?.incomplete_ocr_pages?.length) {
@@ -131,6 +164,9 @@
       function apply(data) {
         if (!data || !Array.isArray(data.sources) || typeof data.revision !== "string") throw new Error("材料列表格式无效，请重新载入。");
         sources = data.sources; revision = data.revision; context.revision = revision; loaded = true;
+        for (const id of corrections.keys()) {
+          if (!sources.some(source => source.id === id)) corrections.delete(id);
+        }
         render(); onChange({ ...data, ...getState(), conversationId: context.conversationId });
       }
 
@@ -154,9 +190,14 @@
       function cancelWaiting(message = true) {
         listSequence++; mutationSequence++; listController?.abort(); mutationController?.abort();
         listController = null; mutationController = null;
-        if (busy || loading) loaded = false;
+        if (busy && !processingPhoto || loading) loaded = false;
         busy = false; loading = false;
-        if (message) showError("已停止等待。重新载入可确认材料是否已保存。");
+        if (message) {
+          const saved = busy && batchSaved ? "已添加 " + batchSaved + " 份。" : "";
+          showError(saved + (processingPhoto ? "已取消处理这张照片，未上传。" : "已停止等待。重新载入可确认材料是否已保存。"));
+        }
+        batchSaved = 0;
+        processingPhoto = false; progress = "";
         render(); notifyBusy();
       }
 
@@ -168,12 +209,34 @@
 
       async function open(sourceId = null) {
         if ((!context.conversationId && !context.allowDraft) || context.blocked) return;
-        showError(); resetPreview();
+        const notice = backgroundError;
+        backgroundError = "";
+        showError(notice); resetPreview();
+        if (!busy && !notice) photoNote = "";
+        render();
         ui["sources-dialog"].showModal();
+        ui["sources-dialog"].scrollTop = 0;
         const token = generation;
         await refresh();
         if (!current(token) || !ui["sources-dialog"].open) return;
-        if (sourceId && sources.some((item) => item.id === sourceId)) await preview(sourceId);
+        if (notice && !busy) showError(notice);
+        else if (sourceId && sources.some((item) => item.id === sourceId)) await preview(sourceId);
+      }
+
+      // A corrected copy may be the starting text, but the server always
+      // creates a new sibling from the original OCR record and its revision.
+      function correctionTarget(id) {
+        const meta = sources.find(item => item.id === id)?.metadata;
+        if (meta?.ocr) return id;
+        if (meta?.user_corrected) {
+          return sources.find(item => item.id === meta.corrected_from && item.metadata?.ocr)?.id;
+        }
+      }
+      function updateCorrectButton(id) {
+        const target = correctionTarget(id);
+        ui["source-correct"].hidden = !target;
+        ui["source-correct"].textContent = corrections.has(id) ? "继续校正" :
+          target && target !== id ? "再次校正" : "校正文字";
       }
 
       async function preview(id) {
@@ -193,22 +256,28 @@
           if (!item || typeof item.content !== "string") throw new Error("材料正文格式无效。");
           ui["source-preview-title"].textContent = item.name || "参考材料";
           ui["source-preview-content"].textContent = item.content;
+          updateCorrectButton(id);
           ui["source-preview-meta"].textContent = `${number(item.char_count ?? Array.from(item.content).length)} 字符 · ${item.metadata?.scope || (item.kind === "web" ? "网页正文" : "提取的文字")}`;
           const url = safeLink(item.source_url);
           if (url) { ui["source-preview-link"].href = url; ui["source-preview-link"].hidden = false; }
+          if (correctionTarget(id) && sources.length >= 8) ui["source-preview-meta"].textContent += " 校正版需空出一份材料的位置。";
         } catch (error) {
           if (current(token) && sequence === detailSequence && error.name !== "AbortError") { ui["source-preview-meta"].textContent = "正文未能载入"; showError(error.message || "暂时无法读取正文。"); }
         }
       }
 
-      async function mutate(path, body, afterSave, method = "POST") {
+      async function mutate(path, body, afterSave, method = "POST", errorPrefix = "") {
         if (!editable()) return;
         const token = generation, sequence = ++mutationSequence, conversationId = context.conversationId;
         const previousFocus = document.activeElement, previousSourceId = previousFocus?.dataset?.sourceId;
         listSequence++; listController?.abort(); listController = null; loading = false;
         mutationController = new AbortController(); const controller = mutationController;
-        busy = true; showError(); render(); onMutationStart(); notifyBusy();
+        busy = true; backgroundError = ""; showError(); render(); onMutationStart(); notifyBusy();
         try {
+          if (typeof body === "function") {
+            body = await body(controller.signal);
+            if (!current(token) || sequence !== mutationSequence || controller.signal.aborted || context.running) return;
+          }
           const result = await api(path, { method, body, signal: controller.signal });
           if (!current(token) || sequence !== mutationSequence) return;
           if (!context.conversationId && result.conversation) {
@@ -221,11 +290,15 @@
           apply(data); afterSave?.(); return true;
         } catch (error) {
           if (current(token) && sequence === mutationSequence && error.name !== "AbortError") {
-            loaded = false; showError(error.message || "材料未能保存，请重新载入确认。");
+            if (!processingPhoto) loaded = false;
+            const message = errorPrefix + (error.message || "材料未能保存，请重新载入确认。");
+            if (!ui["sources-dialog"].open) backgroundError = message;
+            showError(message);
           }
         } finally {
           if (current(token) && sequence === mutationSequence) {
-            busy = false; mutationController = null; render(); notifyBusy();
+            busy = false; processingPhoto = false; batchSaved = 0; progress = "";
+            mutationController = null; render(); notifyBusy();
             if (ui["sources-dialog"].open) {
               const target = previousSourceId ? Array.from(ui["sources-list"].querySelectorAll("input")).find((input) => input.dataset.sourceId === previousSourceId) : previousFocus;
               if (target?.isConnected && !target.disabled) target.focus();
@@ -253,10 +326,13 @@
           listController = null; detailController = null; mutationController = null;
           sources = []; revision = null; loaded = false; loading = false; busy = false; deletingId = null;
           showError(); resetPreview(); ui["sources-dialog"].close();
-          ui["source-file"].value = ""; ui["source-url"].value = "";
+          for (const [,id] of pickers) ui[id].value = "";
+          progress = ""; photoNote = ""; processingPhoto = false;
+          batchSaved = 0; backgroundError = ""; corrections.clear();
+          ui["source-url"].value = "";
           ui["source-link-form"].hidden = true; ui["source-link-toggle"].setAttribute("aria-expanded", "false");
           ui["source-paste-form"].hidden = true; ui["source-paste-toggle"].setAttribute("aria-expanded", "false");
-          ui["source-paste-text"].value = ""; ui["source-paste-name"].value = "";
+          ui["source-paste-text"].value = ""; ui["source-paste-name"].value = ""; updatePasteLimit();
           draftId = crypto.randomUUID();
         }
         context = incoming; render(); notifyBusy();
@@ -268,53 +344,109 @@
       ui["sources-dialog"].addEventListener("cancel", (event) => { event.preventDefault(); close(); });
       ui["sources-refresh"].addEventListener("click", () => refresh());
       ui["sources-cancel-request"].addEventListener("click", () => cancelWaiting());
-      ui["source-upload"].addEventListener("click", () => { if (editable()) ui["source-file"].click(); });
-      ui["source-file"].addEventListener("change", async () => {
-        const files = Array.from(ui["source-file"].files || []); ui["source-file"].value = "";
-        if (!files.length || !editable()) return;
-        if (sources.length + files.length > 8) { showError("每个对话最多 8 份材料，请减少选择。"); return; }
-        const extensions = ui["source-file"].accept.split(",");
+      const dialog = ui["sources-dialog"];
+      const grip = dialog.querySelector(".dialog-heading");
+      let press = null;
+      dialog.addEventListener("pointerdown",event => {
+        const box = dialog.getBoundingClientRect();
+        const outside = event.target === dialog && (event.clientX < box.left || event.clientX > box.right ||
+          event.clientY < box.top || event.clientY > box.bottom);
+        if (outside || (event.pointerType === "touch" && !dialog.scrollTop &&
+            grip.contains(event.target) && !event.target.closest("button")))
+          press = {id:event.pointerId,x:event.clientX,y:event.clientY,outside};
+      });
+      dialog.addEventListener("pointercancel",() => { press = null; });
+      dialog.addEventListener("pointerup",event => {
+        const start = press; press = null;
+        if (start?.id !== event.pointerId) return;
+        const dx = Math.abs(event.clientX - start.x), dy = event.clientY - start.y;
+        if (start.outside ? (event.target === dialog && dx < 10 && Math.abs(dy) < 10) : (dy >= 60 && dy > dx)) close();
+      });
+
+      async function addFiles(input) {
+        const attachments = window.RoundtableAttachments;
+        const files = Array.from(input.files || []);
+        const requested = openedFor.get(input); openedFor.delete(input);
+        input.value = "";
+        if (!files.length || !editable() || !dialog.open || requested !== undefined && requested !== generation) return;
+        showError(); photoNote = "";
+        if (sources.length + files.length > 8) {
+          showError("每个对话最多 8 份材料，这次还可以添加 " + (8 - sources.length) + " 份。"); return;
+        }
         for (const file of files) {
-          if (file.size > 2 * 1024 * 1024) { showError(`${file.name} 超过 2 MB，请缩小后上传。`); return; }
-          if (!extensions.some(ext => file.name.toLowerCase().endsWith(ext.trim()))) {
-            showError(`${file.name} 的格式暂不支持，可以使用「粘贴文字」。`); return;
-          }
+          const problem = attachments.validate(file,input !== ui["source-file"]);
+          if (problem) { showError(file.name + " · " + problem); return; }
         }
         const token = generation;
-        for (const file of files) {
+        let resized = false;
+        for (const [index,file] of files.entries()) {
           if (!current(token) || !editable()) return;
-          const body = new FormData(); body.append("file", file);
-          const saved = await mutate(addPath(), body);
-          if (!saved) {
-            if (current(token) && ui["sources-error"].textContent) showError(`${file.name}：${ui["sources-error"].textContent}`);
-            return;
-          }
+          const prefix = files.length > 1 ? (index + 1) + " / " + files.length + "  " : "";
+          const image = attachments.isImage(file);
+          const reading = prefix + (image ? "正在识别图片文字…" : "正在提取文件文字…");
+          batchSaved = index;
+          processingPhoto = image;
+          progress = processingPhoto ? prefix + "正在本机处理照片…" : reading;
+          const saved = await mutate(addPath(),async signal => {
+            const prepared = await attachments.prepare(file,signal);
+            if (signal.aborted || !current(token)) return;
+            resized ||= prepared !== file;
+            processingPhoto = false; progress = reading; render();
+            const body = new FormData(); body.append("file",prepared);
+            return body;
+          }, () => {
+            if (image) photoNote = (resized ? "已在本机处理照片。" : "") + "已提取图片文字，点击材料名称核对数字和姓名。";
+          }, "POST", (index ? "已添加 " + index + " 份。" : "") + file.name + " · ");
+          if (!saved || !current(token)) return;
         }
-      });
-      ui["source-paste-toggle"].addEventListener("click", () => {
+      }
+      for (const [action,name] of pickers) {
+        const input = ui[name];
+        ui[action].addEventListener("click", () => {
+          if (!editable() || sources.length >= 8) return;
+          openedFor.set(input,generation);
+          // Keep the synchronous user activation required by mobile pickers.
+          input.click();
+        });
+        input.addEventListener("change",() => void addFiles(input));
+        input.addEventListener("cancel",() => openedFor.delete(input));
+      }
+      function toggleExtra(kind) {
         if (!editable()) return;
-        const form = ui["source-paste-form"]; form.hidden = !form.hidden;
-        ui["source-paste-toggle"].setAttribute("aria-expanded", String(!form.hidden));
-        if (!form.hidden) ui["source-paste-text"].focus();
-      });
+        const other = kind === "paste" ? "link" : "paste";
+        ui["source-" + other + "-form"].hidden = true;
+        ui["source-" + other + "-toggle"].setAttribute("aria-expanded","false");
+        const panel = ui["source-" + kind + "-form"];
+        panel.hidden = !panel.hidden;
+        ui["source-" + kind + "-toggle"].setAttribute("aria-expanded",String(!panel.hidden));
+        showError();
+        if (!panel.hidden) ui[kind === "paste" ? "source-paste-text" : "source-url"].focus();
+      }
+      function updatePasteLimit() {
+        const input = ui["source-paste-text"];
+        const size = window.RoundtableText.count(input.value);
+        const over = size > 12000;
+        input.setAttribute("aria-invalid", String(over));
+        ui["source-paste-limit"].textContent = over ? "超过 " + number(size - 12000) + " 字符，请拆分后添加。" :
+          size ? number(size) + " / 12,000 字符" : "每份最多 12,000 字符";
+        return !over;
+      }
+      ui["source-paste-text"].addEventListener("input", updatePasteLimit);
+      ui["source-paste-toggle"].addEventListener("click", () => toggleExtra("paste"));
       ui["source-paste-form"].addEventListener("submit", (event) => {
         event.preventDefault(); if (!editable()) return;
+        if (!updatePasteLimit()) { ui["source-paste-text"].focus(); return; }
         const content = ui["source-paste-text"].value;
         if (!content.trim()) { showError("请先粘贴要引用的文字。"); return; }
         const name = ui["source-paste-name"].value.trim() || "粘贴的材料";
         const body = new FormData();
         body.append("file", new Blob([content], {type:"text/plain;charset=utf-8"}), name + ".txt");
         void mutate(addPath(), body, () => {
-          ui["source-paste-text"].value = ""; ui["source-paste-name"].value = "";
+          ui["source-paste-text"].value = ""; ui["source-paste-name"].value = ""; updatePasteLimit();
           ui["source-paste-form"].hidden = true; ui["source-paste-toggle"].setAttribute("aria-expanded", "false");
         });
       });
-      ui["source-link-toggle"].addEventListener("click", () => {
-        if (!editable()) return;
-        ui["source-link-form"].hidden = !ui["source-link-form"].hidden;
-        ui["source-link-toggle"].setAttribute("aria-expanded", String(!ui["source-link-form"].hidden));
-        if (!ui["source-link-form"].hidden) ui["source-url"].focus();
-      });
+      ui["source-link-toggle"].addEventListener("click", () => toggleExtra("link"));
       ui["source-link-form"].addEventListener("submit", (event) => {
         event.preventDefault(); if (!editable()) return;
         const url = safeLink(ui["source-url"].value.trim());
@@ -323,7 +455,53 @@
           ui["source-url"].value = ""; ui["source-link-form"].hidden = true; ui["source-link-toggle"].setAttribute("aria-expanded", "false");
         });
       });
-      ui["source-preview-back"].addEventListener("click", () => { resetPreview(); showError(); ui["sources-refresh"].focus(); });
+      function updateCorrection() {
+        const input = ui["source-correction"];
+        const size = window.RoundtableText.count(input.value);
+        const original = ui["source-preview-content"].textContent.replace(/\r\n?/g,"\n");
+        const over = size > 12000;
+        const unchanged = input.value === original;
+        input.setAttribute("aria-invalid", String(over));
+        ui["source-correction-limit"].textContent = over ? "超过 " + number(size - 12000) + " 字符，请缩短。" :
+          number(size) + " / 12,000 字符";
+        ui["source-correction-save"].disabled = !editable() || !input.value.trim() || over || unchanged;
+        if (previewId && !unchanged) corrections.set(previewId,input.value);
+        else corrections.delete(previewId);
+      }
+
+      ui["source-correct"].addEventListener("click", () => {
+        if (!previewId || !editable() || sources.length >= 8 || ui["source-correct"].hidden) return;
+        showError(); editingRevision = revision;
+        ui["source-correction"].value = corrections.get(previewId) ?? ui["source-preview-content"].textContent;
+        ui["source-preview-content"].hidden = true; ui["source-correct"].hidden = true;
+        ui["source-correction-form"].hidden = false;
+        render(); ui["source-correction"].focus();
+      });
+      ui["source-correction"].addEventListener("input",updateCorrection);
+      ui["source-correction-cancel"].addEventListener("click", () => {
+        corrections.delete(previewId); showError();
+        ui["source-correction-form"].hidden = true; ui["source-correction"].value = "";
+        ui["source-preview-content"].hidden = false; updateCorrectButton(previewId);
+        render(); ui["source-correct"].focus();
+      });
+      ui["source-correction-form"].addEventListener("submit", event => {
+        event.preventDefault();
+        if (!previewId || !editable() || ui["source-correction-form"].hidden) return;
+        updateCorrection();
+        if (ui["source-correction-save"].disabled) return;
+        const id = previewId, target = correctionTarget(id);
+        if (!target) { showError("原识别内容已移除，请返回列表并重新载入材料。"); return; }
+        const body = {correction:ui["source-correction"].value, revision:editingRevision};
+        void mutate("/api/sources/" + encodeURIComponent(target),body,() => {
+          corrections.delete(id);
+          photoNote = target === id ? "已选用校正版，原识别内容已取消勾选。" : "已选用新的校正版，前一版仍保留。";
+          if (previewId === id) resetPreview();
+          if (dialog.open) ui["sources-done"].focus();
+        });
+      });
+      ui["source-preview-back"].addEventListener("click", () => {
+        resetPreview(); showError(); render(); ui["sources-refresh"].focus();
+      });
       render();
       return { setContext, refresh, reset: () => setContext(null), getState };
     },

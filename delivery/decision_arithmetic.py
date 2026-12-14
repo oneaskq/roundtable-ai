@@ -2,13 +2,13 @@
 
 import ast
 import re
-from decimal import Decimal, DivisionByZero, InvalidOperation, localcontext
+from decimal import Decimal, DivisionByZero, Inexact, InvalidOperation, localcontext
 
 from .decision_questions import unquoted_request
 from .provider import ProviderError
 
 
-def calculate(expression):
+def calculate(expression, *, exact=False):
     """Evaluate bounded arithmetic only; never execute code or access a host."""
     try:
         if not isinstance(expression, str) or not 0 < len(expression) <= 120:
@@ -50,9 +50,11 @@ def calculate(expression):
 
         with localcontext() as ctx:
             ctx.prec = 28
+            if exact:
+                ctx.traps[Inexact] = True
             value = visit(tree.body)
         return format(value.normalize(), 'f')
-    except (ValueError, SyntaxError, TypeError, InvalidOperation, DivisionByZero, ZeroDivisionError, OverflowError):
+    except (ValueError, SyntaxError, TypeError, Inexact, InvalidOperation, DivisionByZero, ZeroDivisionError, OverflowError):
         raise ProviderError('计算式不受支持或无法计算；该项未核验。') from None
 
 
@@ -73,6 +75,66 @@ _ARRIVAL = re.compile(r'最早(?:也|要|只能|在)?' + _CLOCK + r'(?:才|才�
 _WAIT = re.compile(_CLOCK + r'(?:后|完成|结束|就绪|为止)?[，,]?(?:还|仍|仍然)?(?:要|须|得|需要|必须)?等(?:待)?(?:到)?'
                    r'[^，,。；;！？?0-9]{0,10}' + _CLOCK + r'(?!\d)')
 _QUOTES = re.compile(r'‘[^’\n]*’|`[^`\n]*`')
+
+
+# Only a complete, explicit arithmetic question. Never compute a fragment
+# extracted from a quote, a correction, a price comparison or a document.
+_DIRECT_SYMBOLS = {**_SYMBOLS, **str.maketrans('÷（）．／０１２３４５６７８９', '/()./0123456789')}
+_WORD_OPERATOR = re.compile('加上?|减去?|乘以?|除以')
+
+
+def _literal_expression(text):
+    # Restrict substitutions to explicit arithmetic. NFKC would turn 2² into
+    # 22. The bare Chinese 除 can reverse the operands, so require 除以.
+    return _WORD_OPERATOR.sub(lambda match: {'加': '+', '减': '-', '乘': '*', '除': '/'}[match[0][0]],
+                              text.strip().translate(_DIRECT_SYMBOLS))
+
+
+_SUM_REQUEST = re.compile(
+    r'(?:(?:请(?:问)?|麻烦)?(?:帮我)?(?P<ask>计算|算算|算|求)(?:一下|下)?[：:]?|请问[：:]?)?'
+    r'(?P<expr>[-+0-9().*/ \t]+?)(?P<end>(?:等于|是|=)[ \t]*(?:多少|几)|=)?[ \t]*[?？。!！]?')
+_SUM_REPLY = re.compile(
+    r'(?:(?:计算)?(?:答案|结果)(?:是|为|[:：])?|等于|=)?\s*(?:(?P<expr>[-+0-9().*/ \t]+?)=\s*)?'
+    r'(?P<number>[+-]?[0-9]{1,30}(?:\.[0-9]{1,30})?)[。.!！]?')
+
+
+def simple_calculation(request):
+    """Give the direct writer an exact check, with no extra provider call."""
+    if not isinstance(request, str) or len(request) > 150:
+        return None
+    raw = _literal_expression(request)
+    match = _SUM_REQUEST.fullmatch(raw)
+    if not match:
+        return None
+    expression = match['expr'].strip()
+    if not re.search(r'[0-9)]\s*[-+*/]', expression):
+        return None
+    compact = re.sub(r'\s+', '', expression)
+    if re.fullmatch(r'\d{1,4}([-/.])\d{1,2}\1\d{1,4}', compact):
+        return None
+    if not (match['ask'] or match['end'] or '÷' in request or _WORD_OPERATOR.search(request)) and re.fullmatch(r'\d+[-/]\d+', compact):
+        return None  # date, range or fraction
+    try:
+        result = calculate(expression, exact=True)
+    except ProviderError:
+        return None
+    if len(result) > 32:
+        return None
+    return {'expression': compact, 'result': '0' if Decimal(result).is_zero() else result}
+
+
+def checked_numeric_reply(text, check):
+    """Only flag a literal numeric answer to the same expression, never infer a rounded result."""
+    if not check or not isinstance(text, str) or len(text) > 200:
+        return text
+    raw = _literal_expression(text)
+    match = _SUM_REPLY.fullmatch(raw)
+    if not match or (match['expr'] and re.sub(r'\s+', '', match['expr']) != check['expression']):
+        return text
+    if Decimal(match['number']) == Decimal(check['result']):
+        return text
+    expression = check['expression'].replace('*', '×').replace('/', '÷')
+    return f"系统复算得到 {expression} = {check['result']}。模型给出的 {match['number']} 与结果不符。"
 
 
 def checked_expressions(raw):
@@ -170,4 +232,53 @@ def arithmetic_warning(text):
             if int(reported) != int(result):
                 display = expr.replace('*', '×')
                 return f'按原式计算，{display} 得到 {result}{unit}，与所写的 {reported}{unit} 不符。'
+    return ''
+
+
+# This check only adds a warning to the original Low reply, and never edits
+# quoted material, creates evidence, or infers prices from a natural sentence.
+_CAUTION = re.compile(
+    r'原文|原回答|原题|引用|对方(?:说|写)|假设|有误|不对|不正确|算成|改为|修正|应改|误算|误答|反例|预测|预计|估计值|'
+    r'大约|大概|估计|估算|近似|左右|四舍五入|取整|忽略小数|精确到|[≈≠≡<>≤≥%％~～]|'
+    r'\b(?:approximately|roughly|rounded|rounding|assuming|incorrect|wrong|mistake|example|claimed|quote)\b', re.I)
+_LEFT_MATH = re.compile(r'[-+/*().0-9 \t]{3,120}$')
+_RIGHT_MATH = re.compile(
+    r'[ \t]*(?P<amount>[-+]?[0-9]{1,18}(?:\.[0-9]{1,18})?)[ \t]*'
+    r'(?P<unit>元|人|份|件|张|位|个|天|分钟|小时|次|本|米|千克|公斤|升)?[ \t]*(?=$|[，,、：:。!！]|\.(?!\d))')
+_DATE_ONLY = re.compile(r'(?:19|20)[0-9]{2}[-/][0-9]{1,2}(?:[-/][0-9]{1,2})?')
+
+
+def prose_calculation_warning(text):
+    if not isinstance(text, str) or len(text) > 5000 or not any(c in text for c in ('=', '＝', '分钟')):
+        return ''
+    plain = _QUOTES.sub(' ', unquoted_request(text)).translate(_DIRECT_SYMBOLS)
+    for sentence in re.split(r'[。;；!\n！]', plain):
+        if _CONTEXT.search(sentence) or _CAUTION.search(sentence):
+            continue
+        if '分钟' in sentence and (warning := _elapsed_warning(sentence)):
+            return warning
+        for equal in re.finditer('=', sentence):
+            start = max(0, equal.start() - 121)
+            before = sentence[start:equal.start()]
+            found = _LEFT_MATH.search(before)
+            reported = _RIGHT_MATH.match(sentence, equal.end())
+            if not found or not reported:
+                continue
+            prefix = sentence[max(0, start + found.start() - 20):start + found.start()].rstrip()
+            if (re.search(r'[\da-zA-Z_.＋+*/%％÷^(=$¥￥€£×²³-]$|\d[,，]$', prefix, re.I)
+                    or re.match(r'[,，]\d{3}', sentence[reported.end():])):
+                continue
+            expr = found[0].strip()
+            compact = re.sub(r'[ \t]+', '', expr)
+            if (not re.search(r'[\d)][+*/-]', compact) or _DATE_ONLY.fullmatch(compact)
+                    or (re.fullmatch(r'\d{1,2}[-/]\d{1,2}', compact) and not reported['unit'])):
+                continue
+            try:
+                result = calculate(expr, exact=True)
+            except ProviderError:
+                continue
+            if Decimal(result) != Decimal(reported['amount']):
+                unit = reported['unit'] or ''
+                display = compact.replace('*', '×').replace('/', '÷')
+                return f"按回复中的算式复算，{display} = {result}{unit}，与所写的 {reported['amount']}{unit} 不符。"
     return ''

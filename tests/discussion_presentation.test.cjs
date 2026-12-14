@@ -167,3 +167,59 @@ test('timeline links active reports and shows each type of short answer exactly 
   assert.equal(result[3].members, runs[2].discussion);
   assert.equal(result[4].report, runs[3]);
 });
+
+test('discussion progress counts saved reviews and differentiates skipped work from active reassessment', () => {
+  const {stageProgress} = context.window.RoundtableDiscussion;
+  const run = {workflow:'decision_v1', status:'running', max_calls:14, calls_used:7,
+    decision:{phase:'review', discussion_mode:'deep'}, steps:[
+      {role:'analysis_p1',status:'completed'}, {role:'analysis_p2',status:'completed'},
+      {role:'review_p1',status:'completed'}, {role:'review_p2',status:'running'},
+      {role:'response_p1',status:'pending'}, {role:'extra_review',status:'pending'},
+      {role:'synthesizer',status:'pending'},
+    ]};
+  const status = () => Array.from(stageProgress(run), r => [r.title, r.status, r.count]);
+  assert.deepEqual(status(), [['独立分析','done',''],['交叉核验','active','1/2'],['按需回应','pending',''],['整理建议','pending','']]);
+  run.steps[3].status='completed';
+  run.steps[4].status=run.steps[5].status='skipped';
+  run.steps[6].status='running'; run.decision.phase='synthesis';
+  assert.deepEqual(status().slice(2), [['无需回应','skipped',''], ['整理建议','active','']]);
+  run.steps[6].status='pending';
+  run.steps.push({role:'reassess_p2_U3',status:'running',provider:'kimi'});
+  assert.deepEqual(status().slice(2), [['补充复核','active',''],['整理建议','pending','']]);
+  assert.match(waiting(run, false, s => s).text, /根据你的补充复核/);
+  for (const status of ['completed','failed','queued','paused','awaiting_input']) {
+    assert.equal(stageProgress({...run, status}).length, 0);
+  }
+  for (const discussion_mode of ['quick',undefined]) {
+    assert.equal(stageProgress({...run,decision:{discussion_mode}}).length, 0);
+  }
+  assert.equal(stageProgress({...run,decision:{...run.decision,direct_provider:'kimi'}}).length, 0);
+  assert.equal(stageProgress({...run,steps:[]}).length, 0);
+});
+
+test('resume details retain the original panel, scope and conditional call cost', () => {
+  const {resumeInfo} = context.window.RoundtableDiscussion;
+  const recovery = {stage:'review_p1', label:'交叉核验 · DeepSeek', saved:['分析一','分析二']};
+  const decision = {participants:[{label:'DeepSeek'}, {label:'Kimi'}],answer_review:{},discussion_mode:'deep',recovery};
+  const run = {decision, error:'交叉核验 · DeepSeek的回复不完整或格式有误，本轮未标记完成。'};
+  const info = resumeInfo(run);
+  assert.equal(info.action, '继续审查');
+  assert.equal(info.description, '回复不完整或格式有误。');
+  const temporary = resumeInfo({error:'模型服务暂时不可用。', decision: {
+    ...decision, recovery:{...recovery,kind:'temporary_provider'}}});
+  assert.match(temporary.description, /暂时不可用.*可能计费/);
+  assert.match(temporary.reuse, /2 步/);
+  assert.match(info.title, /交叉核验 · DeepSeek/);
+  assert.match(info.scope, /不联网检索，暂停个人记忆/);
+  assert.deepEqual([...info.names], ['DeepSeek', 'Kimi']);
+  assert.match(info.variable, /可能/);
+  assert.match(info.reuse, /已保存的 2 步/);
+  delete decision.answer_review;
+  recovery.kind = 'late_update';
+  recovery.stage = 'synthesizer';
+  const updated = resumeInfo(run);
+  assert.match(updated.action, /按补充/);
+  assert.match(updated.reuse, /复评/);
+  assert.doesNotMatch(updated.scope, /原回答/);
+  assert.equal(updated.variable, '');
+});

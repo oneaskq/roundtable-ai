@@ -122,12 +122,12 @@ def _turn(spec, text, client, conversation, roster, gate):
     review = _Discussion.review
     posted = []
 
-    def interject(discussion):
+    def interject(discussion, *args, **kwargs):
         if team and not posted:
             for content in spec['case']['updates']:
                 post('team-messages', dict(run_id=str(run.pk), client_request_id=str(uuid.uuid4()), content=content), 201)
                 posted.append(content)
-        return review(discussion)
+        return review(discussion, *args, **kwargs)
 
     from delivery import provider
     with patch.object(provider, '_request', gate), patch.object(_Discussion, 'review', interject):
@@ -203,7 +203,7 @@ def main(argv=None):
     if not args.live:
         print('仅预览。真实请求可能收费。每次最多 4096 输出 tokens。')
         if args.mode:
-            print('三成员插话复测', 'Thinking' if args.mode == 'roundtable' else 'Pro')
+            print('三成员插话复测', 'High' if args.mode == 'roundtable' else 'Max')
         for spec in specs:
             print(f"{spec['token']}  上限 {spec['cap']} 次  {spec['case']['focus']}  {spec['models']}")
         return 0

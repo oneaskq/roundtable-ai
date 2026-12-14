@@ -2,6 +2,8 @@
 import re
 
 from .decision_arithmetic import arithmetic_warning, recorded_wait
+from .decision_checks import current_rechecks, revised_claims
+from .decision_constraints import asserted_clauses, qualify_response_choice, room_requirement
 from .decision_counts import confirmed_overlap
 from .decision_questions import grounded_tradeoff, unquoted_request
 
@@ -58,15 +60,26 @@ def survey_limit(text, sources):
 
 
 _VENUE = r'[甲乙丙丁ABCD](?:场地|场馆|馆|厅|方案)?'
-_CAPACITY = re.compile(rf'({_VENUE})(?:最多|上限|限|仅|只有|只能|可|能|容量|为|坐|容纳|接待|[:： ]){{1,6}}(\d{{1,5}})\s*(?:人|位|个?座位)')
+_CHANGE = r'(?:更正为|更正成|改成|改为|改到|调到|放宽到|降到|提高到|调整为|调整到|变为|变成|增至|减至|降至|改回)'
+_HEADCOUNT_CHANGE = rf'(?:(?:从|由)\s*\d{{1,5}}\s*个?[人位]?\s*)?{_CHANGE}'
+_CAPACITY = re.compile(
+    rf'({_VENUE})(?:的)?(?:最多|上限|限|仅|只有|只能|可|能|容量|为|坐|容纳|接待|[:： ]){{1,6}}'
+    rf'(?:{_HEADCOUNT_CHANGE})?\s*(\d{{1,5}})\s*(?:个?人|位|个?座位)(?!左右|以上|以下|起|至|到|或)')
 _ATTENDANCE = re.compile(
-    r'(?:我们(?:现在|一共|共有|有)?|人数(?:改为|改成|变成|为|是|共|[:：])|实到|到场|共计|总共|现在|实际(?:是|有)?)\s*(\d{1,5})\s*[人位]'
-    r'|(?<![\d.])(\d{1,5})\s*[人位](?:都|要|必须|务必|需|得|一起|同时){0,4}(?:同场|到场|参加|在一起|一起坐)')
-_SAME_ROOM = re.compile(r'(?:必须|务必|都要|一定要|需要|要求|需)(?:一起|全部|同时)?同场|不能分场')
-_RELEASE = re.compile(r'可以分场|可分场|不(?:再)?(?:要求|用|必|需|需要)同场|无需同场')
+    rf'(?:我们(?:现在|目前)?(?:一共|共有|总共|共|有)?|(?<!容纳)(?<!限定)人数(?:{_HEADCOUNT_CHANGE}|为|是|共|[:：])|'
+    r'实到|到场|共计|总共|一共|(?<![甲乙丙丁ABCD厅馆])(?<!场地)现在|实际(?:是|有)?)\s*(\d{1,5})\s*个?[人位](?!左右|以上|以下|起|至|到|或)'
+    r'|(?<![\d.])(\d{1,5})\s*个?[人位](?:都|要|必须|务必|需|得|一起|同时){0,4}(?:同场|到场|参加|在一起|一起坐)')
 _INTENT = re.compile(rf'(?:建议|选择|选|定|订|首选|锁定|预订|倾向|推荐)(?:选择|用|预订|方案|场地)?\s*({_VENUE})(?![a-zA-Z])')
-_BUDGET = re.compile(r'预算(?:上限|改成|改为|调到|放宽到|降到|提高到|调整为|变为|为|是|[:： ]){0,3}(\d{1,8})\s*元')
-_COUNT_CLAIM = re.compile(r'(?<![\d.])(\d{1,5})\s*[人位](?:正好|刚好|恰好|都能|就能|可以|足以|坐满|坐得下)')
+_BUDGET = re.compile(
+    rf'预算(?:上限|最多|不得超过|不超过|为|是|[:： ]){{0,3}}(?:(?:(?:从|由)\s*\d{{1,8}}\s*元?\s*)?{_CHANGE})?'
+    r'\s*(\d{1,8})\s*元(?!左右|以上|以下|起|至|到|或)')
+_PER_UNIT = re.compile(r'人均|单人|每(?:个)?[人位组场笔次日天月年桌]|每天|每日|单场|单次')
+_COUNT_CLAIM = re.compile(r'(?<![\d.])(\d{1,5})\s*个?[人位](?:正好|刚好|恰好|都能|就能|可以|足以|坐满|坐得下)')
+
+
+def _budgets(text):
+    return {int(amount) for part in re.split('[，,]', text) if not _PER_UNIT.search(part)
+            for amount in _BUDGET.findall(part)}
 
 
 # An unconditional checkout rule is distinct from the number of events or
@@ -238,6 +251,27 @@ def _option(text):
     return {choice[0] for choice in _INTENT.findall(text)}
 
 
+_HOLD_BOOKING = re.compile(
+    r'(?:先|需要?|务必)(?:向.{1,12}?)?(?:确认|核实|核对|问清|询问)|'
+    r'(?:暂缓|暂不|别|不要|不建议|不宜|不能)(?:直接|急着|立即|马上)?(?:预[定订]|下单|订[房票座])|'
+    r'(?:确认|核实).{0,20}?(?:后|再|才).{0,8}(?:预[订定]|下单|决定)|'
+    r'(?:如果|假如|若|只有|只要).{1,60}(?:再|才|考虑|可以|就)(?:考虑|决定|选择|选|订|预[订定]|下单)')
+_BOOK_NOW = re.compile(
+    r'(?:^|[，,：:\s])(?:(?:我[们方]?|本人)(?:就|现在|直接)?(?:确定|确认|决定)|'
+    r'(?:请|麻烦)(?:帮|为|给)(?:我[们方]?|本人)|确认|确定|请直接|请)'
+    r'(?:直接|马上|现在|要)?(?:预[订定]|下单|订(?:下|好|[甲乙丙丁ABCD房票座]))')
+
+
+def _premature_booking(advice, draft):
+    if not _HOLD_BOOKING.search(advice):
+        return False
+    for sentence in re.findall(r'[^。！？!?；;\n]+[。！？!?；;]?', draft):
+        if (_BOOK_NOW.search(sentence) and not _CONDITIONAL.search(sentence)
+                and not re.search(r'请问|假如|只要|确认后|满足.{0,12}后|待.{1,18}后|再决定', sentence)):
+            return True
+    return False
+
+
 class DecisionCheck:
     """Use user statements in order, with no model brief, memory or voting."""
 
@@ -245,23 +279,31 @@ class DecisionCheck:
         self.statements = [re.sub(r'^【协作过程中的用户发言[^】]*】\s*', '', item)
                            for item in statements if isinstance(item, str) and item.strip()]
         self.words = [unquoted_request(item) for item in self.statements]
+        self.priority_answered = bool(self.statements and state.get('scope', {}).get('priority_quote')
+                                      and state['scope']['priority_quote'] == self.statements[-1])
         self.overlap = confirmed_overlap(self.statements)
         self.counts, self.budgets, self.capacities = [], [], {}
         self.same_room = False
         self.one_order = bool(single_order_quote(self.words))
         self.fixed_end = _fixed_end_time(self.words)
         for turn in self.words:
-            for part in re.split('[，,。；;！!\n]', turn):
-                if _RELEASE.search(part):
-                    self.same_room = False
-                if _CONDITIONAL.search(part) or re.search(r'假如|原来|听说|据说|大概|可能|预计|不是|以为|或是', part):
+            rule = room_requirement(turn)
+            if rule:
+                self.same_room = rule[0]
+            for clause in asserted_clauses(turn):
+                part = clause[0].strip()
+                # "不能分场" is an unconditional constraint, not a hedge
+                # on the number of attendees in the very same clause.
+                explicit = rule and part == rule[1]
+                if not explicit and (_CONDITIONAL.search(part) or '或是' in part):
                     continue
-                if _SAME_ROOM.search(part):
-                    self.same_room = True
-                if len(counts := _numbers(_ATTENDANCE, part)) == 1:
+                counts = _numbers(_ATTENDANCE, part)
+                if explicit and (count := re.search(r'(\d{1,5})\s*个?[人位]', part)):
+                    counts.add(int(count[1]))
+                if len(counts) == 1:
                     self.counts.append(counts.pop())
-                if len(budget := _BUDGET.findall(part)) == 1:
-                    self.budgets.append(int(budget[0]))
+                if len(budget := _budgets(part)) == 1:
+                    self.budgets.append(budget.pop())
                 for venue, seats in _CAPACITY.findall(part):
                     self.capacities[venue[0]] = int(seats)
         conflicts = {key for group in state.get('conflicting_claim_groups', []) for key in group}
@@ -270,12 +312,16 @@ class DecisionCheck:
                 conflicts.update(basis.get('claim_ids', []))
         self.has_conflict = bool(conflicts)
         disputed = {f.get('claim_id') for f in state.get('reviews', []) if f.get('unproven_metric_link')}
+        self.revised = revised_claims(current_rechecks(state)) if state.get('last_update') else {}
         self.blocked = {}
+        self.current = set()
         for analysis in state.get('analyses', []):
             for claim in analysis.get('claims', []):
                 key = claim.get('id')
-                if key in conflicts or key in disputed or claim.get('verification_status') == 'refuted':
+                if key in conflicts or key in disputed or key in self.revised or claim.get('verification_status') == 'refuted':
                     self.blocked[key] = claim
+                elif claim.get('verification_status') == 'supported':
+                    self.current.add(claim_key(claim.get('text', '')))
 
     def _conditions(self, sentence):
         if self.counts:
@@ -291,7 +337,7 @@ class DecisionCheck:
                 return f'人数已更新为{count}人。原建议仍沿用之前的人数，先按最新人数重新核对可行性。'
         if self.budgets:
             budget = self.budgets[-1]
-            if (set(self.budgets) - {budget}) & {int(n) for n in _BUDGET.findall(sentence)}:
+            if (set(self.budgets) - {budget}) & _budgets(sentence):
                 return f'预算已更新为{budget}元。原建议仍使用早先的预算，需要重新核对费用。'
         return ''
 
@@ -304,6 +350,7 @@ class DecisionCheck:
             return warning
         if issue := survey_limit(text, self.words):
             return issue
+        relied = {key.strip().upper() for key in depends_on if isinstance(key, str)}
         for sentence in _SENTENCES.findall(unquoted_request(text)):
             if _CONDITIONAL.search(sentence):
                 continue
@@ -311,12 +358,21 @@ class DecisionCheck:
                 return issue
             for key, claim in self.blocked.items():
                 original = claim_key(claim.get('text', ''))
-                if len(original) < 4:
-                    continue
-                repeated = original in claim_key(sentence)
+                repeated = len(original) >= 4 and original in claim_key(sentence)
                 if original.endswith('免费取消') and original[:-4] in _option(sentence):
                     repeated |= '免费取消' in claim_key(sentence)
-                if repeated or key in depends_on:
+                if key in self.revised:
+                    # An explicit dependency is tied to its ID, but identical
+                    # wording might still have separate, current support.
+                    if key not in relied and (not repeated or original in self.current):
+                        continue
+                    if re.search(r'不再成立|已撤回|已修正|已作废|不再适用|原说法有误|已失效', sentence):
+                        continue
+                    verdict = '已修正' if self.revised[key] == 'revise' else '暂未确认'
+                    action = ('请先核对最新的取消条件和费用，再决定是否预订。' if original.endswith('免费取消')
+                              else '请先对照最新补充核实这一前提，再决定是否采用建议。')
+                    return f'这条建议仍依赖成员在你补充后{verdict}的原判断。' + action
+                if repeated or key in relied:
                     return ('这条建议依赖一项有反驳依据或缺少证据的主张。'
                             '请先核对报告里的原文和适用条件，再决定是否采用这项建议。')
         return ''
@@ -326,7 +382,11 @@ class DecisionCheck:
             return True
         if self.fixed_end and _asks_for_more_time(draft):
             return True
-        if not isinstance(advice, str) or _CONDITIONAL.search(advice):
+        if not isinstance(advice, str):
+            return False
+        if _premature_booking(advice, draft):
+            return True
+        if _CONDITIONAL.search(advice):
             return False
         # A follow-up question to another supplier is not a booking.
         if not re.search(r'预订|预定|下单|确定选|确认订', draft) or _CONDITIONAL.search(draft):
@@ -341,8 +401,7 @@ class DecisionCheck:
                 or not isinstance(trade, str) or not trade.strip() or len(trade) > 1000
                 or not isinstance(terms, str) or len(terms) > 1000):
             return item
-        if any(arithmetic_warning(part) or (self.overlap and self.overlap.warning(part))
-               for part in (name, trade, terms)):
+        if any(self.issue(part) for part in (name, trade, terms)):
             return None
         if self.fixed_end and any(_asks_for_more_time(part) for part in (name, trade, terms)):
             return None
@@ -392,6 +451,11 @@ class DecisionCheck:
                 elif field != 'options' and isinstance(item, str) and item.strip() and len(item) <= 1000:
                     if field == 'unknowns' and arithmetic_warning(item):
                         continue
+                    if self.priority_answered and field in ('conditions', 'next_steps', 'unknowns'):
+                        from .decision_questions import without_answered_priority
+                        item = without_answered_priority(item)
+                        if not item:
+                            continue
                     if self.fixed_end:
                         item = _available_slot_terms(item)
                         if not item:
@@ -412,8 +476,15 @@ class DecisionCheck:
         advice = value.get('recommendation', '')
         refs = value.get('relies_on')
         issue = self.issue(advice, depends_on=refs if isinstance(refs, list) else ())
+        response_choice = ''
+        if not issue:
+            revised, response_choice = qualify_response_choice(advice, self.words)
+            if response_choice:
+                value['recommendation'] = advice = revised
+                changed = True
         if issue:
             value['recommendation'] = issue
+            value.pop('relies_on', None)
             changed = True
         draft = value.get('sendable_text')
         if isinstance(draft, str) and (issue or self.draft_issue(draft, advice)):
@@ -424,6 +495,11 @@ class DecisionCheck:
                 for i, line in enumerate(rows):
                     if not isinstance(line, str):
                         continue
+                    if (response_choice and field == 'conditions' and response_choice in line
+                            and re.fullmatch(r'[^，,。？！；;\n]{1,80}(?:得到|收到|取得|拿到)[^，,。？！；;\n]{0,35}明确(?:答复|回复)[。]?', line)
+                            and not re.search(r'能满足|符合|肯定|有利|同意', line)):
+                        line = rows[i] = line.rstrip('。') + f'，且答复表明{response_choice}符合要求。'
+                        changed = True
                     if warning := arithmetic_warning(line):
                         rows[i] = warning + '已暂停采用这项比较。'
                         changed = True

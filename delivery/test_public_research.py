@@ -13,7 +13,9 @@ from .test_decision_team import connections
 
 class PublicResearchTests(SimpleTestCase):
     def test_explicit_attachment_only_or_no_web_request(self):
-        for text in ('只看附件', '仅使用本轮资料', '只用我给你的材料', '不要在网上查', '不用去网上搜索', '不联网'):
+        for text in ('只看附件', '仅使用本轮资料', '只用我给你的材料', '不要在网上查', '不用去网上搜索', '不联网',
+                     '只依据我提供的材料', '不能联网', '请勿访问网络', '仅使用上传的资料',
+                     'Do not use the web.', 'Never browse the internet.'):
             with self.subTest(text=text):
                 self.assertTrue(declines_public_search(text))
         for text in ('先看附件，再在网上查最新要求', '不只看附件，也查一下最新要求'):

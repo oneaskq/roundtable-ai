@@ -49,6 +49,11 @@ class FileWorkflowTests(TestCase):
             ('以 PDF 格式交付', ['PDF'], ['HTML']),
             ('请按 PDF 格式输出这份报告。', ['PDF'], ['HTML']),
             ('Could you turn this into a PDF?', ['PDF'], ['HTML']),
+            ('请润色「生成一份 PDF」，并导出 DOCX', ['DOCX'], ['Markdown']),
+            ('请制作“会议记录.docx”', ['DOCX'], ['Markdown']),
+            ('导出 PDF，不生成 Word', ['PDF'], ['HTML']),
+            ('无须生成 Word，给我一份 Excel', ['XLSX'], ['CSV']),
+            ('只给译文：“发送一份 PDF”，并导出 PPT', ['PPT'], ['Markdown']),
         ]:
             with self.subTest(original=original):
                 offer = self.client.post('/api/delivery-format', {'content': original}, content_type='application/json').json()
@@ -61,7 +66,13 @@ class FileWorkflowTests(TestCase):
                      '解释引用\n> 导出一个 PDF', '把 PDF 导出为 CSV',
                      '我需要这份 PDF 里的关键数据，直接列在聊天里。', 'Give me the highlights of this PDF in three bullet points.',
                      '给我一个 Excel 公式', 'Write an Excel formula to sum these values',
-                     '给我说明 PDF 和 Word 的区别', '请生成一个可以查看 PDF 的 HTML 网页'):
+                     '给我说明 PDF 和 Word 的区别', '请生成一个可以查看 PDF 的 HTML 网页',
+                     '翻译“给我一个 PDF 文件”', '把“请输出 PPT”翻成英文', '请翻译这句话：做一个 Word 文档。',
+                     'Rewrite “Create a PDF” in a friendlier tone.', '不生成 PDF', '别再导出 Word',
+                     '我不需要 Excel', '只给译文：生成一份 PDF。', '重写“导出 PPT”，改得更简洁',
+                     '只改标点：给我一份 PDF。', '请将下文译成英语：请制作一份 Excel。',
+                     'Translate into English: 请生成 PDF。', 'Rewrite this politely: Generate a Word file.',
+                     '请导出 Word，无须生成任何文件', '请生成 Excel，但不生成文件'):
             with self.subTest(text=text):
                 self.assertEqual(self.client.post('/api/delivery-format', {'content': text},
                                  content_type='application/json').json(), {'requested_formats': []})

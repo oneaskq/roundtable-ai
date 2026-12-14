@@ -24,6 +24,12 @@ def memory_paused(state):
 def learn_turn(conversation, turn, *, paused=False):
     if paused:
         return
+    # A sources-only request is already private when saved, before the
+    # worker builds decision_state. Do not learn a fact in that interval.
+    from delivery.public_research import declines_public_search
+    from delivery.report_followups import split_report_quote
+    if declines_public_search(split_report_quote(turn.content)[2]):
+        return
     facts = list(candidates(turn.content))
     if not facts or not enabled(conversation.owner_id):
         return

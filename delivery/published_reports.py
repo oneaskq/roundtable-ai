@@ -2,7 +2,7 @@
 from .decision_integrity import DecisionCheck
 from .decision_questions import compact_report_questions
 from .decision_review import deadline_source_texts, guard_quoted_deadlines
-from .draft_wording import guard_draft, public_draft_wording
+from .draft_wording import guard_draft, guard_suggested_quote, public_draft_wording, qualify_progress_options
 from .user_basis import recorded_user_basis
 
 
@@ -21,11 +21,14 @@ def display_summary(run, user_notes):
     def checked(text):
         if not isinstance(text, str):
             return text
+        text = guard_suggested_quote(text, words)
         if text.startswith('可原样发送：'):
             text = guard_draft(text, {'conversation': [{'role': 'user', 'content': w} for w in words if w]})
         return guard_quoted_deadlines(public_draft_wording(text), sources, sources_complete=complete)
 
     result = dict(summary)
+    if isinstance(summary.get('options'), list):
+        result['options'] = qualify_progress_options(summary['options'], words)
     if isinstance(summary.get('basis'), list):
         from .report_followups import split_report_quote
         statements = [split_report_quote(run.task.goal)[2], answers]
@@ -73,6 +76,16 @@ def display_report(text, original, displayed):
             replacements = {'- ' + left: '- ' + right for left, right in zip(old, new)
                             if isinstance(left, str) and isinstance(right, str) and left != right}
             text = before + marker + '\n'.join(replacements.get(line, line) for line in items.split('\n')) + end + rest
+    if original.get('options') != displayed.get('options') and isinstance(original.get('options'), list):
+        from .decision_report import option_line
+        before, marker, remainder = text.partition('\n\n## 方案比较\n')
+        if marker:
+            body, end, rest = remainder.partition('\n\n## ')
+            changes = {option_line(old):option_line(new) for old, new
+                       in zip(original['options'], displayed.get('options') or [])
+                       if old != new and isinstance(old, dict) and 'name' in old and 'tradeoffs' in old
+                       and isinstance(new, dict) and 'name' in new and 'tradeoffs' in new}
+            text = before + marker + '\n'.join(changes.get(line,line) for line in body.split('\n')) + end + rest
     if original.get('basis') != displayed.get('basis'):
         from .decision_report import _basis_line, _citation_suffix
         before, marker, remainder = text.partition('\n\n## 主要依据\n')
@@ -102,6 +115,8 @@ def report_for_run(text, run, *, public_run=None):
             return '\n\n'.join(
                 labels.get((item['provider'], item['model']), item['provider']) + '：' +
                 item.get('full_text', item['content']) for item in turns)
+        if run.decision_state.get('_direct_checked'):
+            return text
         return quick_transcript(text, decision.get('concise_reply'))
     if not text.startswith(_REPORT_START):
         return text

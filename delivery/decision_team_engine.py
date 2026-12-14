@@ -7,12 +7,12 @@ and explicitly evaluated calculations as supporting material.
 import json
 import re
 import time
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
-from contextvars import copy_context
+from copy import deepcopy
 
 from django.utils import timezone
 
 from . import decision_prompts as prompts
+from .decision_parallel import MemberRequest, dispatch
 from .action_claims import (
     spoken_texts,
     unperformed_claim_in,
@@ -70,7 +70,10 @@ from .decision_synthesis import (
     synthesis_request,
 )
 from .draft_wording import guard_decision_wording
-from .json_parsing import DuplicateField, loads_decision, normalize_analysis_proposals, normalize_review_envelope
+from .json_parsing import (
+    DuplicateField, loads_decision, normalize_analysis_proposals, normalize_direct_envelope,
+    normalize_review_envelope,
+)
 from .provider import ProviderError, generate_reply
 from .public_research import (
     declines_public_search,
@@ -112,6 +115,9 @@ def _parse(output, name):
     raw = _strip_fence(_public_output(output))
     try:
         value = loads_decision(raw)
+        # Prevent escaped lone surrogates and overflowing exponents from
+        # failing later during storage, history rendering or another call.
+        json.dumps(value, ensure_ascii=False, allow_nan=False).encode('utf-8')
     except DuplicateField:
         raise ProviderError(f'{name}的结构化回复中有重复字段，无法确定该采用哪一项，本轮未标记完成。') from None
     except (ValueError, TypeError, RecursionError):
@@ -217,7 +223,9 @@ def _round_user_statements(goal, public, state, original_size):
     # Don't repeat the original request after the answer to a clarification.
     words = [goal_text]
     words.extend(msg['content'] for msg in public[start_at:original_size] if msg.get('role') == 'user')
-    words.append(state['brief'].get('answers', ''))
+    answer = state['brief'].get('answers')
+    if answer and words[-1] != answer:
+        words.append(answer)
     words.extend(msg['content'] for msg in public[original_size:] if msg.get('role') == 'user')
     return words
 
@@ -241,23 +249,65 @@ def _count_inputs(packet, instruction, *, direct=False, check=None):
     return packet, instruction + prompts.DISTINCT_COUNTS, overlap
 
 
-def _call(stage, label, connection, packet, instruction, before_step, after_step, *, skip=(), include_memories=True,
-          deadline_sources=None, decision_check=None):
+def _prepare_request(stage, label, connection, packet, instruction, *, include_memories=True, decision_check=None):
     direct = stage == 'clarifier' or stage.startswith('quick_')
-    packet, instruction, overlap = _count_inputs(packet, instruction, direct=direct, check=decision_check)
+    single = stage.startswith('quick_') and bool(packet.get('member'))
+    overlap = None
+    if not (single and packet.get('text_transformation')):
+        packet, instruction, overlap = _count_inputs(packet, instruction, direct=direct, check=decision_check)
+    if packet.get('scope', {}).get('priority_quote'):
+        instruction += ('\nscope.priority_quote 是用户刚刚针对本轮取舍补问给出的原话。先按用户选定的标准判断，'
+                        '说明具体理由。不要再笼统询问偏好，不沿用已回答的未知项。仍缺的事实和其他取舍要分别说明。')
     if packet.get('scope', {}).get('single_order_quote'):
         instruction = prompts.ONE_ORDER + '\n' + instruction
     if stage == 'synthesizer' and decision_check is not None and decision_check.fixed_end:
         instruction += prompts.FIXED_END
+    if packet.get('question_only'):
+        instruction += prompts.QUESTION_ONLY
     if 'answer_for_review' in packet:
         instruction += prompts.ANSWER_REVIEW
+        if stage.startswith('analysis_'):
+            instruction += prompts.REVIEW_PASSAGE
+        elif stage == 'synthesizer' or stage.startswith('review_'):
+            from .review_calculations import review_calculations
+            # Initial opinions remain independent. Only later rounds get a
+            # deterministic comparison, separated from all evidence and quotes.
+            checks = review_calculations(packet['answer_for_review'].get('untrusted_text'))
+            if checks:
+                data = [{k:v for k,v in row.items() if k not in ('start', 'end')} for row in checks]
+                packet = {**packet, 'review_arithmetic':data}
+                instruction += prompts.REVIEW_CALCULATION
+            if stage == 'synthesizer':
+                instruction += prompts.REVIEW_CONCLUSION
     # Deliver an outgoing message in a direct reply or in the checked final
     # synthesis. A reviewer is checking a claim and has a separate JSON shape.
     if stage in ('clarifier', 'synthesizer') or stage.startswith(('quick_', 'mention_')):
-        instruction += '\n' + prompts.SENDABLE_INSTRUCTION
+        sendable = False
+        if single:
+            from .draft_wording import wants_sendable_text
+            sendable = wants_sendable_text(packet['conversation'])
+            if sendable:
+                instruction += '\n' + prompts.WORDING_GUIDANCE + '\n' + prompts.SENDABLE_INSTRUCTION
+        else:
+            instruction += '\n' + prompts.SENDABLE_INSTRUCTION
         latest = next((row['content'] for row in reversed(packet.get('conversation', [])) if row.get('role') == 'user'), '')
         if requests_short_paragraph(latest):
             instruction += prompts.SHORT_PARAGRAPH
+        if (single or stage in ('clarifier', 'synthesizer')) and not any(packet.get(key) for key in (
+                'text_transformation', 'output_rules', 'verified_calculation', 'answer_for_review')):
+            from .schedule_checks import schedule_check
+            # Use the latest explicit request only. Corrections, quoted reports,
+            # and conditional durations do not produce authoritative task times.
+            if latest and not packet.get('followup_report') and (check := schedule_check(latest)):
+                enriched = {**packet, 'schedule_check': check}
+                if len(_json(enriched)) <= MAX_PACKET_CHARS:
+                    packet = enriched
+                    instruction += prompts.SCHEDULE_CHECK
+            if direct and not sendable:
+                from .answer_charts import allow_view_instruction
+                if allow_view_instruction(latest):
+                    field = 'quick_reply' if stage == 'clarifier' else 'reply'
+                    instruction += prompts.view_instruction(field)
     encoded = _json(packet)
     if stage.startswith('review_') and len(encoded) > MAX_PACKET_CHARS:
         # At the limit keep the original sources, peer claims and user messages.
@@ -270,35 +320,79 @@ def _call(stage, label, connection, packet, instruction, before_step, after_step
                 break
     if len(encoded) > MAX_PACKET_CHARS:
         raise ProviderError('本轮讨论资料超过上下文上限，请拆分任务后继续。')
-    before_step(stage, label, connection)
     fast_reasoning = stage in ('clarifier', 'clarifier_peer') or stage.startswith(
         ('analysis_', 'review_', 'response_', 'quick_', 'mention_'))
     call_kwargs = {'connection': connection, 'max_output_tokens': MAX_OUTPUT_TOKENS,
-                   'system_instruction': prompts.COMMON + '\n' + instruction, 'fast_reasoning': fast_reasoning,
+                   'system_instruction': (prompts.DIRECT_COMMON if single else prompts.COMMON) + '\n' + instruction,
+                   'fast_reasoning': fast_reasoning,
                    'decision_json': True}
     if stage.startswith('review_') and (schema := prompts.peer_schema(packet)):
         call_kwargs['decision_schema'] = schema
     if not include_memories:
         call_kwargs['include_memories'] = False
-    output = _public_output(generate_reply([{'role': 'user', 'content': encoded}], **call_kwargs))
+    return MemberRequest(stage, label, encoded, call_kwargs), packet, overlap
+
+
+def _analysis_output(output, label, packet):
+    output = normalize_analysis_proposals(_strip_fence(output))
+    if 'answer_for_review' not in packet:
+        return output
+    from .answer_review import bind_review_span
+    value = _parse(output, label)
+    bind_review_span(value, packet['answer_for_review'])
+    return _json(value)
+
+
+def _validate_reply(stage, label, output, packet, *, skip=(), deadline_sources=None, decision_check=None, overlap=None):
+    direct = stage == 'clarifier' or stage.startswith('quick_')
     # A model may still ignore the prompt. Do not publish its unsupported claim
     # that an unavailable external operation or human review was performed.
     if stage.startswith('review_'):
         output = normalize_review_envelope(_strip_fence(output))
     elif stage.startswith('analysis_'):
-        output = normalize_analysis_proposals(_strip_fence(output))
+        output = _analysis_output(output, label, packet)
+    elif stage == 'synthesizer' and packet.get('answer_for_review'):
+        from .answer_review import bind_review_span
+        reviewed = _parse(output, label)
+        bind_review_span(reviewed, packet['answer_for_review'])
+        output = _json(reviewed)
+    elif stage.startswith('quick_') and packet.get('member'):
+        output = normalize_direct_envelope(output)
     if 'recheck_own_claims' in packet and stage.startswith(('review_', 'response_', 'reassess_')):
         output = normalize_reassessment(_strip_fence(output), packet)
     value = _member_output(output, label, skip)
-    changed = guard_public_wording(value, packet, deadline_sources=deadline_sources)
+    normalized = False
+    if stage.startswith('quick_') and packet.get('member') and packet.get('output_rules', {}).get('json_only'):
+        from .direct_format import literal_json_reply
+        normalized = literal_json_reply(value, _strip_fence(output))
+    changed = guard_public_wording(value, packet, deadline_sources=deadline_sources) or normalized
+    if packet.get('exact_edit') and stage.startswith('quick_') and packet.get('member'):
+        from .direct_edits import exact_alternative
+        if alternative := exact_alternative(value, packet):
+            # Subject the local, user-directed text to the same action and
+            # wording checks as the original response before accepting it.
+            try:
+                _member_output(_json(alternative), label)
+            except ProviderError:
+                pass
+            else:
+                if not guard_public_wording(alternative, packet, deadline_sources=deadline_sources):
+                    value = {**alternative, 'original_reply':value['reply']}
+                    changed = True
     if decision_check is not None:
         changed = decision_check.prepare_summary(value) or changed
     if direct:
+        from .decision_arithmetic import checked_numeric_reply
         from .quick_answers import final_quick_text
         key = 'quick_reply' if stage == 'clarifier' else 'reply'
-        revised = final_quick_text(value.get(key))
+        revised = value.get(key)
+        if not (packet.get('member') and packet.get('text_transformation')):
+            revised = checked_numeric_reply(final_quick_text(revised), packet.get('verified_calculation'))
+        if packet.get('verified_calculation') and 'sendable_text' in value:
+            value.pop('sendable_text')
+            changed = True
         if overlap:
-            warning = overlap.warning(revised) if isinstance(revised, str) and len(revised) <= 2000 else ''
+            warning = overlap.warning(revised) if isinstance(revised, str) and len(revised) <= prompts.DIRECT_REPLY_LIMIT else ''
             if warning or overlap.warning(value.get('sendable_text')):
                 value.pop('sendable_text', None)
                 changed = True
@@ -309,74 +403,37 @@ def _call(stage, label, connection, packet, instruction, before_step, after_step
             changed = True
     if changed:
         output = _json(value)
+    return value, output
+
+
+def _call(stage, label, connection, packet, instruction, before_step, after_step, *, skip=(), include_memories=True,
+          deadline_sources=None, decision_check=None):
+    request, packet, overlap = _prepare_request(
+        stage, label, connection, packet, instruction, include_memories=include_memories, decision_check=decision_check)
+    before_step(*request.claim())
+    output = _public_output(request.send(generate_reply))
+    value, output = _validate_reply(stage, label, output, packet, skip=skip, deadline_sources=deadline_sources,
+                                    decision_check=decision_check, overlap=overlap)
     after_step(stage, output)
     return value
 
 
-def _parallel_analyses(parts, connections, packet, instruction, before_step, check_deadline, remaining_time, on_result=None, *, before_batch=None):
-    """Authorize and commit on the caller thread; workers only call the provider."""
+def _parallel_analyses(parts, connections, packet, instruction, before_step, check_deadline, remaining_time,
+                       on_result=None, *, before_batch=None, on_interruption=None):
     requests = []
     for part in parts:
         member_packet, member_instruction = analysis_input(part, packet, instruction)
-        member_packet, member_instruction, _ = _count_inputs(member_packet, member_instruction)
-        if member_packet.get('scope', {}).get('single_order_quote'):
-            member_instruction = prompts.ONE_ORDER + '\n' + member_instruction
-        if 'answer_for_review' in member_packet:
-            member_instruction += prompts.ANSWER_REVIEW
-        encoded = _json(member_packet)
-        if len(encoded) > MAX_PACKET_CHARS:
-            raise ProviderError('本轮讨论资料超过上下文上限，请拆分任务后继续。')
-        requests.append((part, encoded, member_instruction))
-    executor = ThreadPoolExecutor(max_workers=min(3, len(parts)), thread_name_prefix='roundtable-analysis')
-    pending = []
-    try:
-        if before_batch is not None:
-            check_deadline()
-            before_batch([(f'analysis_{part["id"]}', '独立分析 · ' + part['label'], connections[part['role']])
-                          for part, _encoded, _instruction in requests])
-        for part, encoded, member_instruction in requests:
-            check_deadline()
-            # Do not dispatch additional paid requests once an earlier request
-            # has already failed; in-flight requests are never replayed.
-            for _stage, _label, previous in pending:
-                if previous.done() and previous.exception() is not None:
-                    raise previous.exception()
-            stage, label = f'analysis_{part["id"]}', '独立分析 · ' + part['label']
-            connection = connections[part['role']]
-            # This claim increments the budget and checks cancellation before
-            # any corresponding request can be sent.
-            if before_batch is None:
-                before_step(stage, label, connection)
-            future = executor.submit(copy_context().run, generate_reply, [{'role': 'user', 'content': encoded}],
-                connection=connection, max_output_tokens=MAX_OUTPUT_TOKENS,
-                system_instruction=prompts.COMMON + '\n' + member_instruction, fast_reasoning=True, decision_json=True)
-            pending.append((stage, label, future))
-        unfinished = {entry[2] for entry in pending}
-        outputs = {}
-        while unfinished:
-            done, unfinished = wait(unfinished, timeout=max(0, remaining_time()), return_when=FIRST_COMPLETED)
-            if not done:
-                raise ProviderError('本轮讨论达到10分钟时间上限；尚未完成的核验保留在记录中。')
-            for _stage, _label, future in pending:
-                if future in done and future.exception() is not None:
-                    raise future.exception()
-            for stage, label, future in pending:
-                if future not in done:
-                    continue
-                check_deadline()
-                output = _public_output(future.result())
-                if on_result:
-                    on_result(stage, label, output)
-                outputs[stage] = output
-        return [outputs[stage] for stage, _label, _future in pending]
-    finally:
-        # Requests already sent may still finish and incur charges. They never
-        # write state and are not replayed after a failure or cancellation.
-        executor.shutdown(wait=False, cancel_futures=True)
+        request, _, _ = _prepare_request(f'analysis_{part["id"]}', '独立分析 · ' + part['label'],
+                                         connections[part['role']], member_packet, member_instruction)
+        requests.append(request)
+    return dispatch(requests, generate_reply, _public_output, before_step, before_batch, check_deadline,
+                    remaining_time, on_result, on_interruption=on_interruption)
 
 
 def _with_report(packet, state):
     packet = member_brief(packet, state)
+    if state.get('question_only'):
+        packet = {**packet, 'question_only': True}
     if state.get('answer_review'):
         target = state.get('_answer_for_review')
         if not target:
@@ -389,6 +446,8 @@ def _with_report(packet, state):
 def prepare_brief(context, connections, state, before_step, after_step):
     from .report_followups import (
         is_report_explanation,
+        new_topic,
+        preceding_item,
         preceding_public_reply,
         prior_question,
     )
@@ -410,9 +469,12 @@ def prepare_brief(context, connections, state, before_step, after_step):
         state['_resolves_reference'] = True
         packet['preceding_question_or_offer'] = previous
         prompt += '\n用户的简短答复承接 preceding_question_or_offer。按已确认的提议继续，别重问上一轮已经讨论过的问题。'
-    elif not state.get('followup_report') and (previous := preceding_public_reply(context)):
+    elif not state.get('followup_report') and not new_topic(latest) and (previous := preceding_public_reply(context)):
         state['_resolves_reference'] = True
         packet['preceding_public_reply'] = previous
+        if item := preceding_item(latest, previous):
+            packet['previous_item'] = state['_previous_item'] = item
+            prompt += '\nprevious_item 是上一条公开答复中的列表标题，仅定位用户追问的对象，不要采信旧结论。'
         prompt += '\npreceding_public_reply 是上一条公开答复，仅用来理解“第二个”“刚才那条”等指代或承接请求。' \
                   '若进入讨论，只在问题说明中写清用户指的对象，勿转述旧结论当作事实、约束或已核实的依据。'
     value = _call('clarifier', '整理问题与补问', connections['synthesizer'],
@@ -481,25 +543,102 @@ def peer_clarification(context, connections, state, draft, peer, before_step, af
     return question
 
 
-def quick_member_reply(context, prior, connection, role, label, before_step, after_step, *, followup_report=None, sources=None, direct_member=None):
-    prompt = prompts.QUICK
+def quick_member_reply(context, prior, connection, role, label, before_step, after_step, *,
+                       followup_report=None, sources=None, direct_member=None, references=None, question_only=False,
+                       format_check=None):
+    prompt = prompts.DIRECT if direct_member else prompts.QUICK
+    limit = prompts.DIRECT_REPLY_LIMIT if direct_member else 2000
+
+    def reply(value):
+        return _text(value.get('reply', ''), '成员回复', limit, required=True)
 
     def validated_after(stage, output):
-        value = _parse(output, label)
-        _text(value.get('reply', ''), '群聊回复', 2000, required=True)
+        parsed = _parse(output, label)
+        body = reply(parsed)
+        warning = ''
+        if direct_member and format_check is not None:
+            from .decision_arithmetic import prose_calculation_warning
+            from .direct_format import inspect_output
+            rules = packet.get('output_rules') or {}
+            if packet.get('exact_edit'):
+                from .direct_edits import verified_change
+                if change := verified_change(parsed, packet):
+                    format_check['draft_change'] = change
+            if not packet.get('text_transformation') and not rules.get('json_only'):
+                warning = prose_calculation_warning(body) or prose_calculation_warning(parsed.get('sendable_text'))
+            if warning:
+                format_check.update(calculation_warning=warning, request='复算所有算式，检查受影响的结论，保留仍成立的条件。')
+                parsed.pop('sendable_text', None)
+            elif not parsed.get('sendable_text'):
+                format_check.update(inspect_output(body, rules))
+        if direct_member and sources and references is not None:
+            from .direct_sources import direct_references
+            references.update(direct_references(
+                parsed, sources, needs_quote=bool(packet.get('needs_quote')),
+                literal=bool(packet.get('text_transformation') or packet.get('output_rules', {}).get('json_only')),
+            ))
+        if warning or 'source_quotes' in parsed or (references and references.get('warning')):
+            # Never publish unverified quotations or a separately copyable
+            # draft that relies on a failed source match.
+            parsed.pop('source_quotes', None)
+            if references and references.get('warning'):
+                parsed.pop('sendable_text', None)
+            output = _json(parsed)
         after_step(stage, output)
 
-    packet = {'conversation': _decision_conversation(context) if followup_report and not direct_member else _public_context(context),
-              'discussion': prior}
+    conversation = (_decision_conversation(context, direct_report=followup_report if direct_member else None)
+                    if followup_report else _public_context(context))
+    packet = {'conversation': conversation, 'discussion': prior}
+    if question_only:
+        packet['question_only'] = True
     if followup_report:
         packet['followup_report'] = followup_report
         packet['sources'] = sources or []
         prompt += ' 用户追问旧报告时，注明本次资料中的具体出处；找不到时说明。'
+        if question_only:
+            prompt += ' 用户没有授权读取原报告，不能声称选段与原报告一致或不一致。'
+        elif not followup_report.get('message_id') or followup_report.get('selection_in_report') is False:
+            prompt += ' 选段与已保存的报告不匹配。需说明无法定位原文，不要将用户引述归为报告原话。'
+        if followup_report.get('same_selected_sources') is False:
+            prompt += ' 本轮选定资料已改变。区分旧报告的记录和现在能确认的内容，不沿用旧的引用编号。'
     if direct_member:
-        prompt += f' 用户单独向你（{direct_member}）提问。结合此前真实对话直接、简短回答，不代替其他成员发言。'
+        from .direct_answers import length_advice, text_transformation
+        from .direct_format import output_rules
+        packet['member'] = direct_member
+        latest = next(row['content'] for row in reversed(conversation) if row.get('role') == 'user')
+        if followup_report:
+            prompt += '\n' + prompts.DIRECT_REPORT
+        if text_transformation(latest):
+            packet['text_transformation'] = True
+            prompt += '\n' + prompts.DIRECT_TRANSFORM
+        rules = output_rules(latest)
+        if rules:
+            packet['output_rules'] = rules
+        if rules.get('json_only'):
+            prompt += '\n' + prompts.DIRECT_JSON
+        elif advice := length_advice(latest):
+            prompt += '\n' + advice
+        if sources:
+            packet['sources'] = _model_sources({s['reference']: s for s in sources})
+            prompt += '\n' + prompts.DIRECT_SOURCES
+            from .direct_sources import requests_passage
+            if not packet.get('text_transformation') and requests_passage(latest):
+                packet['needs_quote'] = True
+                prompt += '\n' + prompts.REQUIRED_PASSAGE
+        last = packet['conversation'][-1]
+        if not sources and not followup_report and not prior and last['role'] == 'user':
+            from .decision_arithmetic import simple_calculation
+            from .direct_edits import exact_edit
+            from .member_address import addressed_body
+            if not question_only and not rules and (edit := exact_edit(conversation)):
+                packet.update(exact_edit=edit, text_transformation=True)
+                prompt += '\n' + prompts.DIRECT_EDIT
+            if calculation := simple_calculation(addressed_body(last['content'])):
+                packet['verified_calculation'] = calculation
+                prompt += ' verified_calculation 是系统对这道算式的精确复算。直接给出正确结果，不要附加拟稿。'
     value = _call(role, label, connection, packet,
-                  prompt, before_step, validated_after)
-    return _text(value.get('reply', ''), '群聊回复', 2000, required=True)
+                  prompt, before_step, validated_after, skip=('source_quotes',) if direct_member and sources else ())
+    return reply(value)
 
 
 def confirm_brief(value, draft):
@@ -570,9 +709,14 @@ class _Discussion:
             scope['condition_quotes'] = conditions
         if order:
             scope['single_order_quote'] = order
+        if not self.has_updates and self.state.get('brief_user_confirmed') is False:
+            from .decision_questions import answered_priority
+            latest = next((row['content'] for row in reversed(self.public) if row['role'] == 'user'), '')
+            if quote := answered_priority(self.state['brief'], latest):
+                scope['priority_quote'] = quote
         return scope
 
-    def _ask(self, stage, label, source, packet, instruction, new_messages=()):
+    def _stage_input(self, stage, packet, instruction, new_messages):
         self._check_deadline()
         if stage == self.restart.get('stage'):
             if self.restart.get('late_update'):
@@ -595,7 +739,16 @@ class _Discussion:
                             '或说明这条补充怎样改变你的建议。如果用户引用了具体发言，先回应那句话。'
                             '若仍缺关键信息可只问一个具体问题。然后照常完成本阶段；不必为了回应用户硬找质疑。')
         if stage.startswith(('review_', 'response_', 'reassess_')) or stage in ('extra_review', 'extra_response'):
+            # Completion order is not a reliable way to tell which user notes
+            # were actually visible when a member started answering.
+            self.state.setdefault('_turn_inputs', {})[stage] = [
+                turn['interjection_id'] for turn in self.discussion
+                if turn.get('member') == '用户' and turn.get('interjection_id')]
             instruction += prompts.peer_shape(stage, packet, reply=bool(new_messages))
+        return packet, instruction
+
+    def _ask(self, stage, label, source, packet, instruction, new_messages=()):
+        packet, instruction = self._stage_input(stage, packet, instruction, new_messages)
         if self.checkpoint:
             self.checkpoint(stage, self.public, self.discussion, self.pending,
                             packet.get('findings', []) if stage == 'extra_response' else [])
@@ -647,7 +800,7 @@ class _Discussion:
 
         def accept_parallel(stage, label, output):
             try:
-                output = normalize_analysis_proposals(_strip_fence(output))
+                output = _analysis_output(output, label, packet)
                 value = _member_output(output, label)
                 if guard_public_wording(value, packet, deadline_sources=self._deadlines()):
                     output = _json(value)
@@ -664,7 +817,7 @@ class _Discussion:
         _parallel_analyses(
             parts, self.connections, packet, (prompts.RESUMING if self.restart else '') + self.analysis_instruction,
             self.before_step, self._check_deadline, lambda: MAX_DISCUSSION_SECONDS - (time.monotonic() - self.started),
-            accept_parallel, before_batch=before_batch)
+            accept_parallel, before_batch=before_batch, on_interruption=invalid.setdefault)
         if invalid:
             stage = next(stage for stage in parts_by_stage if stage in invalid)
             if self.checkpoint:
@@ -728,49 +881,113 @@ class _Discussion:
         self.discussion = [{'member': part['label'], 'role': '独立分析', 'content': analysis['recommendation']}
                            for part, analysis in zip(state['participants'], analyses)]
 
-    def review(self):
+    def _review_input(self, index, part, own):
+        state = self.state
+        others = [a for a in state['analyses'] if a['participant'] != part['id']]
+        eligible = {c['id']: c for a in others for c in a['claims']}
+        cited_ids = {ref for claim in eligible.values() for ref in claim['evidence_ids']}
+        cited_evidence = [{key: item[key] for key in ('id', 'source', 'type', 'excerpt', 'scope')}
+                          for item in state['evidence'] if item['id'] in cited_ids]
+        packet = {
+            'conversation': self.public, 'brief': state['brief'], 'other_analyses': others,
+            'own_basis': {'stance_reason': own['stance_reason'], 'unknowns': own['unknowns'],
+                          'claims': [claim['text'] for claim in own['claims']]},
+            'review_targets': {key: self.members[c['author']]['label'] for key, c in eligible.items()},
+            'evidence': cited_evidence,
+            # Review independent claims before seeing another reviewer's verdict.
+            # Keep user turns, cited material and replies to explicit mentions.
+            'discussion': _compact_discussion(
+                [turn for turn in self.discussion
+                 if turn.get('role') != '回应用户' or turn.get('target_provider')],
+                [a['recommendation'] for a in others], drop_roles=('交叉核验',)),
+            'sources': _model_sources(self.sources),
+        }
+        instruction = prompts.REVIEW + prompts.PREMISE + '\n' + prompts.REVIEW_LENSES[index]
+        if state.get('discussion_mode') == 'deep':
+            packet['own_claims_for_audit'] = {claim['id']: claim['text'] for claim in own['claims']}
+            instruction += prompts.SHARED_CHECK
+        packet, instruction = review_update_request(packet, instruction, own, self.updates)
+        return packet, instruction, eligible
+
+    def _record_review(self, state, stage, value, part, own, eligible):
+        linked = _linked_findings(value, part, eligible, state, self.sources, len(state['reviews']), stage)
+        record_premise(state, value, part['id'], eligible)
+        record_shared_check(state, value, own, eligible)
+        record_recheck(state, value, own, self.updates)
+        state.setdefault('_review_through', {})[part['id']] = state.get('last_update')
+        state['reviews'].extend(linked)
+        return linked
+
+    def _add_review(self, stage, value, part, own, eligible):
+        linked = self._record_review(self.state, stage, value, part, own, eligible)
+        self.discussion.extend({'member': part['label'], 'role': '交叉核验', 'to': self.members[f['author']]['label'],
+                                'claim_id': f['claim_id'], 'finding_id': f['id'], 'content': f['reason']} for f in linked)
+
+    def _parallel_reviews(self, pairs, before_batch):
+        """Read only the frozen independent analyses. Replies still run sequentially."""
+        requests, inputs, valid, invalid = [], {}, {}, {}
+        for index, (part, own) in enumerate(pairs):
+            stage = 'review_' + part['id']
+            packet, instruction, eligible = self._review_input(index, part, own)
+            packet, instruction = self._stage_input(stage, packet, instruction, ())
+            request, packet, _ = _prepare_request(stage, '交叉核验 · ' + part['label'],
+                self.connections[part['role']], _with_report(packet, self.state), instruction)
+            inputs[stage] = (packet, part, own, eligible)
+            requests.append(request)
+
+        def accept(stage, label, output):
+            packet, part, own, eligible = inputs[stage]
+            try:
+                value, output = _validate_reply(stage, label, output, packet, deadline_sources=self._deadlines())
+                value.pop('user_reply', None)
+                # Validate in isolation. Partial evidence from a rejected reply
+                # must never leak into another member's records or the report.
+                self._record_review(deepcopy(self.state), stage, value, part, own, eligible)
+            except ProviderError as error:
+                invalid[stage] = error
+                return
+            self.after_step(stage, output)
+            valid[stage] = value
+
+        # Make the input boundary available as soon as the fastest reviewer
+        # returns, even while the other reviews are still in flight.
+        self.persist(self.state)
+        result = dispatch(requests, generate_reply, _public_output, self.before_step, before_batch,
+                          self._check_deadline, lambda: MAX_DISCUSSION_SECONDS - (time.monotonic() - self.started),
+                          accept, on_interruption=invalid.setdefault)
+        if result is None:
+            return False
+        # Merge in roster order, independent of network timing. Successful
+        # reviews stay attached to their original IDs even if a sibling failed.
+        for stage, (_, part, own, eligible) in inputs.items():
+            if stage in valid:
+                self._add_review(stage, valid[stage], part, own, eligible)
+        self.persist(self.state)
+        if invalid:
+            stage = next(key for key in inputs if key in invalid)
+            if self.checkpoint:
+                self.checkpoint(stage, self.public, self.discussion, self.pending, [])
+            raise invalid[stage]
+        return True
+
+    def review(self, parallel, before_batch, has_pending_interjections):
         self._enter('review')
         state = self.state
-        findings = list(state['reviews']) if self.restart else []
-        for index, (part, own) in enumerate(zip(state['participants'], state['analyses'])):
-            stage = f'review_{part["id"]}'
+        pairs = list(zip(state['participants'], state['analyses']))
+        # If a note is already visible or arrives during the claim, let the
+        # sequential path collect and answer it before sending any review.
+        if (parallel and len(pairs) > 1 and not self.restart and not self.has_updates and not self.pending
+                and (not self.before_discussion or has_pending_interjections and not has_pending_interjections())
+                and self._parallel_reviews(pairs, before_batch)):
+            return
+        for index, (part, own) in enumerate(pairs):
+            stage = 'review_' + part['id']
             if stage in self.done:
                 continue
             new_messages = self._collect_updates(stage)
-            others = [a for a in state['analyses'] if a['participant'] != part['id']]
-            eligible = {c['id']: c for a in others for c in a['claims']}
-            cited_ids = {ref for claim in eligible.values() for ref in claim['evidence_ids']}
-            cited_evidence = [{key: item[key] for key in ('id', 'source', 'type', 'excerpt', 'scope')}
-                              for item in state['evidence'] if item['id'] in cited_ids]
-            packet = {
-                'conversation': self.public, 'brief': state['brief'], 'other_analyses': others,
-                'own_basis': {'stance_reason': own['stance_reason'], 'unknowns': own['unknowns'],
-                              'claims': [claim['text'] for claim in own['claims']]},
-                'review_targets': {key: self.members[c['author']]['label'] for key, c in eligible.items()},
-                'evidence': cited_evidence,
-                # Review independent claims before seeing another reviewer's verdict.
-                # Keep user turns, cited material and replies to explicit mentions.
-                'discussion': _compact_discussion(
-                    [turn for turn in self.discussion
-                     if turn.get('role') != '回应用户' or turn.get('target_provider')],
-                    [a['recommendation'] for a in others], drop_roles=('交叉核验',)),
-                'sources': _model_sources(self.sources),
-            }
-            instruction = prompts.REVIEW + prompts.PREMISE + '\n' + prompts.REVIEW_LENSES[index]
-            if state.get('discussion_mode') == 'deep':
-                packet['own_claims_for_audit'] = {claim['id']: claim['text'] for claim in own['claims']}
-                instruction += prompts.SHARED_CHECK
-            packet, instruction = review_update_request(packet, instruction, own, self.updates)
+            packet, instruction, eligible = self._review_input(index, part, own)
             value = self._ask(stage, '交叉核验 · ' + part['label'], part['role'], packet, instruction, new_messages)
-            linked = _linked_findings(value, part, eligible, state, self.sources, len(findings), stage)
-            record_premise(state, value, part['id'], eligible)
-            record_shared_check(state, value, own, eligible)
-            record_recheck(state, value, own, self.updates)
-            state.setdefault('_review_through', {})[part['id']] = state.get('last_update')
-            findings.extend(linked)
-            state['reviews'] = findings.copy()
-            self.discussion.extend({'member': part['label'], 'role': '交叉核验', 'to': self.members[f['author']]['label'],
-                                    'claim_id': f['claim_id'], 'finding_id': f['id'], 'content': f['reason']} for f in linked)
+            self._add_review(stage, value, part, own, eligible)
             self.persist(state)
 
     def _ask_author(self, stage, label, author, findings, targets, own=None):
@@ -980,6 +1197,9 @@ class _Discussion:
         user_statements = _round_user_statements(self.goal, self.public, state, size)
         record_summary(state, reviewed, request, value, source_map=self.sources, user_statements=user_statements,
                        pending_count=len(self.pending), user_updated=self.public != self.original)
+        if state.get('answer_review'):
+            from .answer_review import append_review_context
+            append_review_context(state, value)
         state.pop('sources', None)  # Keep traceable excerpts, not another copy of the selected files.
         # Keep only the per-member source numbers needed to confirm that a
         # review's draft was written after the last request for wording.
@@ -1006,7 +1226,7 @@ def _skip_extra_review(state, candidates):
 
 def run_decision(context, connections, state, before_step, after_step, persist, *,
                  before_discussion=None, prepare_optional=None, skip_optional=None, skip_step=None,
-                 parallel_analysis=False, allow_extra_round=None, has_pending_interjections=None, before_batch=None,
+                 parallel_analysis=False, parallel_review=False, allow_extra_round=None, has_pending_interjections=None, before_batch=None,
                  restart=None, checkpoint=None, reuse_response=None, round_goal=None, prepare_reassessment=None):
     if state.get('version') != VERSION or state.get('phase') != 'confirmed':
         raise ProviderError('问题说明尚未确认，本轮不能开始独立分析。')
@@ -1015,7 +1235,7 @@ def run_decision(context, connections, state, before_step, after_step, persist, 
         before_discussion=before_discussion, restart=restart, checkpoint=checkpoint,
         reuse_response=reuse_response, round_goal=round_goal)
     discussion.analyse(parallel_analysis, before_batch)
-    discussion.review()
+    discussion.review(parallel_review, before_batch, has_pending_interjections)
     discussion.respond(skip_step, has_pending_interjections)
     discussion.review_extra(prepare_optional, skip_optional, skip_step, allow_extra_round, has_pending_interjections)
     return discussion.synthesize(prepare_reassessment)

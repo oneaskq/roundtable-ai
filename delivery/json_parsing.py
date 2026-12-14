@@ -203,3 +203,45 @@ def normalize_review_envelope(raw):
 def loads_strict(raw):
     """Additionally reject the nonstandard NaN and Infinity literals."""
     return json.loads(raw, object_pairs_hook=_unique_object, parse_constant=_reject_constant)
+
+
+_DIRECT_FENCE = re.compile(r'\x60{3}(?:json)?[ \t\r\n]*(\{.*\})[ \t\r\n]*\x60{3}', re.I | re.S)
+_UNSUPPORTED_CONTROL = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f]')
+
+
+def normalize_direct_envelope(raw):
+    """Recover only a complete one-member envelope, without guessing any text.
+
+    A literal tab or line break inside a string, and one final outer comma,
+    are reversible. Keep duplicate-key checks in the recovery decoder too.
+    Never infer a field name, an omitted closing quote or missing braces.
+    """
+    candidate = raw.strip()
+    if fence := _DIRECT_FENCE.fullmatch(candidate):
+        candidate = fence[1]
+    if not candidate.startswith('{') or not candidate.endswith('}'):
+        return raw
+    try:
+        loads_strict(candidate)
+    except json.JSONDecodeError:
+        pass
+    except (ValueError, RecursionError):
+        return raw
+    else:
+        # Do not re-encode valid replies. Exact numeric spellings matter for
+        # a nested object the user asked to receive as literal JSON.
+        return candidate
+    if _UNSUPPORTED_CONTROL.search(candidate):
+        return raw
+    prefix = candidate[:-1].rstrip(' \t\r\n')
+    if prefix.endswith(','):
+        candidate = prefix[:-1] + '}'
+    try:
+        # Only CR, LF and tab can reach this decoder as raw controls.
+        value = json.loads(candidate, strict=False, object_pairs_hook=_unique_object, parse_constant=_reject_constant)
+        if (not isinstance(value, dict) or not isinstance(value.get('reply'), str)
+                or value.keys() - {'reply', 'sendable_text', 'source_quotes', 'visual'}):
+            return raw
+        return json.dumps(value, ensure_ascii=False, allow_nan=False)
+    except (ValueError, RecursionError):
+        return raw

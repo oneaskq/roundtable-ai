@@ -13,6 +13,7 @@
     const saving = new Map();
     const timers = new Map();
     const activeKey = () => state.conversation?.id || "new";
+    const canSync = edit => !window.RoundtableText.tooLong(edit.payload.content, window.RoundtableText.messageLimit);
     const storageKey = (userId, key) => `roundtable:pending-draft:${userId}:${key}`;
 
     // An unsent first message has no conversation ID yet. Keep its settings in
@@ -141,7 +142,10 @@
       pending.set(key, edit);
       persist(key, edit);
       if (key === "new") rememberOptions(draft.text ? roundOptions?.() : null);
-      schedule(key, 400);
+      // Keep an oversize edit bound to the same base revision in this tab.
+      // It must not replace a valid server copy, even on pagehide or reload.
+      if (canSync(edit)) schedule(key, 400);
+      else cancelTimer(key);
     }
 
     function remember() {
@@ -230,7 +234,7 @@
     async function drain(key) {
       const version = state.authVersion;
       let edit = pending.get(key);
-      while (edit && state.authVersion === version && state.user?.id === edit.userId && !conflicts.has(key)) {
+      while (edit && canSync(edit) && state.authVersion === version && state.user?.id === edit.userId && !conflicts.has(key)) {
         cancelTimer(key);
         await save(key, edit);
         if (pending.get(key) === edit) break;
@@ -305,7 +309,7 @@
     function saveOnPageHide() {
       remember();
       for (const [key, edit] of pending) {
-        if (edit.userId !== state.user?.id || conflicts.has(key)) continue;
+        if (edit.userId !== state.user?.id || conflicts.has(key) || !canSync(edit)) continue;
         void fetch("/api/drafts", {method: "POST", credentials: "same-origin", keepalive: true,
           headers: {"Content-Type": "application/json", "X-CSRFToken": csrfToken()}, body: JSON.stringify(edit.payload)}).catch(() => {});
       }

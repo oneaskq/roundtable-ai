@@ -10,19 +10,29 @@
   trigger.hidden = true;
   document.body.append(trigger);
 
-  function compose(article, excerpt) {
+  // Keep pending edits. Replacing one untouched suggestion with another is
+  // local to this report and never submits the question.
+  const suggestions = new WeakMap();
+  function compose(article, excerpt, suggestion = "") {
     const reports = [...document.querySelectorAll("#messages article[data-report-id]")];
     const number = reports.indexOf(article) + 1;
     const input = document.querySelector("#message-input");
     if (!number || !input || input.disabled) return;
-    const draft = input.value.replace(/^引用第 [1-9]\d* 份圆桌报告[：:]\n(?:>[^\n]*(?:\n|$))+\n?/, "");
+    let draft = input.value.replace(/^引用第 [1-9]\d* 份圆桌报告[：:]\n(?:>[^\n]*(?:\n|$))+\n?/, "");
+    const previous = suggestions.get(article);
+    if (suggestion && previous?.text === input.value) draft = previous.draft;
+    const prior = draft;
+    if (suggestion && !draft.trim()) draft = suggestion;
+    else if (suggestion && !draft.endsWith(suggestion)) draft += "\n" + suggestion;
     const text = "引用第 " + number + " 份圆桌报告：\n" +
       excerpt.trim().split("\n").map(line => "> " + line).join("\n") + "\n\n" + draft;
-    if (text.length > input.maxLength) {
+    if (window.RoundtableText.tooLong(text, Number(input.dataset.limit) || window.RoundtableText.messageLimit)) {
       input.setCustomValidity("引用与草稿超过当前输入上限，请缩短选段或草稿。");
       input.reportValidity(); input.setCustomValidity("");
       return;
     }
+    if (suggestion && prior !== draft) suggestions.set(article, {text, draft: prior});
+    else suggestions.delete(article);
     input.value = text;
     input.dispatchEvent(new Event("input", {bubbles: true}));
     window.getSelection()?.removeAllRanges();
@@ -40,10 +50,13 @@
     const start = parent(range.startContainer);
     const end = parent(range.endContainer);
     const content = start?.closest(".report-content");
-    if (!content || !content.contains(end) || start.closest(".report-evidence") || end.closest(".report-evidence")) return;
+    // Computed durations, axis labels and controls are not verbatim report quotes.
+    const computed = ".report-evidence, .chart-warning, .answer-comparison, .chart-heading, .chart-body > :not(.chart-original)";
+    if (!content || !content.contains(end) || start.closest(computed) || end.closest(computed)) return;
+    if ([...content.querySelectorAll(".chart-body > :not(.chart-original)")].some(node => range.intersectsNode(node))) return;
     const article = content.closest("article[data-report-id]");
     const excerpt = selection.toString().trim();
-    if (!article || !excerpt || excerpt.length > 2000) return;
+    if (!article || !excerpt || window.RoundtableText.tooLong(excerpt, 2000)) return;
     const rect = range.getBoundingClientRect();
     if (rect.bottom < 0 || rect.top > window.innerHeight) return;
     selected = {article, excerpt};
@@ -76,14 +89,15 @@
       cancel.addEventListener("click", () => dialog.close());
       header.append(title, cancel); dialog.append(header);
       let picked = null;
-      for (const paragraph of content.querySelectorAll("p, li")) {
-        if (paragraph.closest(".report-evidence, .report-preview") || paragraph.querySelector("p, li")) continue;
+      for (const paragraph of content.querySelectorAll("p, li, .answer-chart")) {
+        const quote = paragraph.dataset.chartQuote;
+        if (!quote && (paragraph.closest(".report-evidence, .report-preview, .answer-chart") || paragraph.querySelector("p, li"))) continue;
         const copy = paragraph.cloneNode(true);
         copy.querySelectorAll(".report-evidence").forEach(node => node.remove());
-        const value = copy.textContent.trim();
+        const value = Array.from(quote || copy.textContent.trim());
         // Long paragraphs stay selectable on touchscreens and with the keyboard.
         for (let index = 0; index < value.length; index += 1800) {
-          const option = button(value.slice(index, index + 1800), "report-followup-option");
+          const option = button(value.slice(index, index + 1800).join(""), "report-followup-option");
           option.addEventListener("click", () => { picked = option.textContent; dialog.close(); });
           dialog.append(option);
         }
@@ -97,5 +111,27 @@
     });
     return action;
   }
-  window.RoundtableFollowup = {menuButton};
+  function questions(content, decision) {
+    const excerpt = decision?.summary?.recommendation?.trim();
+    if (!excerpt || window.RoundtableText.tooLong(excerpt, 2000) || decision.short_delivery || decision.draft_first) return null;
+    const actions = document.createElement("div");
+    actions.className = "report-questions";
+    actions.setAttribute("role", "group");
+    actions.setAttribute("aria-label", "引用当前建议追问，可编辑后发送");
+    for (const [label, prompt] of [
+      ["解释依据", "这条建议的依据是什么？"],
+      ["什么会改变结论", "哪些条件一变，建议就会改变？请给出具体的界限或例子。"],
+      ["查找盲点", "这条建议可能遗漏了什么共同假设？给出一个反例和可行的核实办法。"],
+    ]) {
+      const action = button(label, "report-question");
+      action.title = "填入提问框，编辑后发送";
+      action.addEventListener("click", () => {
+        const article = content.closest("article[data-report-id]");
+        if (article) compose(article, excerpt, prompt);
+      });
+      actions.append(action);
+    }
+    return actions;
+  }
+  window.RoundtableFollowup = {menuButton, questions};
 })();

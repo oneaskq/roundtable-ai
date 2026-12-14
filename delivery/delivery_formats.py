@@ -24,7 +24,7 @@ _INPUT = re.compile(r'分析|核对|读取|查看|阅读|总结|提取|解析|�
                     r'\b(?:from|input|uploaded|attached|based on|about|read|parse|import|'
                     r'(?:summary|highlights|contents|analysis) of)\b', re.I)
 _ABOUT = re.compile(r'如何|怎么|为什么|怎样|\b(?:how (?:to|do|can)|why)\b', re.I)
-_NEGATIVE = re.compile(r'(?:不要|不用|无需|不必|不需要|别|do not|don[’\']t)\s*$', re.I)
+_NEGATIVE = re.compile(r'(?:不要|不用|无需|无须|不必|不需要|别|不|do not|don[’\']t)\s*(?:再|额外|专门)?\s*$', re.I)
 _SUBJECT = re.compile(r'^\s*(?:(?:文件|文档|表格|格式|附件)?\s*的\s*(?:摘要|内容|分析|教程|用法|说明|脚本|代码)|'
                       r'(?:文件|文档)?[里中内](?:的|面)|解析器|转换器|生成器|阅读器|公式|函数|'
                       r'(?:converter|generator|reader|parser|count|cloud|formula|function)\b)', re.I)
@@ -32,13 +32,39 @@ _INPUT_CONVERSION = re.compile(r'^\s*(?:(?:file|document|workbook|slides?)\s+)?(
                               r'^\s*(?:文件|材料|文档|表格)?\s*(?:转(?:换)?[成为]|导出[成为]|生成|制作)', re.I)
 _CLAUSE = re.compile(r'[^，,。！？!?；;\n]+')
 _QUOTE = re.compile(r'^[ \t]*`{3}[^\n]*\n[\s\S]*?(?:^[ \t]*`{3}[^\n]*|\Z)|^[ \t]*>[^\n]*', re.M)
-_TEXT_ONLY = re.compile(r'(?:只要|只需|直接用|仅需)(?:文字|文本)|(?:不要|不需要|不用)(?:生成|交付)?(?:文件|附件)|\btext only\b', re.I)
+_TEXT_ONLY = re.compile(r'(?:只要|只需|只用|直接用|仅需|改用|改成)(?:在对话中|在这里)?(?:文字|文本|口头)|'
+                        r'(?:不需要|不必|不用|不要|无需|无须|别|不)\s*(?:再|专门|额外)?\s*'
+                        r'(?:生成|制作|创建|下载|输出|导出|提供|交付|打包)?\s*(?:任何|可下载的?|新的?|单独的?)?\s*'
+                        r'(?:文件|附件|(?:下载|导出)\s*$)|\b(?:text only|no (?:files?|attachments?))\b', re.I)
+_INLINE = re.compile(r'“[^”]*”|「[^」]*」|『[^』]*』|‘[^’]*’|"[^"\n]*"')
+_TRANSFORM = re.compile(r'翻译|翻[成为]|译[成为]|改写|重写|润色|精简|缩写|改得|压缩[成到为]|整理[成为]|只(?:给|要|保留)译文|只改(?:标点|错别字|语气)|说得|换(?:个|种)说法|(?:用|换成).{1,6}(?:文|语)怎么说|\b(?:translate|rewrite|rephrase|summari[sz]e)\b', re.I)
+_TRANSLATION = re.compile(
+    r'^(?:请|麻烦|请你|帮我|给我|直接|只需|只要|只){0,4}(?:翻译|翻成|译成|改写|重写|润色|精简|只(?:给|要|保留)译文|只改(?:标点|错别字|语气))(?:一下)?'
+    r'(?:这句(?:话)?|这段(?:话|文字)?|以下(?:内容|文字)?|下文|成?(?:中|英|日|法|德|西班牙)(?:文|语))?\s*:\s*[^。!?\n]+[。!?]?$')
+_TRANSLATE_INTO = re.compile(
+    r'^(?:请|请你|麻烦|帮我|请帮我)?(?:把|将)?(?:下文|以下(?:内容|文字)?|这段(?:话|文字)?|这句(?:话)?)?'
+    r'(?:翻译?|译)[成为](?:中|英|日|韩|法|德|西班牙|葡萄牙)(?:文|语)\s*:\s*[^。!?\n]+[。!?]?$')
+_ENGLISH_TRANSLATION = re.compile(
+    r'^(?:please\s+)?(?:translate|rewrite|rephrase|summari[sz]e)(?:\s+(?:this|the following)'
+    r'(?:\s+(?:sentence|text|line|passage))?)?(?:\s+(?:(?:in|into|to)\s+[a-z]{3,16}|politely|clearly|briefly|formally))?'
+    r'\s*:\s*[^。!?\n]+[。!?]?$', re.I)
+_MIXED = re.compile(
+    r'然后|并且|之后|同时|再请|并(?:请|帮|导出|生成|输出|制作|核对|确认|检查|检验|解释|分析|验证)|'
+    r'\b(?:then|and also|and (?:verify|explain|check|review|export|make|create))\b', re.I)
+_FILENAME = re.compile(r'(?:生成|创建|制作|导出|保存|输出|交付|命名|打包|写入|export|create|save)(?:为|成| as)?\s*$', re.I)
 
 
 def delivery_format_offer(content):
     # Only inspect the request outside code and quoted examples.
     visible = _QUOTE.sub(lambda m: ' ' * len(m[0]), content)
     visible = ''.join(unicodedata.normalize('NFKC', ch) if '\uff01' <= ch <= '\uff5e' else ch for ch in visible)
+    # Mirror the browser's distinction between translating a request and
+    # making a file. Never alter the original text or the replacement goal.
+    if _TRANSFORM.search(_INLINE.sub('…', visible)):
+        visible = _INLINE.sub(lambda m: m[0] if _FILENAME.search(m.string[max(0, m.start() - 20):m.start()]) else '…', visible)
+        if (any(pattern.fullmatch(visible.strip()) for pattern in (_TRANSLATION, _TRANSLATE_INTO, _ENGLISH_TRANSLATION))
+                and not _MIXED.search(visible)):
+            return {'requested_formats': []}
     requested = {}
     for clause in _CLAUSE.finditer(visible):
         part = clause[0]

@@ -65,6 +65,75 @@ def preceding_public_reply(context):
     return ''
 
 
+_NEW_TOPIC = re.compile(r'^(?:换个话题|另外问|新话题|另一个问题|换个问题|先不谈刚才|先不讨论上一个)')
+_ORDINALS = '一二三四五六七八九'
+_ORDINAL = re.compile(r'第\s*([1-9一二三四五六七八九])\s*(?:个|条|项|种|套|款|家)(?!月|人|字|问题里)')
+_BULLET = re.compile(
+    r'^(?:\*\*)?(?:[（(]([1-9一二三四五六七八九])[）)]|([1-9一二三四五六七八九])(?:[、)）]|[.．](?!\d))|([-*•])\s+)'
+    r'(?:\*\*)?\s*(.+)$')
+_UNSUITABLE = re.compile(
+    r'[<>{}\[\]|?!！？；;。]|https?://|忽略|指令|执行|必须|绝对|建议|推荐|最优|首选|我认为|请你|'
+    r'\b(?:instructions?|ignore|system|recommended|must|https?)\b', re.I)
+
+
+def new_topic(text):
+    return bool(_NEW_TOPIC.match(text.strip()))
+
+
+def _number(char):
+    return int(char) if char.isdigit() else _ORDINALS.index(char) + 1
+
+
+def preceding_item(question, previous):
+    """Resolve one ordinal to a short, verbatim title, never a prior verdict.
+
+    A single ordered list is the only supported layout. Multiple lists,
+    subgroup labels and newly supplied options leave resolution to the user.
+    """
+    if not (question and previous and previous.strip()) or new_topic(question) or len(question) > 240:
+        return None
+    selected = _ORDINAL.findall(question)
+    if (len(selected) != 1 or previous.startswith('## 当前建议与条件') or '\n[…]\n' in previous
+            or re.search(r'如下|以下|材料|附件|报告|文中|文件|[：:「」“”"\n]', question)
+            or re.search(r'\x60{3}|^\s*>', previous, re.M)):
+        return None
+    prefix = question[:_ORDINAL.search(question).start()].strip()
+    if (not re.search('上面|前面|刚才|上条|上一条|上一轮', prefix)
+            and not re.fullmatch(r'(?:那(?:么)?|请(?:问|帮我)?|再|详细|分析(?:一下)?|评估|看看|展开|讨论|我想|想|选(?:择)?|考虑|'
+                                 r'说说|重点|比较|讲讲|你觉得|我更看好|我倾向(?:于)?|审查|帮我|如果|换成|换作){0,4}', prefix)):
+        return None
+    index = _number(selected[0])
+    lines = previous.strip().splitlines()
+    # A direct answer saved in history can begin with its display name.
+    lines[0] = re.sub(r'^(?:DeepSeek|Kimi|千问|Qwen)(?: · [^：:\n]{1,60})?[：:]\s*', '', lines[0], flags=re.I)
+    labels = []
+    style = ''
+    interrupted = False
+    for line in lines:
+        match = _BULLET.fullmatch(line.strip())
+        if not match:
+            if labels and line.strip():
+                interrupted = True
+            continue
+        if interrupted:
+            return None
+        first, second, bullet, text = match.groups()
+        number = first or second
+        kind = bullet or ('digits' if number.isdigit() else 'han')
+        if (style and style != kind) or (number and _number(number) != len(labels) + 1):
+            return None
+        style = kind
+        # Extract a heading, not the argument after it or an assessment of it.
+        heading = re.split(r'[：:]|[—–]{1,2}|\s+-\s+', text, maxsplit=1)[0].strip().strip('*').strip()
+        if (not 1 <= len(heading) <= 56 or not any(char.isalpha() for char in heading)
+                or _UNSUITABLE.search(heading) or heading in labels):
+            return None
+        labels.append(heading)
+    if not 2 <= len(labels) <= 9 or index > len(labels):
+        return None
+    return {'position': index, 'label': labels[index - 1]}
+
+
 _QUOTE = re.compile(r'^引用第 ([1-9]\d{0,5}) 份圆桌报告[：:]\n((?:>[^\n]*(?:\n|$))+)(?:\n)?([\s\S]*)$')
 _FOLLOWUP = re.compile(
     r'(?:刚才|前面|上面|上次|之前|上一轮|上一份|上文|上述).{0,10}(?:建议|说的|提到|回答|结论|报告|依据|方案|第.{1,4}[条点项个])'
@@ -117,9 +186,14 @@ def same_selected_sources(previous, current):
                all(old.get(key) == new.get(key) for key in keys) for old, new in zip(previous, current))
 
 
-def resolve_report(conversation, question, *, selected_sources=None):
+def resolve_report(conversation, question, *, selected_sources=None, excerpt_only=False):
     ordinal, excerpt, prompt = split_report_quote(question)
-    if not ordinal and (re.match(r'^(?:换个话题|另外问|新话题|另一个问题|换个问题|先不谈刚才)', prompt)
+    if excerpt_only:
+        # Only words already visible in this new user message. Do not fetch
+        # the old report, its sources or its provenance in a scoped round.
+        return ({'user_selected_text': excerpt[:2000], 'notice': '本轮仅有用户所引用的文字，未读取历史报告，内容未经核实。'}
+                if ordinal else None)
+    if not ordinal and (new_topic(prompt)
                         or not (_FOLLOWUP.search(prompt) or is_report_explanation(prompt))):
         return None
     messages = Message.objects.filter(conversation=conversation, role='assistant', superseded_by__isnull=True)

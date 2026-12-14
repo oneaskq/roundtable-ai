@@ -13,7 +13,7 @@ _GROUP = re.compile(r'请(?:整个|所有)?团队|全(?:队|体)|大家(?:都|�
                     r'(?:你们|各位|所有成员|其他成员)(?:一起|都|来|分别|怎么看|讨论|回答)|'
                     r'一起(?:讨论|回答|比较|分析)|交叉(?:审查|核验)|\b(?:everyone|whole team)\b', re.I)
 _DIRECT = re.compile(r'^(?:你(?:呢|好|们怎么看|觉得|怎么|认为|来|能|会|对|有|说|的(?:看法|意见))|'
-                     r'您|请(?:问|帮|说|给|分析|比较|评价|回答)|怎么看|有(?:什么看法|补充吗)|能否|能不能|帮我|说说|谈谈|'
+                     r'您|请(?:问|帮|说|给|分析|比较|评价|回答)|怎么看|有(?:什么看法|补充吗)|能否|能不能|能帮我|可以帮|帮我|说说|谈谈|'
                      r'(?:what|how|please|can you|could you)\b)', re.I)
 
 
@@ -30,13 +30,23 @@ def addressed_provider(text):
     if rest and (rest[0].isascii() and (rest[0].isalnum() or rest[0] in '_.@/-')):
         return ''
     question = rest.strip(' \t，,：:！？!?。')
-    if re.match(rf'^(?:和|与|、|以及|and\b|[@＠])\s*[@＠]?(?:{_NAME})', question, re.I):
+    if re.match(rf'^(?:和|与|、|以及|and\b)?\s*[@＠]?(?:{_NAME})(?![a-z0-9_.@/-])', question, re.I):
         return ''
     if re.search(rf'[@＠](?:{_NAME})(?![a-z0-9_-])', rest, re.I):
         return ''
-    if not match['at'] and question not in ('呢', '吗') and not _DIRECT.match(question):
+    direct_question = (re.match(r'^\s*[，,：:]', rest)
+                       and re.match(r'^(?:为什么|为何|怎么回事|有道理吗|why\b)', question, re.I))
+    if not match['at'] and not direct_question and question not in ('呢', '吗') and not _DIRECT.match(question):
         return ''
     return _NAMES[match['name'].lower()]
+
+
+def addressed_body(text):
+    """Strip a verified leading @name only for local interpretation, never for storage."""
+    if not isinstance(text, str) or not addressed_provider(text):
+        return text
+    match = _START.match(text.strip())
+    return match['rest'].lstrip(' \t，,：:') if match and match['at'] else text
 
 
 def addressed_members(participants, provider, direct_participant=None):

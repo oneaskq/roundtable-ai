@@ -25,4 +25,13 @@ $stream = [System.IO.WindowsRuntimeStreamExtensions]::AsRandomAccessStream($memo
 $decoder = Get-AsyncResult ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
 $bitmap = Get-AsyncResult ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap,Windows.Graphics.Imaging,ContentType=WindowsRuntime])
 $result = Get-AsyncResult ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult,Windows.Foundation,ContentType=WindowsRuntime])
-[Console]::Write(($result.Lines | ForEach-Object { $_.Text }) -join [Environment]::NewLine)
+# Return line geometry only to the local extractor. The public record stores
+# the text, never the image, coordinates or this intermediate representation.
+$lines = foreach ($line in $result.Lines) {
+    $words = @(foreach ($word in $line.Words) {
+        $rect = $word.BoundingRect
+        ,@($word.Text, $rect.X, $rect.Y, $rect.Width, $rect.Height)
+    })
+    [pscustomobject]@{ text = $line.Text; words = $words }
+}
+[Console]::Write((ConvertTo-Json -InputObject @($lines) -Depth 5 -Compress))

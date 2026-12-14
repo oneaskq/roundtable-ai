@@ -45,6 +45,41 @@ class PublishedReportTests(TestCase):
         self.assertEqual(self.artifact.content, self.raw)
         self.assertEqual(self.run.decision_state['summary']['recommendation'], self.advice)
 
+    def test_report_conditions_match_conversation_artifact_and_followup_but_not_historical_quotes(self):
+        from .decision_report import option_line
+        from .draft_wording import qualify_progress_options
+        goal = '未证实的办事时间调整能写进欢迎信吗？'
+        option = {'name':'信中只写“正在核实”','tradeoffs':'马上就可以发。','conditions':'以正式通知为准。'}
+        advice = '不要声称时间已经改变。欢迎信可以写“社区正在核实，有消息再通知”。'
+        step = '欢迎信按“正在核实、有消息再通知”表述。'
+        raw = ('## 当前建议与条件\n' + advice + '\n\n## 下一步\n- ' + step + '\n\n## 方案比较\n'
+               + option_line(option) + '\n\n## 成员发言\n- ' + advice)
+        self.task.goal = goal
+        self.task.save(update_fields=['goal'])
+        self.run.decision_state['summary'] = {'recommendation':advice,'next_steps':[step],'options':[option]}
+        self.run.save(update_fields=['decision_state'])
+        self.message.content = self.artifact.content = raw
+        self.message.save(update_fields=['content'])
+        self.artifact.save(update_fields=['content'])
+        data = self.client.get(f'/api/conversations/{self.chat.pk}').json()
+        public = data['messages'][0]['content']
+        summary = data['tasks'][0]['runs'][0]['decision']['summary']
+        self.assertIn('可先省略',summary['recommendation'])
+        self.assertIn(summary['next_steps'][0], public)
+        self.assertIn('只有确实已开始',summary['options'][0]['conditions'])
+        self.assertIn(option_line(summary['options'][0]),public)
+        self.assertEqual(public.count('只有确实已开始'),1)
+        self.assertTrue(public.endswith('## 成员发言\n- ' + advice))
+        self.assertEqual(public.count('社区正在核实'),1)
+        self.assertEqual(self.client.get(f'/api/artifacts/{self.artifact.pk}/download').content.decode(),public)
+        self.assertEqual(resolve_report(self.chat,'上一轮报告里有哪些选项？')['report'],public)
+        self.assertEqual(qualify_progress_options([option],['正在核实。']),[option])
+        self.assertEqual(qualify_progress_options(summary['options'],[goal]),summary['options'])
+        self.message.refresh_from_db()
+        self.artifact.refresh_from_db()
+        self.assertEqual(self.message.content,self.artifact.content)
+        self.assertEqual(self.message.content,raw)
+
     def test_unrelated_text_artifact_and_user_message_stay_verbatim(self):
         other = Artifact.objects.create(task=self.task, owner=self.owner, name='圆桌协作成果.md',
                                         content=self.raw + '\n用户手记')

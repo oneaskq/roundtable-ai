@@ -1,0 +1,57 @@
+<dialog id="discussion-example" aria-labelledby="example-title" aria-describedby="example-caption">
+  <div class="dialog-heading">
+    <div>
+      <p id="example-caption">虚构示例 · 不调用模型</p>
+      <h2 id="example-title">两份实习，先和哪家谈？</h2>
+    </div>
+    <form method="dialog"><button class="icon-button" aria-label="关闭示例" autofocus>×</button></form>
+  </div>
+  <div class="example-switch" role="group" aria-label="选择讨论示例">
+    <button type="button" aria-controls="example-internship" aria-pressed="true">实习选择</button>
+    <button type="button" aria-controls="example-study" aria-pressed="false">学习日程</button>
+  </div>
+  <div id="example-internship">
+    <p class="example-question">第一次实习，希望有人带。A 有固定导师，每周复盘，单程 70 分钟。B 离家 15 分钟，工作内容还没说清。先和哪家谈？</p>
+    <div class="example-voices">
+      <p><strong>成长机会</strong><span>先和 A 谈。问问导师会怎样指导第一个月的工作。</span></p>
+      <p><strong>时间成本</strong><span>去 A 每天往返多花 110 分钟。每周要到岗几天？这可能改变选择。</span></p>
+    </div>
+    <fieldset class="example-conditions">
+      <legend>试着补充一个条件</legend>
+      <label><input type="radio" name="example-case" value="original" checked>暂时没有补充</label>
+      <label><input type="radio" name="example-case" value="classes">每周有两天必须返校</label>
+      <label><input type="radio" name="example-case" value="schedule">返校两天，A 要四天，B 接受三天</label>
+    </fieldset>
+    <div class="example-result" role="status" aria-live="polite" aria-atomic="true">
+      <section data-case="original">
+        <h3>优先和 A 的导师谈</h3>
+        <p>你希望有人指导，A 目前的安排更符合这个目标。请 B 也说清任务和反馈人。</p>
+      </section>
+      <section data-case="classes" hidden>
+        <h3>先问两家能否每周到岗三天</h3>
+        <p>返校后每周只剩三个工作日。先确认排班是否可行，再比较导师和通勤。</p>
+      </section>
+      <section data-case="schedule" hidden>
+        <h3>改为先和 B 谈</h3>
+        <p>你每周有两天必须返校，A 要求四天，时间冲突。B 能配合排班，还要确认谁来指导你。</p>
+      </section>
+    </div>
+  </div>
+  <div id="example-study" hidden>
+    <p class="example-question">从下午两点开始，背单词一个半小时，复习语法一小时，复习马原半小时，背口语半小时。请把背单词拆成三段。</p>
+    <div class="example-rest">
+      <label for="example-break">每两段之间休息</label>
+      <select id="example-break">
+        <option value="5">5 分钟</option>
+        <option value="10" selected>10 分钟</option>
+        <option value="15">15 分钟</option>
+      </select>
+    </div>
+    <p id="example-finish" role="status" aria-atomic="true"></p>
+    <div id="example-visual"></div>
+  </div>
+  <div class="dialog-actions">
+    <form method="dialog"><button class="button" id="example-return">返回</button></form>
+    <button class="button primary" id="example-use" type="button" hidden>填入提问框</button>
+  </div>
+</dialog>

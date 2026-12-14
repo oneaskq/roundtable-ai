@@ -228,7 +228,7 @@ test('a shared assumption remains a hypothesis, with both claims and a test, nev
       unknowns:['会场可否拆分？'],conditions:['允许错峰'],next_steps:['核对两个时段的价格']},
     participants:[{id:'p1',label:'甲'}, {id:'p2',label:'乙'}], final_opinions:[]};
   const view = render(content, decision).find('dl')[0];
-  assert.deepEqual(view.find('dt').map(e => e.textContent), ['模型推断','可能的盲区','尚待核实','成立条件','下一步']);
+  assert.deepEqual(view.find('dt').map(e => e.textContent), ['成立条件','下一步','尚待核实','模型推断','可能的盲区']);
   assert.equal(view.find('img').length + view.find('a').length, 0);
   assert.ok(view.find('summary')[0].textContent.includes('必须一次办完？'));
   const items = view.find('div').map(el => el.textContent).join(' ');
@@ -248,6 +248,43 @@ test('a shared assumption remains a hypothesis, with both claims and a test, nev
   const short = render(content, decision);
   assert.equal(short.find('dl').length, 0);
   assert.ok(short.find('p').some(p => p.textContent.includes('缺少成员复评')));
+});
+
+test('the latest attributed revision is readable before expanding, without inventing a change of recommendation', () => {
+  const advice = '仍选乙。';
+  const source = '## 当前建议与条件\n' + advice + '\n\n## 下一步\n- 问清附加费';
+  const row = {by:'甲', number:1, decision:'revise', label:'修正原主张', claim:'场地够用', note:'增加了两个人', reason:'甲座位不足。'};
+  const d = {discussion_mode:'deep', summary:{recommendation:advice, next_steps:['问清附加费']},
+    discussion_checks:{changes:[row], missing:[]}};
+  const focus = () => render(source, d).find('div').filter(el => el.className === 'report-revision-text');
+  assert.deepEqual(focus().map(e => e.textContent), ['甲 修正了判断 · 甲座位不足。']);
+  const newest = {...row, number:2, by:'乙', reason:'价格仍适用。', decision:'retain', label:'维持原主张'};
+  d.discussion_checks.changes.push(newest);
+  assert.equal(focus().length, 0);
+  d.discussion_checks.changes.push({...newest, decision:'open', reason:'需核实收费范围。'});
+  assert.deepEqual(focus().map(e => e.textContent), ['乙 暂时无法确定 · 需核实收费范围。']);
+  d.discussion_checks.coverage = [{number:3, effects:[], missing:['甲','乙']}];
+  assert.equal(focus().length, 0);
+  d.discussion_checks = {changes:[{...row, note:''}], missing:['乙']};
+  assert.equal(focus().length, 0);
+  d.discussion_checks = {changes:[{...row, decision:undefined}], missing:[]};
+  assert.equal(focus().length, 0);
+});
+
+test('action preview keeps conflicts first and skips identical rows without merging close numbers', () => {
+  const advice = '选乙。';
+  const condition = '费用不超过 200 元。';
+  const next = '核对总价。';
+  const evidence = '报价有效期有冲突';
+  const d = {...state, discussion_mode:'roundtable',summary:{recommendation:advice,
+    conditions:[advice,condition], next_steps:[condition,' ',next], unknowns:[next,'费用不超过 201 元。']},
+    report_references:[{section:'主要依据',line:evidence,ids:['E1'],basis_kind:'conflict'}]};
+  const source = '## 当前建议与条件\n' + advice + '\n\n## 主要依据\n- ' + evidence + '（依据 E1）\n\n## 下一步\n- ' + next;
+  const preview = render(source, d).find('dl')[0];
+  assert.deepEqual(preview.find('dt').map(e => e.textContent), ['依据有冲突','成立条件','下一步','尚待核实']);
+  assert.ok(preview.find('div').some(e => e.textContent === '费用不超过 201 元。'));
+  assert.ok(preview.find('text').some(e => e.textContent === condition));
+  assert.ok(preview.find('text').some(e => e.textContent === next));
 });
 
 test('the tally keeps distinct and unspecified proposals apart and counts only final opinions', () => {
@@ -407,4 +444,22 @@ test('a concise team answer copies just the conclusion and keeps individual repl
   assert.equal(node.find('details')[0].find('p').length, 2);
   await node.find('button')[0].click();
   assert.deepEqual(copied, [brief]);
+});
+
+test("accepted corrections require a matching finding, and cannot displace a conflict", () => {
+  const reference = {...state.report_references[1],accepted_change:{authors:["甲"],reviewers:["乙"],
+    original:"总计500元",objection:"算式有误",response:"应为600元"}};
+  const decision = {...state,discussion_mode:"deep",summary:{recommendation:"对照报价核实"},
+    report_references:[reference]};
+  const report = "## 当前建议与条件\n对照报价核实\n\n## 重要分歧与核验\n- 计算有误（依据 E2）";
+  const get = (doc, info) => render(doc,info).find("dl")[0];
+  const has = (doc,info) => Boolean(get(doc,info)?.find("dt").some(item => item.textContent === "成员更正"));
+  assert.equal(has(report,decision),true);
+  assert.ok(get(report,decision).find("strong").some(el => el.textContent === "100 × 6 = 600"));
+  assert.equal(has(report.replace("计算有误","计算有待复核"),decision),false);
+  assert.equal(has(report,{...decision,last_update:"U3"}),false);
+  assert.equal(has(report,{...decision,evidence:[]}),false);
+  const conflict = {...state.report_references[0],basis_kind:"conflict"};
+  assert.equal(has(report+"\n\n## 主要依据\n- 六个月的报价（依据 E1、E2）",
+    {...decision,report_references:[reference,conflict]}),false);
 });

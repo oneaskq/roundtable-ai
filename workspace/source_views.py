@@ -1,10 +1,12 @@
 """Owner-scoped reference material APIs; extraction never invokes a model."""
+import re
+
 from django.db import transaction
 from django.http import JsonResponse
 from django.shortcuts import get_object_or_404
 
 from .models import Conversation, Project, SourceMaterial, Task
-from .source_parsers import SourceParseError, parse_uploaded_source
+from .source_parsers import SourceParseError, corrected_text, parse_uploaded_source
 from .sources import MAX_SOURCES, MAX_TOTAL_SOURCE_CHARS, serialize_source, source_limits, sources_revision
 from .conversation_lock import lock_conversation
 from .views import APIError, api_required, parse_uuid, payload, serialize_conversation
@@ -103,6 +105,52 @@ def conversation_sources(request, conversation_id, draft=False):
     return JsonResponse(result, status=201)
 
 
+def _correct_source(request, source, data):
+    """Keep earlier snapshots immutable. Save and select the new version together."""
+    if not isinstance(data['correction'], str) or not isinstance(data['revision'], str):
+        raise APIError('请提交校正后的文字和当前材料版本。')
+    with transaction.atomic():
+        conversation = lock_conversation(request.user, source.conversation_id)
+        _editable(conversation, request.user)
+        items = list(owned_sources(conversation, request.user))
+        if data['revision'] != sources_revision(items):
+            raise APIError('材料已经变动。请返回列表，重新载入后再核对校正版。', 409)
+        source = next((item for item in items if item.pk == source.pk), None)
+        if source is None or source.kind != 'file' or source.metadata.get('ocr') is not True:
+            raise APIError('只能从原始图片或扫描件的识别文字创建校正版。')
+        earlier = [item for item in items if item.metadata.get('corrected_from') == str(source.pk)]
+        try:
+            # A deleted earlier correction can leave a gap. Counting rows
+            # would then give two surviving versions the same display name.
+            numbers = (int(match[1]) for item in earlier
+                       if (match := re.match(r'^校正([0-9]{1,9}) · ', item.name)))
+            extracted = corrected_text(source, data['correction'], max(numbers, default=0) + 1)
+        except SourceParseError as exc:
+            raise APIError(str(exc)) from None
+        if source.content.replace('\r\n', '\n').replace('\r', '\n') == extracted['content']:
+            raise APIError('文字没有变化，请核对后再保存。')
+        if any(item.content == extracted['content'] for item in earlier):
+            raise APIError('已有相同校正版，请在材料列表中直接勾选。', 409)
+        if len(items) >= MAX_SOURCES:
+            raise APIError('校正版需要一个材料位置，请先整理已添加的 8 份材料。', 409)
+        group = [source, *earlier]
+        kept = sum(len(item.content) for item in items if item.included and item not in group)
+        if kept + len(extracted['content']) > MAX_TOTAL_SOURCE_CHARS:
+            raise APIError('选用校正版后，材料合计会超过 16,000 字符。请先取消勾选其他材料。', 409)
+        for item in group:
+            if item.included:
+                item.included = False
+                item.save(update_fields=['included', 'updated_at'])
+        corrected = SourceMaterial.objects.create(conversation=conversation, owner=request.user, kind='file',
+                                                  included=True, **extracted)
+        from delivery.decision_lifecycle import invalidate_waiting_decisions
+        invalidate_waiting_decisions(conversation, request.user, '参考资料已校正，请重新整理问题。')
+        conversation.save(update_fields=['updated_at'])
+        result = _result(conversation, request.user)
+        result['source'] = serialize_source(corrected)
+    return JsonResponse(result, status=201)
+
+
 @api_required('GET', 'POST', 'DELETE')
 def source_detail(request, source_id):
     source = get_object_or_404(SourceMaterial, pk=source_id, owner=request.user,
@@ -123,6 +171,8 @@ def source_detail(request, source_id):
             result = _result(conversation, request.user)
         return JsonResponse(result)
     data = payload(request)
+    if set(data) == {'correction', 'revision'}:
+        return _correct_source(request, source, data)
     if set(data) != {'included'} or type(data['included']) is not bool:
         raise APIError('请选择是否在本轮引用这份资料。')
     with transaction.atomic():

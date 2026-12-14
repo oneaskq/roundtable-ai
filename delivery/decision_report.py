@@ -129,7 +129,7 @@ def discussion_checks(state, notes=None):
             note_id = state.get('_update_notes', {}).get(revision['source'])
             for item in rechecked_claims(revision):
                 changes.append({'by': name, 'claim': claims[item['claim_id']]['text'],
-                                'label': _CHANGE_LABELS[item['decision']],
+                                'decision': item['decision'], 'label': _CHANGE_LABELS[item['decision']],
                                 'number': revision['update_number'],
                                 'reason': _check_wording(checked_reason(item), people, updates)})
                 if 'by_claim' in revision:
@@ -197,6 +197,57 @@ def _grouped_finding_line(group, participants, claims):
             f'（{categories}；影响：{finding["impact"]}；{pairs}）')
 
 
+def _accepted_change(state, group, people):
+    """Show a member's recorded correction, never infer one from a vote.
+
+    The review, its author, the response and the evidence must form a complete
+    chain. A later user note can supersede a mathematically correct old total.
+    """
+    if (state.get('discussion_mode') not in ('roundtable', 'deep') or state.get('last_update')
+            or state.get('user_updates_during_discussion') or state.get('phase') != 'completed'):
+        return None
+    finding, answer = group[0]
+    if not (finding.get('important') and finding.get('verdict') == 'refuted' and answer):
+        return None
+    claims = [claim for analysis in state.get('analyses', []) if isinstance(analysis, dict)
+              for claim in analysis.get('claims', []) if isinstance(claim, dict)]
+    authors, reviewers = [], []
+    for review, response in group:
+        author, reviewer = review.get('author'), review.get('reviewer')
+        matches = [claim for claim in claims if claim.get('id') == review.get('claim_id')]
+        if (not response or len(matches) != 1 or author not in people or reviewer not in people or author == reviewer
+                or matches[0].get('author') != author or matches[0].get('verification_status') != 'refuted'
+                or review.get('id') not in matches[0].get('verification_ids', [])
+                or response.get('author') != author or response.get('finding_id') != review.get('id')
+                or response.get('decision') != 'accept' or response.get('changed') is not True
+                or response.get('change_basis') not in ('corrected_reasoning', 'new_evidence')
+                or not all(isinstance(item, str) and item.strip()
+                           for item in (response.get('reason'), review.get('reason'), matches[0].get('text')))):
+            return None
+        authors.append(people[author])
+        reviewers.append(people[reviewer])
+    refs = finding.get('evidence_ids')
+    if not refs or not isinstance(refs, list):
+        return None
+    for key in refs:
+        rows = [row for row in state.get('evidence', []) if isinstance(row, dict) and row.get('id') == key]
+        if len(rows) != 1 or not rows[0].get('scope'):
+            return None
+        entry = rows[0]
+        if entry.get('type') == 'calculation':
+            from .decision_arithmetic import calculate
+            try:
+                if (entry.get('status') != 'executed'
+                        or calculate(entry.get('expression'), exact=True) != entry.get('result')):
+                    return None
+            except ProviderError:
+                return None
+        elif not all(entry.get(field) for field in ('source_sha256', 'excerpt', 'source', 'name')):
+            return None
+    return {'authors':list(dict.fromkeys(authors)), 'reviewers':list(dict.fromkeys(reviewers)),
+            'original':matches[0]['text'], 'objection':finding['reason'], 'response':answer['reason']}
+
+
 def report_references(state):
     """Associate display lines with this run's saved evidence, including pre-citation finding lines."""
     refs = []
@@ -226,21 +277,43 @@ def report_references(state):
         except (KeyError, TypeError):
             continue
         finding_sources.setdefault(line, set()).add(tuple(finding.get('evidence_ids', [])))
+    changes = {}
     for group in finding_groups(state):
-        if len(group) > 1:
+        try:
             line = _grouped_finding_line(group, participants, claims)
-            finding_sources.setdefault(line, set()).add(tuple(group[0][0]['evidence_ids']))
+        except (KeyError, TypeError):
+            continue
+        ids = tuple(group[0][0].get('evidence_ids', []))
+        if len(group) > 1:
+            finding_sources.setdefault(line, set()).add(ids)
+        if ids:
+            changes.setdefault((line, ids), []).append(_accepted_change(state, group, participants))
     for line, candidates in finding_sources.items():
         for ids in sorted(candidates):
             if ids:
-                refs.append({'section': state.get('review_section_title', LEGACY_REVIEW_TITLE), 'line': line, 'ids': list(ids),
-                             'legacy_match': len(candidates) == 1})
+                row = {'section': state.get('review_section_title', LEGACY_REVIEW_TITLE), 'line': line, 'ids': list(ids),
+                       'legacy_match': len(candidates) == 1}
+                matches = changes.get((line, ids), [])
+                if len(matches) == 1 and matches[0]:
+                    row['accepted_change'] = matches[0]
+                refs.append(row)
     return refs
+
+
+def option_line(option):
+    line = f'- {option["name"]}：{option["tradeoffs"]}'
+    if option.get('conditions'):
+        line = line.rstrip('。；') + f'；适用条件或未知项：{option["conditions"]}'
+    return line
 
 
 def render_result(state):
     summary = state['summary']
     lines = ['## 当前建议与条件', summary['recommendation']]
+    if summary.get('priority_quote'):
+        lines += ['\n你补充的偏好：' + summary['priority_quote']]
+    if state.get('answer_review') and state.get('review_arithmetic'):
+        lines += ['\n## 原回答复算'] + ['- ' + check['line'] for check in state['review_arithmetic']]
     if summary['conditions']:
         lines += ['\n成立条件：'] + ['- ' + x for x in summary['conditions']]
     if summary['next_steps']:
@@ -256,11 +329,7 @@ def render_result(state):
         lines.append('百科摘录来源于相应条目作者，按 [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) 提供。')
     if summary.get('options'):
         lines += ['\n## 方案比较', '以下比较由模型整理，需结合主要依据和未决事项判断。']
-        for option in summary['options']:
-            line = f'- {option["name"]}：{option["tradeoffs"]}'
-            if option['conditions']:
-                line = line.rstrip('。；') + f'；适用条件或未知项：{option["conditions"]}'
-            lines.append(line)
+        lines.extend(option_line(option) for option in summary['options'])
     lines.extend(_check_sections(state))
     lines += ['\n## ' + state.get('review_section_title', LEGACY_REVIEW_TITLE)]
     important = [group for group in finding_groups(state) if group[0][0]['important']

@@ -148,6 +148,23 @@ class CheckTests(SimpleTestCase):
         self.assertEqual(condition_quotes(['> 只能选甲', '例子“必须”', '不是不能谈。', '能否取消限制？']), [])
         self.assertEqual(condition_quotes([f'改为{i}人' for i in range(9)]), [f'改为{i}人' for i in range(3, 9)])
 
+    def test_room_permissions_reach_reviewers_in_order_and_retire_the_old_reminder(self):
+        from .decision_checks import scope_reminder
+        words = ['我们14人，必须同场。', '【协作过程中的用户发言】\n不需要同场。', '改为16人。']
+        self.assertEqual(condition_quotes(words), ['必须同场', '不需要同场', '改为16人'])
+        self.assertFalse(scope_reminder({'rule_quote': '必须同场'}, words[:2]))
+        self.assertEqual(scope_reminder({'rule_quote': '必须同场'}, [words[0], '可以分场吗？']), '必须同场')
+
+    def test_room_changes_are_quoted_as_given_without_treating_scenarios_as_updates(self):
+        from .decision_checks import scope_reminder
+        initial = '必须同场'
+        words = [initial, '如果改到周五，人数改为12人，可以分场。']
+        self.assertEqual(condition_quotes(words), [initial])
+        words.append('之前必须同场，现在可以分场。')
+        self.assertEqual(condition_quotes(words), [initial, '现在可以分场'])
+        self.assertFalse(scope_reminder({'rule_quote': initial}, words))
+        self.assertEqual(condition_quotes(['之前必须同场，现在可以分场。']), ['现在可以分场'])
+
     def test_a_discrepancy_in_a_reassessment_is_flagged_without_rewriting_the_record(self):
         from .decision_checks import add_synthesis_checks
         from .decision_report import attach_reassessments

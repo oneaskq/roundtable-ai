@@ -5,11 +5,14 @@ from dataclasses import dataclass
 
 from . import decision_prompts as prompts
 from .decision_arithmetic import arithmetic_warning
-from .decision_checks import add_synthesis_checks, current_rechecks, rechecked_claims, scope_reminder, update_sources
+from .decision_checks import (
+    add_synthesis_checks, current_rechecks, rechecked_claims, revised_claims, scope_reminder, update_sources,
+)
 from .decision_counts import confirmed_overlap
 from .decision_evidence import _evidence, _items, _text
 from .decision_integrity import claim_key
 from .decision_questions import (
+    answered_priority,
     question_key,
     requests_short_answer,
     requests_tradeoff_summary,
@@ -156,18 +159,15 @@ def assess_claims(state, claims):
     return ReviewedClaims(claims, all_findings, conflicts, open_groups)
 
 
-def _revised_ids(checks):
-    return {item['claim_id'] for check in checks.values() for item in rechecked_claims(check)
-            if item.get('claim_id') and item.get('decision') in ('revise', 'open')}
-
-
 def synthesis_request(state, reviewed, original, public, discussion, source_map, has_updates):
     last_user_text = next((turn['content'] for turn in reversed(public) if turn.get('role') == 'user'), '')
     short_delivery = requests_short_answer(last_user_text)
     review_checks = {}
     add_synthesis_checks(review_checks, state)
     tradeoff_only = requests_tradeoff_summary(last_user_text)
-    summary_prompt = prompts.synthesis_prompt(review_checks, tradeoff_only=tradeoff_only)
+    from .answer_charts import allow_view_instruction
+    allow_view = not state.get('answer_review') and allow_view_instruction(last_user_text)
+    summary_prompt = prompts.synthesis_prompt(review_checks, tradeoff_only=tradeoff_only, allow_view=allow_view)
     if state.get('discussion_mode') == 'deep':
         summary_prompt += prompts.DEEP_SYNTHESIS
     revisions = (row for check in current_rechecks(state).values() for row in rechecked_claims(check))
@@ -217,7 +217,7 @@ def synthesis_request(state, reviewed, original, public, discussion, source_map,
     checks = packet.get('reassessments', {})
     if any('by_claim' in check for check in checks.values()):
         summary_prompt += '\nby_claim 列出同一成员针对不同主张的复评。逐条核对，不要算成多位成员的意见。'
-    revised = _revised_ids(checks)
+    revised = revised_claims(checks)
     packet['supported_premise_ids'] = [
         key for key, claim in reviewed.claims.items()
         if claim.get('verification_status') == 'supported' and key not in revised
@@ -249,6 +249,9 @@ def _retire_preferences(state, value, candidates, open_claim_groups):
 
 def _summary_details(value, retired_questions, conflicts, evidence):
     summary = {'recommendation': _text(value.get('recommendation', ''), '最终建议', 3000, required=True)}
+    if 'visual' in value:
+        from .answer_charts import selection
+        summary['visual'] = selection(value['visual'])
     if conflicts:
         warning = _conflict_notice(conflicts, evidence)
         summary['recommendation'] = warning + '\n\n' + summary['recommendation']
@@ -329,7 +332,7 @@ def _match_basis(item, basis, reviewed, conflicting_ids, revised):
 def _summary_basis(items, state, reviewed, source_map, user_statements):
     overlap = confirmed_overlap(user_statements)
     conflicting_ids = {key for basis in reviewed.conflicts for key in basis['claim_ids']}
-    revised = _revised_ids(current_rechecks(state))
+    revised = set(revised_claims(current_rechecks(state)))
     result = list(reviewed.conflicts)
     for item in _items(items, '依据摘要', 12):
         if isinstance(item, str):
@@ -384,7 +387,14 @@ def record_summary(state, reviewed, request, value, *, source_map, user_statemen
     if pending_count:
         state['unresolved'].append(f'讨论结束时，还有 {pending_count} 条用户插话未收到直接答复。')
     summary = _summary_details(value, retired, reviewed.conflicts, state['evidence'])
+    if summary['options']:
+        from .draft_wording import qualify_progress_options
+        summary['options'] = qualify_progress_options(summary['options'], user_statements)
     summary['basis'] = _summary_basis(value.get('basis', []), state, reviewed, source_map, user_statements)
+    if (not user_updated and state.get('brief_user_confirmed') is False and user_statements
+            and (priority := answered_priority(state['brief'], user_statements[-1]))
+            and any(ref.startswith('U') and row.get('content') == priority for ref, row in source_map.items())):
+        summary['priority_quote'] = priority
     state['summary'] = summary
     brief_notes = _brief_notes(state)
     if request.archive_brief:

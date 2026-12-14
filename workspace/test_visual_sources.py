@@ -102,3 +102,118 @@ class VisualSourceTests(SimpleTestCase):
         Image.new('RGB', (10, 10), color='white').save(data, format='PNG')
         with self.assertRaises(SourceParseError):
             parse_uploaded_source(SimpleUploadedFile('offer.jpg', data.getvalue()))
+
+
+class WindowsLayoutTests(SimpleTestCase):
+    def test_windows_time_labels_rejoin_only_when_the_boxes_agree(self):
+        from .visual_sources import _windows_layout
+        clock = dict(text='14 ： 40 一 1 5 ： 40', words=[['14', 74, 354, 49, 36], ['40',301,354,52,37]])
+        label = dict(text='复 习 语 法', words=[['复',397,353,43,45], ['法',530,354,43,44]])
+        for lines in ([clock,label],[label,clock]):
+            self.assertEqual(_windows_layout(lines), '14:40–15:40 复习语法')
+        for other in (dict(label, words=[['语法',397,430,43,45]]),
+                      dict(label, words=[['语法',800,354,52,38]]),
+                      dict(label, text='另 一 列 ： 2 0'),
+                      dict(label, words=[['语法',140,354,52,38]])):
+            self.assertEqual(_windows_layout([clock,other]), clock['text']+'\n'+other['text'])
+        self.assertEqual(_windows_layout([]), '')
+
+    def test_no_blanket_join_of_numbers_or_correction_of_misrecognized_characters(self):
+        from .visual_sources import _windows_layout
+        line = dict(text='亻 壬 务 总 时 长 1 20 分 钟', words=[['1',318,639,13,36], ['20',343,639,50,37]])
+        self.assertEqual(_windows_layout([line]), '亻 壬 务 总 时 长 120 分 钟')
+        separate = dict(line, words=[['1',318,639,13,36], ['20',550,639,50,37]])
+        self.assertEqual(_windows_layout([separate]), separate['text'])
+        for text in ('编号 1 20', '金额 1 20 元', '总 时 长 1 20 份'):
+            self.assertEqual(_windows_layout([dict(line,text=text)]), text)
+
+
+class WindowsTimetableTests(SimpleTestCase):
+    @staticmethod
+    def row(text, x, y):
+        return {'text': text, 'words': [[text, x, y, 125, 30]]}
+
+    def test_mixed_clock_column_keeps_spaces_and_footer_after_tasks(self):
+        from .visual_sources import _windows_layout
+        left = [self.row('09 ： 00 一 09 ： 45',20,70), self.row('09 ： 45 一 1 0 ： 1 5',20,150)]
+        right = [self.row('Examine Data',190,69),self.row('核 对 PDF',192,151)]
+        footer = self.row('会议室 506',20,230)
+        self.assertEqual(_windows_layout(left + [footer] + right),
+                         '09:00–09:45 Examine Data\n09:45–10:15 核对 PDF\n会议室 506')
+        for rows in (left + right[:1], left + right + [self.row('第二组',380,70)],
+                     left + right[::-1][:1], left + [self.row('QA',192,84),right[1]]):
+            self.assertEqual(_windows_layout(rows),'\n'.join(line['text'] for line in rows))
+        # A single unrelated label several lines away is not enough evidence.
+        lines = [left[0],footer,right[0]]
+        self.assertEqual(_windows_layout(lines),'\n'.join(line['text'] for line in lines))
+
+    def test_clock_punctuation_is_limited_to_complete_forward_time_ranges(self):
+        from .visual_sources import _windows_layout
+        def value(raw):
+            return _windows_layout([self.row(raw,20,70)])
+        self.assertEqual(value('1 4 ： 2 0 一 1 4 ： 3 0 休 息'),'14:20–14:30 休息')
+        self.assertEqual(value('09 ： 00 一 09 ： 45 Project A'),'09:00–09:45 Project A')
+        for raw in ('2026 一 04 一 1 2', '金额 1 20 元', '1 4 ： 20 一 1 4 ： 1 0 练 琴',
+                    '1 4 ： 20 一 1 4 ： 89 吃 饭', '1 4 ： 20 一 1 4 ： 25 150 元',
+                    '第 一 组 课 程', '14:20 一 13:10 复习', '14:20 一 14:20 复习'):
+            self.assertEqual(value(raw),raw)
+
+
+class ColumnRecognitionTests(SimpleTestCase):
+    @staticmethod
+    def as_tsv(rows):
+        result = ['level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext']
+        for index, (text,x,y) in enumerate(rows,1):
+            group = f'1\t1\t1\t{index}'
+            result.append(f'4\t{group}\t0\t{x}\t{y}\t130\t28\t-1\t')
+            for i, word in enumerate(text.split(), 1):
+                result.append(f'5\t{group}\t{i}\t{x}\t{y}\t30\t28\t85\t{word}')
+        return '\n'.join(result).encode()
+
+    def layout(self, text, rows):
+        import subprocess
+        import time
+        from .visual_sources import _tesseract_layout
+        result = subprocess.CompletedProcess([],0,stdout=self.as_tsv(rows))
+        with patch('workspace.visual_sources.subprocess.run',return_value=result) as invoke:
+            value = _tesseract_layout(text,['ocr','stdin','stdout','-l','chi_sim+eng'],b'image',time.monotonic()+10)
+        self.assertEqual(invoke.call_count,1)
+        self.assertEqual(invoke.call_args.args[0][-1],'tsv')
+        self.assertLessEqual(invoke.call_args.kwargs['timeout'],4)
+        return value
+
+    def test_tesseract_pairs_detected_columns_without_replacing_any_words(self):
+        for a,b,c,d in [('13:30 - 14:00','14:00 - 14:45','备 课','学 习'),
+                        ('入 门','标 准','99 元/月','159 元/月')]:
+            rows = [('列表',12,0),(a,12,50),(b,13,100),(c,161,49),(d,163,101),('备注',12,150)]
+            text = f'列表\n\n{a}\n{b}\n\n{c}\n\n{d}\n\n备注'
+            expected = f'列表\n\n{a}  {c}\n{b}  {d}\n\n备注'
+            self.assertEqual(self.layout(text,rows),expected)
+            # Reading the right column first also requires physical agreement.
+            reversed_cols = rows[:1] + rows[3:5] + rows[1:3] + rows[-1:]
+            self.assertEqual(self.layout(f'列表\n\n{c}\n{d}\n{a}\n{b}\n\n备注',reversed_cols), expected)
+
+    def test_ambiguous_geometry_disagreement_or_a_third_column_keeps_original(self):
+        text = '基础\n标准\n99 元\n159 元'
+        rows = [('基础',10,25),('标准',10,70),('99 元',162,25),('159 元',162,70)]
+        for bad in ([*rows[:3],('199 元',162,70)], [*rows[:3],('159 元',162,90)],
+                    [*rows[:3],('159 元',620,70)], [*rows[:3],('159 元',35,70)], rows[:-1]):
+            self.assertEqual(self.layout(text,bad),text)
+        text += '\n待定'
+        self.assertEqual(self.layout(text,rows+[('待定',340,25)]),text)
+
+    def test_location_pass_is_optional_and_shares_the_existing_deadline(self):
+        import subprocess
+        import time
+        from .visual_sources import _tesseract_layout
+        text = '基础\n标准\n99 元\n159 元'
+        with patch('workspace.visual_sources.subprocess.run') as invoke:
+            for body in ('资料正文','已对齐 50 元\n示例 60 元', '金额\n100 元','数'*12001):
+                self.assertEqual(_tesseract_layout(body,['ocr'],b'',time.monotonic()+10),body)
+            self.assertEqual(_tesseract_layout(text,['ocr'],b'',time.monotonic()+.1),text)
+            invoke.assert_not_called()
+            invoke.side_effect = [subprocess.TimeoutExpired('ocr',1),OSError('missing'),
+                                  subprocess.CompletedProcess([],1),subprocess.CompletedProcess([],0,stdout=b'5\tbroken')]
+            for _ in range(4):
+                self.assertEqual(_tesseract_layout(text,['ocr'],b'',time.monotonic()+10),text)
+            self.assertEqual(invoke.call_count,4)

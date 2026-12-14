@@ -6,6 +6,43 @@
   white-space: nowrap;
 }
 
+.discussion-stages:not([hidden]) {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  list-style: none;
+  padding: 0;
+  margin: 0 0 10px;
+}
+.discussion-stages li {
+  min-width: 0;
+  padding-top: 6px;
+  border-top: 2px solid var(--line);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+.discussion-stages li[data-state="done"] { border-color: var(--ink-secondary); }
+.discussion-stages li[data-state="skipped"] { border-top-style: dashed; }
+.discussion-stages li[data-state="active"] {
+  border-color: var(--ink);
+  color: var(--ink);
+  font-weight: 600;
+}
+.discussion-stages li span { display: inline-block; margin-left: 5px; font-variant-numeric: tabular-nums; }
+@media (max-width: 600px) {
+  .team-wait-line { flex-wrap: wrap; row-gap: 2px; }
+  .team-wait-line .team-progress-text { flex: 1; min-width: 0; }
+  .team-wait-line #discussion-time { flex-basis: 100%; margin-left: 31px; white-space: normal; }
+  .discussion-stages:not([hidden]) { gap: 6px; }
+  .discussion-stages li span { margin-left: 3px; font-size: 11px; }
+}
+
+@media (max-width: 355px) {
+  .discussion-stages li[data-state="active"] { font-size: 11px; }
+  .discussion-stages li span { margin-left: 2px; letter-spacing: -.25px; }
+}
+
 #clarification-prompt {
   min-width: 0;
   margin: 0 0 4px;

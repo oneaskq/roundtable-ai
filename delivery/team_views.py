@@ -28,7 +28,8 @@ from .provider import ProviderError
 from .public_research import (approved_query, declines_public_search, search_provider_name,
                               set_automatic_search, suggested_query)
 from . import team_runner
-from .run_inputs import initialize_run, note_entry
+from .run_inputs import check_decision_history, initialize_run, note_entry
+from .team_engine import HistoryLimitError
 from .run_presentation import discussion_output, serialize_run
 from .team_runner import BUDGET_WAIT_MESSAGE
 from .team_config import (ADAPTIVE_MODE_MAX_CALLS, DECISION_MAX_CALLS, MODE_MAX_CALLS, resolve_team_for_owner,
@@ -246,6 +247,10 @@ def collaborate(request, conversation_id):
         return JsonResponse({'error': '不支持的协作流程，请刷新页面。'}, status=400)
     if workflow == 'decision_v1' and mode != 'text':
         return JsonResponse({'error': '圆桌讨论规则仅用于文字讨论；多文件成果请使用原有流程。'}, status=400)
+    question_only = request.payload.get('question_only', False)
+    if type(question_only) is not bool or (question_only and not (
+            background and workflow == 'decision_v1' and round_sources_only and pause_memory)):
+        return JsonResponse({'error': '仅带当前问题时，需要选择文字回答并暂停联网和个人记忆。'}, status=400)
     participant_count = request.payload.get('participant_count')
     if participant_count is not None and (workflow != 'decision_v1' or type(participant_count) is not int or participant_count not in (2, 3)):
         return JsonResponse({'error': '讨论成员数量无效，请选择两位或默认数量。'}, status=400)
@@ -266,7 +271,7 @@ def collaborate(request, conversation_id):
     single = bool(member_ids and len(member_ids) == 1)
     if single and not (one_call_only and audience == 'member' and discussion_mode == 'quick'
                        and direct_id == member_ids[0] and mode == 'text'):
-        return JsonResponse({'error': '只选一个模型时仅支持授权 1 次调用的 Instant 快速回答。'}, status=400)
+        return JsonResponse({'error': '只选一个模型时仅支持授权 1 次调用的 Low 快速回答。'}, status=400)
     if 'discussion_mode' in request.payload and (
             workflow != 'decision_v1' or discussion_mode not in ('quick', 'roundtable', 'deep')
             or not member_ids or audience != ('member' if discussion_mode == 'quick' else 'team')):
@@ -320,7 +325,7 @@ def collaborate(request, conversation_id):
         for source, item in zip(selected_sources, source_snapshot):
             entry = {'reference': item['reference'], 'kind': source.kind, 'name': source.name,
                      'url': source.source_url, 'sha256': source.sha256, 'content': source.content}
-            if source.metadata.get('incomplete_ocr_pages'):
+            if source.metadata.get('incomplete_ocr_pages') or source.metadata.get('user_corrected'):
                 entry['extraction_note'] = source.metadata['scope']
             source_inputs.append(entry)
         try:
@@ -410,7 +415,11 @@ def collaborate(request, conversation_id):
             from .report_followups import resolve_report
             if review:
                 bind_review(decision_state, review)
-            report = None if review else resolve_report(conversation, task.goal, selected_sources=source_snapshot)
+            if question_only:
+                decision_state['question_only'] = True
+                decision_state['_analysis_input_order'] = 0
+            report = None if review else resolve_report(conversation, task.goal, selected_sources=source_snapshot,
+                                                        excerpt_only=question_only)
             if report:
                 decision_state['followup_report'] = report
             from .report_followups import split_report_quote
@@ -462,6 +471,18 @@ def collaborate(request, conversation_id):
             return JsonResponse({'error': '提交未被接受，请刷新任务状态后重试。',
                                  'code': 'request_conflict'}, status=409)
         context = initialize_run(run, connections, source_inputs)
+        if background and workflow == 'decision_v1':
+            try:
+                check_decision_history(context, decision_state)
+            except HistoryLimitError:
+                # The question is already saved. Roll back the entire claim,
+                # including forwarded notes, before returning a new choice.
+                transaction.set_rollback(True)
+                return JsonResponse({'error': '对话较长，未调用模型。可以选择「仅带当前问题」或在新对话继续。',
+                                     'code': 'history_too_long'}, status=409)
+            except ProviderError as error:
+                transaction.set_rollback(True)
+                return JsonResponse({'error': str(error)}, status=400)
         if background:
             run.input_context = context
             run.save(update_fields=['input_context'])
@@ -492,6 +513,11 @@ def continue_decision(request, conversation_id, run_id):
         if not run:
             raise Http404
         info = retry_details(run)
+        if 'answer_review' in run.decision_state:
+            from .answer_review import review_is_current
+            if not review_is_current(run):
+                return JsonResponse({'error': '审查原文或授权范围已改变，请重新选择回答并确认。',
+                                     'code': 'review_changed'}, status=409)
         if (
             not info
             or run.task.status != 'failed'
@@ -524,12 +550,17 @@ def continue_decision(request, conversation_id, run_id):
             run.steps.filter(status='completed').exclude(pk=step.pk).values_list('role', flat=True)
         )
         pending = run.steps.filter(position__gte=step.position).exclude(role__startswith='mention_')
-        if step.role.startswith('analysis_'):
+        if step.role.startswith(('analysis_', 'review_')):
             # Parallel siblings can finish out of order. Keep their places on
             # the timeline and never reserve a second call for a saved result.
-            pending = pending.exclude(role__startswith='analysis_', status='completed')
+            prefix = step.role.partition('_')[0] + '_'
+            pending = pending.exclude(role__startswith=prefix, role__in=completed, status='completed')
         pending.update(status='pending', error='', public_order=None)
         state['_restart'] = {**cp, 'completed': completed}
+        if run.finished_at:
+            # A human may resume hours later. Count only waits preceding the
+            # observed event, so an earlier first reply keeps its real latency.
+            state.setdefault('resume_waits', []).append([run.finished_at.isoformat(), timezone.now().isoformat()])
         state['phase'] = 'confirmed'
         state['unresolved'] = [s for s in state.get('unresolved', []) if s != '本轮没有完成全部核验与回应。']
         state['stop_reason'] = ''
@@ -694,7 +725,7 @@ def confirm_decision_brief(request, conversation_id):
         for item in run.interjections.filter(status__in=['pending', 'answered', 'mention_failed', 'mention_cancelled']):
             if item.content.startswith('引用第 '):
                 from .report_followups import resolve_report
-                report = resolve_report(conversation, item.content)
+                report = resolve_report(conversation, item.content, excerpt_only=bool(state.get('question_only')))
                 if report:
                     state['followup_report'] = report
             entry = note_entry(item)
@@ -705,7 +736,7 @@ def confirm_decision_brief(request, conversation_id):
         if conversational and answer and not resuming_saved:
             if answer.startswith('引用第 '):
                 from .report_followups import resolve_report
-                report = resolve_report(conversation, answer)
+                report = resolve_report(conversation, answer, excerpt_only=bool(state.get('question_only')))
                 if report:
                     state['followup_report'] = report
             order = run.next_public_order()

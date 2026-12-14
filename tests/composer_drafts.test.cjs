@@ -44,6 +44,7 @@ async function fixture({ sharedStorage = storage(), rows = new Map(), deferred =
     renderModelControls() {}, resizeComposer() {}, csrfToken: () => 'token',
     $: (selector) => nodes[selector], setTimeout: () => 1, clearTimeout: () => {}});
   vm.runInContext(source.slice(source.indexOf('function resetRoundOptions('), source.indexOf('async function messageSaveReceipt(')), context);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../static/text-limits.js'), 'utf8'), context);
   vm.runInContext(controller, context);
   const drafts = context.composerDrafts = context.window.RoundtableDrafts.create(context);
   await drafts.load();
@@ -330,4 +331,34 @@ test('leaving the page sends only edits without an unresolved conflict, and remo
   assert.equal(first.drafts.text('chat'), undefined);
   assert.equal(first.sharedStorage.getItem('roundtable:pending-draft:synthetic-user:chat'), null);
   assert.equal(first.drafts.text('new'), '本页');
+});
+
+test('an oversized local edit waits across reloads and respects newer remote revisions when shortened', async () => {
+  const f = await fixture();
+  const long = '字'.repeat(11999) + '🍎尾';
+  f.nodes['#message-input'].value = '之前的版本';
+  f.drafts.remember();
+  await f.drafts.flushAll();
+  f.nodes['#message-input'].value = long;
+  f.drafts.remember();
+  await f.drafts.flushAll();
+  const posts = [];
+  f.context.fetch = async (...args) => posts.push(args);
+  f.drafts.saveOnPageHide();
+  assert.equal(posts.length, 0);
+  assert.equal(f.rows.get('new').content, '之前的版本');
+  const other = await fixture({rows:f.rows});
+  other.nodes['#message-input'].value = '另一页的修改';
+  other.drafts.remember();
+  await other.drafts.flushAll();
+  const next = await fixture({rows:f.rows, sharedStorage:f.sharedStorage});
+  assert.equal(next.nodes['#message-input'].value, long);
+  next.nodes['#message-input'].value = long.slice(0,-1);
+  next.drafts.remember();
+  await next.drafts.flushAll();
+  assert.equal(next.nodes['#draft-conflict'].hidden, false);
+  assert.equal(f.rows.get('new').content, '另一页的修改');
+  next.drafts.resolveConflict(true);
+  await next.drafts.flushAll();
+  assert.equal(f.rows.get('new').content, long.slice(0,-1));
 });

@@ -162,7 +162,8 @@
       const reload = () => switchView("models");
       const byProvider = new Map((data.connections || []).map((item) => [item.provider, item]));
       const nodes = [
-        heading("模型与密钥", "默认模型可直接使用。也可以切换到自己的 API 密钥，费用由服务商向你收取。"),
+        heading("模型与密钥", (data.server_available ? "默认模型可直接使用。" : "默认模型暂不可用。") +
+          "使用个人 API 密钥时，费用由服务商向你收取。"),
       ];
 
       // 1. Mode switch & roster card
@@ -177,7 +178,7 @@
 
       const personalDesc = data.personal_ready_count >= 2
         ? `已有 ${data.personal_ready_count} 个个人服务商测试通过，可以随时切换使用。`
-        : data.personal_ready_count === 1 ? "可用 Instant 快速回答。再接入一个服务商可开启讨论。" : "在下方接入并测试一个服务商即可使用。";
+        : data.personal_ready_count === 1 ? "可用 Low 快速回答。再接入一个服务商可开启讨论。" : "在下方接入并测试一个服务商即可使用。";
 
       const useServerBtn = button(
         usingPersonal ? "切回服务器默认" : data.server_available ? "正在使用默认模型" : "服务器未配置",
