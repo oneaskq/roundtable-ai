@@ -115,13 +115,22 @@ test("model choices stay at the composer while consent is invalidated and go bac
   home.append(models);
   const ui = api.create({el, panel, models});
   let scrolled = 0;
-  const input = {matches:key=>key === "input:focus-visible", closest:key=>{
+  const focused = tag => key => key === ":focus-visible" || key === tag + ":focus-visible";
+  const input = {matches:focused("input"), closest:key=>{
     assert.equal(key, ".participant-option");
     return {scrollIntoView(options) { assert.equal(options.block, "nearest"); scrolled++; }};
   }};
   models.events.focusin({target: input});
   models.events.focusin({target: {matches:()=>false}});
   assert.equal(scrolled, 1);
+  let settingsScrolls = 0;
+  const settings = {matches:focused("button"), closest:()=>null, scrollIntoView(options) {
+    assert.equal(options.block, "nearest");
+    settingsScrolls++;
+  }};
+  models.events.focusin({target: settings});
+  models.events.focusin({target: {...settings, matches:()=>false}});
+  assert.equal(settingsScrolls, 1);
   ui.set(button, "回答方式", api.modes(3), "A + B + C");
   button.events.click();
   assert.equal(panel.style.width, "223px");

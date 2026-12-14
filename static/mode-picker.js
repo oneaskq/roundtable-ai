@@ -231,7 +231,8 @@
       (target.closest(".participant-option") || target).scrollIntoView({block: "nearest", inline: "nearest"});
     }
     models.addEventListener("focusin", event => {
-      if (event.target.matches("input:focus-visible")) revealRow(event.target);
+      // WebKit can defer its native scroll to the final settings button.
+      if (event.target.matches(":focus-visible")) revealRow(event.target);
     });
     // A rotation can shrink the list without moving focus. The confirmation
     // card may finish reflowing after the viewport's resize event, so watch

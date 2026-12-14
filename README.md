@@ -151,7 +151,7 @@ node --test "tests/*.test.cjs"
 
 修改回答方式菜单、模型列表或相关样式后，可额外运行浏览器测试。它渲染实际 Django 首页，使用隔离的浏览器和虚构成员，草稿只在内存里保存。网络请求由测试接管，任何向讨论接口发起的请求都会使测试失败。无需启动网站或配置密钥。
 
-在 Windows 的 PowerShell 中运行以下命令。第一条只需在首次测试时安装开发依赖。脚本会用无界面的 Edge 检查字号放大、键盘和触屏选择、两个菜单同步，以及刷新后恢复未发送的草稿。
+在 Windows 的 PowerShell 中运行以下命令。第一条只需在首次测试时安装开发依赖。脚本会用无界面的 Edge 检查字号放大、高对比度下的键盘焦点、触屏选择、两个菜单同步，以及刷新后恢复未发送的草稿。
 
 ```powershell
 npm.cmd install --prefix .\work\picker-test --no-save --package-lock=false --ignore-scripts playwright-core@1.66.0

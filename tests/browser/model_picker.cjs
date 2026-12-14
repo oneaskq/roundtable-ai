@@ -147,6 +147,60 @@ test("actual layout keeps all four answer styles readable and the focused row vi
   assert.deepEqual(errors, []);
 });
 
+test("keyboard position stays distinct from the selected model in both menus and contrast themes", async t => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  const errors = [];
+  const page = await isolatedPage(browser, errors, false);
+  const trigger = page.locator("#discussion-mode"), header = page.locator("#team-picker > summary");
+  const choices = page.locator("#participant-options label");
+  await page.setViewportSize({width: 540, height: 240});
+  const focusRing = node => {
+    const style = getComputedStyle(node);
+    return style.outlineStyle !== "none" && parseFloat(style.outlineWidth) >= 2;
+  };
+  for (const forcedColors of ["none", "active"]) {
+    await page.emulateMedia({forcedColors, colorScheme: forcedColors === "active" ? "dark" : "light"});
+    for (const entry of [trigger, header]) {
+      if (entry === trigger) {
+        await trigger.press("ArrowUp");
+        assert.ok(await page.locator("#mode-menu .mode-models").evaluate(focusRing));
+        await page.keyboard.press("ArrowRight");
+        await page.keyboard.press("ArrowDown");
+      } else {
+        await header.press("ArrowDown");
+      }
+      const first = choices.first(), second = choices.nth(1);
+      if (await page.evaluate(() => matchMedia("(forced-colors: active)").matches)) {
+        const logo = second.locator(".team-chat-logo");
+        assert.equal(await logo.evaluate(img => getComputedStyle(img).backgroundColor), "rgb(255, 255, 255)");
+      }
+      assert.ok(await first.evaluate(focusRing));
+      assert.equal(await second.evaluate(focusRing), false);
+      await page.keyboard.press("ArrowDown");
+      assert.equal(await first.evaluate(focusRing), false);
+      assert.ok(await second.evaluate(focusRing));
+      assert.equal(await choices.locator("input:checked").count(), 3);
+      await page.keyboard.press("Space");
+      assert.ok(await second.evaluate(focusRing));
+      assert.equal(await second.locator(".picker-check").isVisible(), false);
+      assert.equal(await first.locator(".picker-check").isVisible(), true);
+      await page.keyboard.press("Space");
+      assert.equal(await second.locator(".picker-check").isVisible(), true);
+      await page.keyboard.press("End");
+      assert.ok(await page.locator("#team-manage").evaluate(button => {
+        const row = button.getBoundingClientRect();
+        const popup = button.closest("#mode-menu") || button.closest(".team-popover");
+        const bounds = popup.getBoundingClientRect();
+        return button.matches(":focus-visible") && row.top >= bounds.top && row.bottom <= bounds.bottom;
+      }));
+      await page.keyboard.press("Escape");
+      assert.ok(await entry.evaluate(el => document.activeElement === el));
+    }
+  }
+  assert.deepEqual(errors, []);
+});
+
 test("touch and keyboard share one model list with the header, without sending the draft", async t => {
   const browser = await launch();
   t.after(() => browser.close());

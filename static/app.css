@@ -1238,7 +1238,12 @@ body > .site-filing {
 .mode-row:is(:hover, :focus-visible):enabled, .participant-picker .participant-option:focus-within {
   background: var(--surface-hover);
 }
-.mode-row:focus-visible { outline: 1px solid var(--line-strong); outline-offset: -1px; }
+/* The checkbox is visually hidden. Show keyboard focus on the full row,
+   independently of its checkmark, even when system colors replace fills. */
+.mode-row:focus-visible, .participant-option:has(input:focus-visible) {
+  outline: 2px solid var(--ink-secondary);
+  outline-offset: -2px;
+}
 .mode-copy { min-width: 0; display: grid; gap: 1px; }
 /* Keep the 20/18px lines at 15/13px. Extra leading keeps enlarged names,
    model IDs and wrapped confirmation labels from running into each other. */
@@ -1254,7 +1259,7 @@ body > .site-filing {
   line-height: max(18px, 1.6em - 3px);
   overflow-wrap: anywhere;
 }
-.picker-divider { height: 1px; margin: 5px 10px; background: var(--line); }
+.picker-divider { margin: 5px 10px; border-top: 1px solid var(--line); }
 .mode-menu .team-popover { display: contents; }
 .mode-menu.short { padding-block: 3px; }
 .mode-menu.short .participant-option { padding-block: 4px; }
@@ -1266,6 +1271,7 @@ body > .site-filing {
 .mode-menu.compact .mode-copy { display: flex; flex-wrap: wrap; gap: 0; align-items: baseline; }
 .mode-menu.compact .mode-name { font-size: 14px; line-height: max(20px, 1.4em); }
 .mode-menu.compact .mode-detail { font-size: 12px; color: var(--subtle); line-height: max(18px, 1.4em); overflow-wrap: anywhere; }
+.mode-menu.compact .mode-row:is(:hover, :focus-visible):enabled .mode-detail { color: var(--muted); }
 .mode-menu.compact .picker-caption { padding-inline: 8px; }
 .mode-menu.compact .mode-detail::before { content: " · "; white-space: pre; }
 .mode-menu.compact.stacked .mode-copy { display: grid; }
@@ -1849,6 +1855,11 @@ body > .site-filing {
 }
 .team-chat-logo { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
 :root[data-theme="dark"] .team-chat-logo { background: #fff; padding: 3px; border-radius: 50%; }
+@media (forced-colors: active) {
+  /* Transparent brand images can disappear against a black system canvas.
+     Keep a backing only on the image, leaving all controls in system colors. */
+  .team-chat-logo { forced-color-adjust: none; background: #fff; padding: 3px; border-radius: 50%; }
+}
 .provider-heading { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 :is(.provider-heading, .mode-row, .participant-option) .team-chat-avatar { width: 24px; height: 24px; margin: 0; }
 
