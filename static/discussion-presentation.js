@@ -8,9 +8,13 @@
   function timeline(messages, runs, bundles) {
     const results = new Map();
     const decisions = runs.filter(run => run.workflow === "decision_v1");
+    const carried = new Set();
     for (const run of decisions) {
       const id = run.decision?.result_message_id;
       if (id && !results.has(id)) results.set(id, run);
+      for (const note of run.discussion || []) {
+        if (note.kind === "user" && note.forwarded_from) carried.add(note.forwarded_from);
+      }
     }
     const entries = [];
     for (const message of messages) {
@@ -33,7 +37,9 @@
         continue;
       }
       for (const item of members) {
-        if (!item.content || item.status === "forwarded") continue;
+        // Older transfers have no reliable link. Preserve their single-copy
+        // display. Never infer a match from two identical user messages.
+        if (!item.content || (item.status === "forwarded" && !carried.has(item.id))) continue;
         if (item.kind !== "user" && item.role === "synthesizer" && item.turn?.reply_to?.kind !== "user") continue;
         entries.push({run, item, time: item.created_at || run.created_at || "", order: item.order || 0});
       }
@@ -78,10 +84,15 @@
       return {busy: true, text: "等待" + people.join("、") + "回应你的提问"};
     }
     if (submitting) return {busy: true, text: "正在提交本轮问题"};
+    const direct = run?.decision?.direct_provider;
+    if (direct && run.status === "queued") {
+      return {busy: true, text: "已排队，本轮只问 " + providerName(direct)};
+    }
     if (run?.status === "queued") return {busy: true, text: "已排队，等待团队开始"};
     if (run?.status !== "running") return {busy: false, text: ""};
     if (run.decision?.phase === "research") return {busy: true, text: "正在查阅公开资料"};
     const steps = (run.steps || []).filter(step => step.status === "running");
+    if (direct) return {busy: true, text: providerName(direct) + (steps.length ? " 正在回复" : " 的回复正在处理中")};
     const groups = new Map();
     for (const step of steps) {
       const role = step.role || "";
@@ -98,6 +109,22 @@
     }
     const phrases = [...groups].map(([action, members]) => [...members].join("、") + "正在" + action);
     return {busy: true, text: phrases.join("；") || "团队正在处理本轮问题"};
+  }
+
+  function noteReceipt(run, status, providerName) {
+    const direct = run.decision?.direct_provider;
+    if (status === "pending") {
+      if (run.decision?.recovery?.kind === "late_update") return "待确认更新建议";
+      if (!["queued", "running", "awaiting_input"].includes(run.status)) return "本轮未处理，已留给下一轮";
+      // In a single call, only completion tells us which pending notes were
+      // captured before dispatch. A saved message is not proof of delivery.
+      return direct ? "已保存，等待确认是否随本轮提交" : "等待后续讨论采用";
+    }
+    if (status === "answered") return direct ? "已随本轮问题发给 " + providerName(direct) : "成员已回应";
+    if (status === "forwarded") return "已转入后续提问";
+    if (status === "included") return "已送达讨论";
+    if (status === "mention_failed") return "点名回复未完成，你的消息已保留。";
+    return "";
   }
 
   function turnPresentation(item) {
@@ -125,5 +152,5 @@
     return {enabled: true, allowance};
   }
 
-  window.RoundtableDiscussion = {timeline, waiting, turnPresentation, recoveryAvailability};
+  window.RoundtableDiscussion = {timeline, waiting, noteReceipt, turnPresentation, recoveryAvailability};
 })();

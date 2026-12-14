@@ -73,6 +73,67 @@ class QuickChatTests(TestCase):
         self.start('请整个团队聊聊', calls=1, expected_status=400)
         self.assertFalse(TeamRun.objects.exists())
 
+    def followup(self, goal):
+        self.message = Message.objects.create(conversation=self.conversation, role='user', content=goal)
+        self.task = Task.objects.create(owner=self.user, conversation=self.conversation, goal=goal, status='waiting')
+        self.start(goal, calls=1)
+        return self.task.runs.get()
+
+    @patch('delivery.decision_team_engine.generate_reply', return_value='{"reply":"收到。"}')
+    def test_forwarded_correction_precedes_new_goal_in_the_call_and_later_history(self, generate):
+        from .run_presentation import serialize_run
+        self.start('@Kimi 写一条通知。', calls=1)
+        run = self.task.runs.get()
+        process_next_run()
+        original = run.interjections.create(client_request_id=uuid.uuid4(), public_order=run.next_public_order(),
+                                            content='改到周一。')
+        wrong_recipient = run.interjections.create(client_request_id=uuid.uuid4(), public_order=run.next_public_order(),
+                                                   content='另一个问题', target_provider='qwen')
+        goal = '@Kimi 最后确定为周二。'
+        second = self.followup(goal)
+        process_next_run()
+        second.refresh_from_db()
+        self.assertEqual(second.status, 'completed')
+        copied = second.interjections.get()
+        self.assertEqual(copied.status, 'answered')
+        public = serialize_run(second)
+        self.assertNotIn('_forwarded_from', public['decision'])
+        self.assertEqual(public['discussion'][0]['forwarded_from'], str(original.id))
+        self.assertNotEqual(public['discussion'][0]['id'], str(original.id))
+        self.followup('@Kimi 再写一版。')
+        process_next_run()
+        self.assertEqual(generate.call_count, 3)
+        for call in generate.call_args_list[1:]:
+            context = json.loads(call.args[0][0]['content'])['conversation']
+            words = [row['content'].splitlines()[-1] for row in context if row['role'] == 'user']
+            self.assertEqual(words[1:3], [original.content, goal])
+            self.assertEqual(words.count(original.content), 1)
+            self.assertNotIn(wrong_recipient.content, words)
+        wrong_recipient.refresh_from_db()
+        self.assertEqual(wrong_recipient.status, 'pending')
+
+    @patch('delivery.decision_team_engine.generate_reply')
+    def test_direct_retry_keeps_original_order_and_a_deliberately_repeated_note(self, generate):
+        from .provider import ProviderError
+        generate.side_effect = [ProviderError('暂不可用'), ProviderError('暂不可用'), '{"reply":"收到。"}']
+        self.start('@Kimi 安排活动。', calls=1)
+        first = self.task.runs.get()
+        original = first.interjections.create(client_request_id=uuid.uuid4(), public_order=first.next_public_order(),
+                                              content='改到周一。')
+        process_next_run()
+        second = self.followup('@Kimi 再试一次。')
+        process_next_run()
+        latest = self.followup('@Kimi 改到周二。')
+        copied = latest.interjections.get()
+        self.assertEqual(latest.decision_state['_forwarded_from'], {str(copied.id): str(original.id)})
+        latest.interjections.create(client_request_id=uuid.uuid4(), public_order=latest.next_public_order(),
+                                    content=original.content)
+        process_next_run()
+        self.assertEqual(generate.call_count, 3)
+        context = json.loads(generate.call_args.args[0][0]['content'])['conversation']
+        words = [row['content'].splitlines()[-1] for row in context if row['role'] == 'user']
+        self.assertEqual(words, [first.task.goal, original.content, second.task.goal, latest.task.goal, original.content])
+
     @patch('delivery.decision_team_engine.generate_reply')
     def test_direct_short_draft_keeps_the_explanation_separate_when_reopened(self, generate):
         from .run_presentation import serialize_run

@@ -316,13 +316,28 @@ def _mark_analysis_updates(discussion, state):
 
 
 def _user_turns(run):
+    origins = run.decision_state.get('_forwarded_from', {})
     return [
         {'id': str(item.id), 'kind': 'user', 'provider': '', 'role': 'user',
          'content': item.content, 'created_at': item.created_at.isoformat(),
          'target_provider': item.target_provider, 'status': item.status, 'order': item.public_order,
+         **({'forwarded_from': origins[str(item.id)]} if str(item.id) in origins else {}),
          **({'reply_to_step': str(item.reply_to_step_id)} if item.reply_to_step_id else {})}
         for item in run.interjections.all()
     ]
+
+
+def _missed_direct_notes(run, step, user_notes):
+    """A single reply can appear below a new note that arrived after dispatch."""
+    direct = run.decision_state.get('direct_provider')
+    if not (direct and run.status == 'completed' and step.role.startswith('quick_')
+            and step.provider == direct and step.public_order is not None):
+        return []
+    # Completion marks notes captured in the call as answered. Carrying the
+    # rest into a later round must not make this earlier reply look current.
+    return [note['id'] for note, _ in user_notes
+            if note['status'] in ('pending', 'forwarded') and note['target_provider'] in ('', direct)
+            and note['order'] is not None and note['order'] < step.public_order]
 
 
 def _member_turns(run, steps, discussion, goal, user_notes):
@@ -352,8 +367,11 @@ def _member_turns(run, steps, discussion, goal, user_notes):
                 turn = _discussion_turn(step, output, run.decision_state, notes)
         content = discussion_output(step, output)
         draft = ''
+        missed = []
         if run.workflow == 'decision_v1':
-            draft = _step_sendable_text(step, output, turn, goal, user_notes, prior_order, run.decision_state)
+            missed = _missed_direct_notes(run, step, user_notes)
+            if not missed:
+                draft = _step_sendable_text(step, output, turn, goal, user_notes, prior_order, run.decision_state)
             content = public_draft_wording(content, draft)
             if turn and isinstance(turn.get('text'), str):
                 cleaned = public_draft_wording(turn['text'], draft)
@@ -383,6 +401,7 @@ def _member_turns(run, steps, discussion, goal, user_notes):
             'role': role, 'label': label, 'model': step.model, 'content': content,
             'created_at': step.updated_at.isoformat(), 'target_provider': '', 'status': step.status,
             'order': step.public_order, **({'turn': turn} if turn is not None else {}),
+            **({'later_user_notes': missed} if missed else {}),
             **({'draft_first': True} if draft_first else {}),
             **({'sendable_text': draft} if draft else {})})
     # Historical steps can share a timestamp. Their stored position already
@@ -449,7 +468,7 @@ def _timeline(run, steps, decision):
     if included and run.workflow == 'decision_v1':
         from .decision_report import attach_reassessments
         attach_reassessments(run.decision_state, {note['id']: note for note, _ in included})
-    latest_request = included[-1][1] if included else goal
+    latest_request = next((text for note, text in reversed(included) if not note.get('forwarded_from')), goal)
     if run.workflow == 'decision_v1' and run.status == 'completed' and decision.get('summary'):
         from .decision_report import discussion_checks
         from .published_reports import display_summary

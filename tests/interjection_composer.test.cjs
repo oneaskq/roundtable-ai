@@ -6,6 +6,8 @@ const vm = require('node:vm');
 
 const script = fs.readFileSync(path.join(__dirname, '../static/app.js'), 'utf8');
 const getRun = script.slice(script.indexOf('function interjectionRun('), script.indexOf('function renderInterjectionControls('));
+const controls = script.slice(script.indexOf('function renderInterjectionControls('),
+  script.indexOf('$("#message-input").addEventListener("input"', script.indexOf('function renderInterjectionControls(')));
 const send = script.slice(script.indexOf('async function sendInterjection('), script.indexOf('function decisionRecord('));
 const clarify = script.slice(script.indexOf('async function submitClarification('), script.indexOf('async function requestReply('));
 const lookupWait = script.slice(script.indexOf('function lookupOnlyWait('), script.indexOf('function monitoringCurrent('));
@@ -44,6 +46,41 @@ test('live composer sends once to the existing round and keeps newly typed text'
   env.input.value = '下一条未发送的补充';
   env.ack(); await first;
   assert.equal(env.input.value, '下一条未发送的补充');
+});
+
+test('single-call composer never offers a team target or promises to deliver a late note', async () => {
+  const {ctx, run, input, target, calls, ack} = setup();
+  const nodes = new Map([['#message-input', input], ['#team-chat-target', target]]);
+  ctx.$ = key => {
+    if (!nodes.has(key)) nodes.set(key, {setAttribute() {}});
+    return nodes.get(key);
+  };
+  const toasts = [];
+  ctx.showToast = text => toasts.push(text);
+  ctx.providerName = name => name === 'kimi' ? 'Kimi' : name;
+  target.dataset = {run: run.id};
+  vm.runInContext(controls, ctx);
+  run.decision = {direct_provider:'kimi'};
+  run.status = 'queued';
+  ctx.renderInterjectionControls();
+  assert.equal(ctx.$('#team-chat-target-row').hidden, true);
+  assert.equal(ctx.$('#send-message').title, '保存补充');
+  assert.match(ctx.$('#availability-text').textContent, /只问 Kimi/);
+  run.status = 'running';
+  run.steps = [{role:'quick_p2', status:'running'}];
+  ctx.renderInterjectionControls();
+  assert.match(input.placeholder, /下一轮/);
+  assert.equal(ctx.$('#send-message').title, '保存给下一轮');
+  assert.doesNotMatch(ctx.$('#composer-hint').textContent, /全体/);
+  const sent = ctx.sendInterjection(run, input.value);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].body.target_provider, '');
+  ack(); await sent;
+  assert.deepEqual(toasts, []);
+  run.decision = {};
+  ctx.renderInterjectionControls();
+  assert.equal(ctx.$('#team-chat-target-row').hidden, false);
+  assert.equal(ctx.$('#send-message').title, '发送补充给全体');
 });
 
 test('draft begun during discussion stays an interjection if the report just arrived', () => {

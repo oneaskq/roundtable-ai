@@ -13,17 +13,18 @@
     return styles.map((row, index) => count < 2 && index >= 2
       ? {...row, disabled: true, short: "需多选", detail: "选择至少两个模型后可用"} : row);
   }
-  function audience(members, limit, address, providerName) {
-    const [auto, instant, thinking, pro] = styles;
+  function audience(members, limit, preferred, providerName) {
+    const [, instant, thinking, pro] = styles;
     const items = [];
-    if (members.length > 1 && address) {
-      items.push({...auto, detail: "按原文点名，未单独点名时一起讨论"});
-    }
-    for (const member of members) {
+    // A provider mention can match more than one model. Surface those choices
+    // together without changing the order or identity of the original roster.
+    const ordered = preferred ? members.slice().sort((a, b) =>
+      Number(b.provider === preferred) - Number(a.provider === preferred)) : members;
+    for (const member of ordered) {
       const duplicate = members.some(other => other.id !== member.id && other.provider === member.provider);
       const name = duplicate ? member.model : providerName(member.provider);
       items.push({value: member.id, label: instant.label + " · " + name,
-        detail: "单独回答 · 1 次调用", provider: member.provider});
+        detail: (duplicate ? providerName(member.provider) : "单独回答") + " · 1 次调用", provider: member.provider});
     }
     if (members.length > 1) {
       items.push({...thinking, value: "team", detail: "交叉核对 · 最多 " + limit + " 次调用"},
@@ -109,6 +110,9 @@
           if (text.maxHeight >= 72) size = text;
         }
       }
+      // On short screens the dialog already names this group. Keep the
+      // legend accessible while making space for the first model and its ID.
+      panel.classList.toggle("short", choosingModels() && size.maxHeight < 148);
       for (const key of ["left", "top", "maxHeight"]) panel.style[key] = size[key] + "px";
     }
     function backToModes() {
@@ -261,7 +265,12 @@
       const next = {ArrowDown: i + 1, ArrowUp: i - 1, Home: 0, End: rows.length - 1}[event.key];
       if (typeof next !== "number") return;
       event.preventDefault();
-      rows[(next + rows.length) % rows.length]?.focus();
+      const target = rows[(next + rows.length) % rows.length];
+      if (target) {
+        // Firefox can focus a button with just a sliver of it in view.
+        target.focus({preventScroll: true});
+        revealRow(target);
+      }
     });
     function dismiss(event) {
       if (anchor && !panel.contains(event.target) && !anchor.contains(event.target)) close();

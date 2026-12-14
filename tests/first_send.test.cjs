@@ -173,6 +173,78 @@ test('a direct address reflects each change on the confirmation card and clears 
   assert.equal(f.choices[0].memberId, 'a');
 });
 
+function withTwoKimi() {
+  const f = setup();
+  const team = f.state.capabilities.team;
+  team.members.push({id:'c',provider:'kimi',model:'K2',ready:true});
+  team.default_member_ids.push('c');
+  f.$('#message-input').value = '@Kimi 帮我核对这份书单。';
+  return f;
+}
+
+test('Auto and Instant wait for a specific model when two selected ones match a direct address', async () => {
+  for (const mode of ['auto', 'quick']) {
+    const f = withTwoKimi();
+    f.state.discussionMode = mode;
+    await f.submit();
+    const picker = f.$('#consent-audience'), confirm = f.$('#ai-consent-confirm');
+    assert.equal(picker.value, '');
+    assert.match(f.$('#consent-recipients').textContent, /kimi.*型号/);
+    assert.equal(f.$('#consent-usage').hidden, true);
+    assert.equal(confirm.disabled, true);
+    assert.equal(f.state.consentDraft.choice, null);
+    await f.confirm();
+    assert.deepEqual(f.posts, []);
+    assert.deepEqual(f.runs, []);
+    assert.equal(f.state.aiConsentFor, null);
+    picker.value = 'c';
+    picker.listeners.change();
+    assert.equal(confirm.disabled, false);
+    assert.match(f.$('#ai-consent-text').textContent, /1 次.*\nkimi · K2/);
+    assert.equal(f.$('#consent-recipients').hidden, true);
+    await f.confirm();
+    assert.equal(f.posts.length, 1);
+    assert.equal(f.choices[0].audience, 'member');
+    assert.equal(f.choices[0].memberId, 'c');
+    assert.equal(f.choices[0].mode, 'quick');
+  }
+});
+
+test('explicit team scope survives a shared provider name, including a change on the consent card', async () => {
+  for (const mode of ['roundtable','deep','auto']) {
+    const f = withTwoKimi();
+    f.state.discussionMode = mode;
+    await f.submit();
+    if (mode === 'auto') {
+      const picker = f.$('#consent-audience');
+      picker.value = 'team';
+      picker.listeners.change();
+    }
+    assert.equal(f.$('#consent-recipients').textContent, 'kimi ×2 + qwen');
+    assert.equal(f.$('#ai-consent-confirm').textContent, '发给 3 个模型');
+    assert.equal(f.$('#ai-consent-confirm').disabled, false);
+    await f.confirm();
+    assert.equal(f.choices[0].audience, 'team');
+    assert.equal(f.choices[0].mode, mode === 'deep' ? 'deep' : 'roundtable');
+  }
+});
+
+test('a saved prompt needs the same model choice and a later single match resets the button', async () => {
+  const f = withTwoKimi();
+  f.state.deliveryMode = 'text';
+  f.state.tasks = [{id:'task', goal:f.$('#message-input').value, runs:[]}];
+  f.context.promptAIConsent('saved');
+  assert.equal(f.$('#ai-consent-confirm').disabled, true);
+  await f.confirm();
+  assert.deepEqual(f.runs, []);
+  f.$('#ai-consent-cancel').listeners.click();
+  f.state.participantSelection = ['a', 'b'];
+  f.context.promptAIConsent('saved');
+  assert.equal(f.$('#ai-consent-confirm').disabled, false);
+  await f.confirm();
+  assert.equal(f.choices[0].memberId, 'a');
+});
+
 test('draft correction uses the composer only when the original question is still editable', () => {
   const f = setup();
   f.state.deliveryMode = 'text';

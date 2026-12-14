@@ -2,6 +2,8 @@
 import json
 import uuid
 
+from django.db.models.fields.json import KeyTransform
+
 from workspace.models import Artifact, Message
 from .check_summaries import model_validation
 from .member_address import member_connection
@@ -18,13 +20,17 @@ def note_entry(item, *, earlier=False, content=None):
     return {'role': 'user', 'content': f'【{prefix}协作过程中的用户发言{target}】\n{text}'}
 
 
+def _prior_notes(run):
+    return TeamInterjection.objects.filter(
+        run__task__conversation=run.task.conversation, run__task__owner=run.task.owner,
+        run__task__superseded_by_message__isnull=True).exclude(run=run).annotate(
+            origins=KeyTransform('_forwarded_from', 'run__decision_state'))
+
+
 def _forward_pending(run, connections):
     """Carry interrupted turns into the next run that can answer them."""
     state = run.decision_state
-    pending = TeamInterjection.objects.filter(
-        run__task__conversation=run.task.conversation, run__task__owner=run.task.owner,
-        run__task__superseded_by_message__isnull=True, status='pending').exclude(run=run)
-    for item in list(pending):
+    for item in _prior_notes(run).filter(status='pending'):
         if item.target_provider:
             if state.get('direct_provider') and item.target_provider != state['direct_provider']:
                 continue
@@ -33,10 +39,15 @@ def _forward_pending(run, connections):
                     member_connection(connections, item.target_provider)
                 except ProviderError:
                     continue  # Keep this note for a run with its intended recipient.
-        TeamInterjection.objects.create(
+        carried = TeamInterjection.objects.create(
             run=run, client_request_id=uuid.uuid4(), content=item.content,
             target_provider=item.target_provider, reply_to_step_id=item.reply_to_step_id,
             public_order=run.next_public_order())
+        if run.workflow == 'decision_v1':
+            # A retry may forward the same message again. Link to the user's
+            # original turn, never identify a correction by its wording.
+            origin = (item.origins or {}).get(str(item.id), str(item.id))
+            state.setdefault('_forwarded_from', {})[str(carried.id)] = origin
         item.status = 'forwarded'
         item.save(update_fields=['status'])
 
@@ -89,13 +100,17 @@ def _history(run):
     if run.workflow == 'decision_v1':
         run.decision_state['_analysis_input_order'] = max((item.public_order or 0 for item in initial_notes), default=0)
         run.save(update_fields=['decision_state'])
-    for item in initial_notes:
-        history.append((item.created_at, str(item.id), note_entry(item)))
-    earlier = TeamInterjection.objects.filter(
-        run__task__conversation=conversation, run__task__owner=task.owner,
-        run__task__superseded_by_message__isnull=True, status__in=['included', 'answered']).exclude(run=run)
-    for item in earlier:
-        history.append((item.created_at, str(item.id), note_entry(item, earlier=True)))
+    # Dispatch and authorship are different events. A copy made during
+    # confirmation must never override a newer instruction in the question.
+    mapping = run.decision_state.get('_forwarded_from', {})
+    notes = [(item, mapping.get(str(item.id)), False) for item in initial_notes]
+    notes.extend((item, (item.origins or {}).get(str(item.id)), True)
+                 for item in _prior_notes(run).filter(status__in=['included', 'answered']))
+    origins = {origin for _, origin, _ in notes if origin}
+    authored = {str(pk): created for pk, created in _prior_notes(run).filter(
+        status='forwarded', id__in=origins).values_list('id', 'created_at')} if origins else {}
+    for item, origin, earlier in notes:
+        history.append((authored.get(origin, item.created_at), origin or str(item.id), note_entry(item, earlier=earlier)))
     artifacts = Artifact.objects.filter(owner=task.owner, task__owner=task.owner, task__conversation=conversation,
                                         task__superseded_by_message__isnull=True)
     draft = artifacts.filter(name='待复核草稿.md').first()

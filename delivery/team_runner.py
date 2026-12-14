@@ -411,9 +411,13 @@ class TeamExecution:
         # arrivals stay pending for the next explicitly authorized turn.
         pending = list(self.run.interjections.filter(status='pending', target_provider__in=('', target)))
         member_context = list(self.context)
+        cutoff = state.get('_analysis_input_order')
         for item in pending:
             entry = note_entry(item)
-            if entry not in member_context:
+            # Repeating an earlier correction after a new question is a new
+            # instruction. Only deduplicate turns already in the frozen input.
+            later = type(cutoff) is int and item.public_order is not None and item.public_order > cutoff
+            if later or entry not in member_context:
                 member_context.append(entry)
         quoted_turns = [quoted for item in pending if (quoted := quoted_member_turn(item))]
         answer = quick_member_reply(member_context, quoted_turns, conn, 'quick_' + member['id'], '点名回复',

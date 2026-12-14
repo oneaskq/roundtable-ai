@@ -4,7 +4,7 @@ const assert = require("node:assert/strict");
 const {execFileSync} = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
-const {chromium} = require("playwright-core");
+const {chromium, firefox, webkit} = require("playwright-core");
 
 const root = path.resolve(__dirname, "../..");
 const origin = "https://roundtable.invalid";
@@ -39,13 +39,17 @@ function renderHome() {
     {cwd: root, encoding: "utf8", windowsHide: true});
 }
 
-async function isolatedPage(browser, errors, mobile) {
+async function isolatedPage(browser, errors, mobile, roster = members) {
   const page = await browser.newPage({
-    serviceWorkers: "block", hasTouch: mobile, isMobile: mobile,
+    serviceWorkers: "block", hasTouch: mobile,
+    // Playwright supports touch in Firefox, but not its mobile viewport flag.
+    isMobile: mobile && browser.browserType().name() !== "firefox",
     viewport: mobile ? {width: 390, height: 844} : {width: 1280, height: 800},
   });
   const body = renderHome();
   const drafts = [];
+  const team = {...fixtures.get("/api/capabilities").team, members: roster,
+    default_member_ids: roster.map(m => m.id)};
   page.setDefaultTimeout(5000);
   page.on("pageerror", e => errors.push(e.message));
   // No running server, browser profile or provider connection. Only the in-memory draft accepts writes.
@@ -64,6 +68,7 @@ async function isolatedPage(browser, errors, mobile) {
     }
     if (url.origin === origin && req.method() === "GET") {
       if (key === "/") return route.fulfill({body, contentType: "text/html; charset=utf-8"});
+      if (key === "/api/capabilities") return route.fulfill({json: {team}});
       if (fixtures.has(key)) return route.fulfill({json: fixtures.get(key)});
       if (/^\/static\/[\w/-]+\.(css|js|svg|png)$/.test(key)) {
         const file = path.join(root, key);
@@ -98,9 +103,15 @@ function checkMenu(menu) {
   return issues;
 }
 
-const launch = () => chromium.launch(process.env.ROUNDTABLE_TEST_CHROMIUM
-  ? {executablePath: process.env.ROUNDTABLE_TEST_CHROMIUM}
-  : {channel: process.platform === "win32" ? "msedge" : "chromium"});
+function launch() {
+  const name = process.env.ROUNDTABLE_TEST_BROWSER || "chromium";
+  const engines = {chromium, firefox, webkit};
+  if (!Object.hasOwn(engines, name)) throw new Error("Unknown browser " + name);
+  const executablePath = process.env["ROUNDTABLE_TEST_" + name.toUpperCase()];
+  if (executablePath) return engines[name].launch({executablePath});
+  if (name !== "chromium") return engines[name].launch();
+  return chromium.launch({channel: process.platform === "win32" ? "msedge" : "chromium"});
+}
 
 test("actual layout keeps all four answer styles readable and the focused row visible", async t => {
   const browser = await launch();
@@ -118,16 +129,17 @@ test("actual layout keeps all four answer styles readable and the focused row vi
       const labels = await menu.locator(".mode-name").allTextContents();
       assert.deepEqual(labels, ["Auto", "Instant", "Thinking", "Pro"]);
       assert.deepEqual(await menu.evaluate(checkMenu), [], [width, height, rule].join(" "));
-      for (const label of labels.concat("选择模型…")) {
+      const steps = labels.concat("选择模型…").map(label => [label, "ArrowDown"]);
+      steps.push(["Auto", "End"], ["选择模型…", "ArrowUp"], ["Pro", "Home"], ["Auto", "Escape"]);
+      for (const [label, key] of steps) {
         const focused = menu.locator("button:focus");
         assert.ok((await focused.innerText()).includes(label));
         assert.ok(await focused.evaluate(el => {
           const box = el.getBoundingClientRect(), panel = el.parentElement.getBoundingClientRect();
           return box.top >= panel.top - 1 && box.bottom <= panel.bottom + 1;
-        }), "partially visible " + label);
-        await page.keyboard.press("ArrowDown");
+        }), ["partially visible", label, width, height, rule].join(" "));
+        await page.keyboard.press(key);
       }
-      await page.keyboard.press("Escape");
       assert.equal(await trigger.evaluate(el => el === document.activeElement), true);
       await sheet.evaluate(el => el.remove());
     }
@@ -326,6 +338,55 @@ test("a missing addressee can be fixed beside a wrapped draft without replacing 
   assert.deepEqual(errors, []);
 });
 
+test("a provider with multiple models requires a specific choice and preserves the draft", async t => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  const errors = [];
+  const page = await isolatedPage(browser, errors, true,
+    [members[0], {...members[1], model:"kimi-2026-example-extended-a"},
+      {...members[1], id:"c", model:"kimi-2026-example-extended-b"}]);
+  assert.equal(await page.locator("#team-names").innerText(), "DeepSeek + Kimi ×2");
+  assert.match(await page.locator("#team-picker summary").getAttribute("aria-label"), /extended-a.*extended-b/);
+  const draft = page.locator("#message-input"), menu = page.locator("#mode-menu");
+  const audience = page.locator("#consent-audience"), confirm = page.locator("#ai-consent-confirm");
+  const note = page.locator("#consent-recipients");
+  const text = "@Kimi 先核对书单。";
+  await draft.fill(text);
+  for (const style of ["auto", "quick"]) {
+    await page.setViewportSize(style === "auto" ? {width: 320, height: 280} : {width: 390, height: 844});
+    await page.locator("#discussion-mode").tap();
+    await menu.locator('[data-value="' + style + '"]').tap();
+    await draft.press("Enter");
+    await note.waitFor();
+    assert.match(await note.innerText(), /Kimi 型号/);
+    assert.equal(await confirm.isDisabled(), true);
+    assert.equal(await audience.innerText(), "选择型号");
+    await audience.tap();
+    assert.equal(await menu.locator('[aria-checked="true"]').count(), 0);
+    assert.deepEqual(await menu.locator(".mode-name").allInnerTexts(), [
+      "Instant · kimi-2026-example-extended-a", "Instant · kimi-2026-example-extended-b",
+      "Instant · DeepSeek", "Thinking", "Pro",
+    ]);
+    await menu.locator('[data-value="c"]').tap();
+    assert.equal(await confirm.isEnabled(), true);
+    assert.equal(await audience.innerText(), "Instant · kimi-2026-example-extended-b");
+    const visibleID = await audience.locator(".mode-current").evaluate(label => {
+      const bounds = label.closest(".consent-details").getBoundingClientRect();
+      const rect = label.getBoundingClientRect();
+      return rect.top >= bounds.top && rect.bottom <= bounds.bottom && label.scrollWidth <= label.clientWidth + 1;
+    });
+    assert.equal(visibleID, true);
+    assert.match(await page.locator("#ai-consent-text").innerText(), /1 次.*\nKimi · kimi-2026-example-extended-b/);
+    await audience.tap();
+    await menu.locator('[data-value="team"]').tap();
+    assert.equal(await note.innerText(), "DeepSeek + Kimi ×2");
+    assert.equal(await confirm.innerText(), "发给 3 个模型");
+    await page.locator("#ai-consent-cancel").tap();
+    assert.equal(await draft.inputValue(), text);
+  }
+  assert.deepEqual(errors, []);
+});
+
 test("the confirmation card shows who receives a named draft on short screens, including at large type", async t => {
   const browser = await launch();
   t.after(() => browser.close());
@@ -394,6 +455,25 @@ function checkProviders(panel) {
   }
   return issues;
 }
+
+test("a short model list shows the first model ID below the back button", async t => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  const errors = [];
+  const page = await isolatedPage(browser, errors, true);
+  await page.setViewportSize({width: 320, height: 280});
+  await page.locator("#message-input").fill("要如何在两份报价中做选择？".repeat(14));
+  await page.locator("#discussion-mode").tap();
+  await page.locator(".mode-models").tap();
+  const menu = page.locator("#mode-menu");
+  const first = menu.locator(".participant-model").first();
+  const bounds = await menu.boundingBox(), model = await first.boundingBox();
+  assert.ok(model.y + model.height <= bounds.y + bounds.height, JSON.stringify({bounds, model}));
+  assert.equal(await menu.getByRole("group", {name: "模型"}).count(), 1);
+  await page.setViewportSize({width: 390, height: 844});
+  await page.waitForFunction(() => getComputedStyle(document.querySelector("#mode-menu legend")).position !== "absolute");
+  assert.deepEqual(errors, []);
+});
 
 test("both model lists keep enlarged names and wrapped model IDs separate", async t => {
   const browser = await launch();

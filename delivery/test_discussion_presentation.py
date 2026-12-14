@@ -52,6 +52,36 @@ class DiscussionPresentationTests(TestCase):
         self.run.decision_state['_analysis_input_order'] = 2
         self.assertEqual(missed(), [['乙也开放预约。', '甲的报价只含20张。']] * 2)
 
+    def test_direct_answer_marks_only_unseen_notes_already_visible_when_the_answer_arrived(self):
+        self.run.decision_state = {'response_kind': 'direct_member', 'direct_provider': 'deepseek'}
+        self.run.task.goal = '给一句可原样发给场地方的问题。'
+        step = self.step('quick_p1', {'reply': '请问周日可以预订吗？'}, 1)
+        step.public_order = 4
+        step.save(update_fields=['public_order'])
+
+        def answer():
+            return next(item for item in serialize_run(self.run)['discussion'] if item['role'] == 'quick_p1')
+
+        def note(order, text, status='pending', target=''):
+            return TeamInterjection.objects.create(run=self.run, client_request_id=uuid.uuid4(),
+                content=text, public_order=order, status=status, target_provider=target)
+
+        note(1, '活动改为周日。', 'answered')
+        note(3, '这个问题稍后再问另一位成员。', target='kimi')
+        note(5, '下一轮再问退订规则。')
+        self.assertNotIn('later_user_notes', answer())
+        correction = note(2, '更正，日期改成下周一。')
+        for status in ('pending', 'forwarded'):
+            correction.status = status
+            correction.save(update_fields=['status'])
+            shown = answer()
+            self.assertEqual(shown['later_user_notes'], [str(correction.pk)])
+            self.assertNotIn('sendable_text', shown)
+            self.assertNotIn('draft_first', shown)
+            self.assertIn('周日', shown['content'])
+        self.run.status = 'running'
+        self.assertNotIn('later_user_notes', answer())
+
     def test_historical_message_does_not_offer_unverified_or_annotated_deadlines_for_copy(self):
         self.run.task.goal = '给一句可原样发给场地方的问题。'
         self.run.task.save(update_fields=['goal'])

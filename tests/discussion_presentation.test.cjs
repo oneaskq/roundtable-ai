@@ -5,7 +5,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const context = {window: {}};
 vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'static', 'discussion-presentation.js'), 'utf8'), context);
-const {timeline, waiting, turnPresentation} = context.window.RoundtableDiscussion;
+const {timeline, waiting, turnPresentation, noteReceipt} = context.window.RoundtableDiscussion;
 
 test('continuation checks both limits, even for a fresh hourly budget with no reset time', () => {
   const availability = (remaining, budget) => context.window.RoundtableDiscussion.recoveryAvailability(
@@ -37,6 +37,25 @@ test('the wait uses running members, does not predict unstarted calls, and clear
   }
   assert.equal(waiting(null, true, name).busy, true);
   assert.equal(waiting(null, false, name).text, '');
+});
+
+test('single replies distinguish a saved note, a dispatched one and a correction kept for later', () => {
+  const name = value => value === 'kimi' ? 'Kimi' : value;
+  const run = {status:'queued', decision:{direct_provider:'kimi'}, steps:[]};
+  assert.equal(waiting(run, false, name).text, '已排队，本轮只问 Kimi');
+  assert.match(noteReceipt(run, 'pending', name), /等待确认/);
+  run.status = 'running';
+  assert.doesNotMatch(waiting(run, false, name).text, /团队/);
+  run.steps.push({role:'quick_p2', provider:'kimi', status:'running'});
+  assert.equal(waiting(run, false, name).text, 'Kimi 正在回复');
+  run.status = 'completed';
+  assert.equal(noteReceipt(run, 'answered', name), '已随本轮问题发给 Kimi');
+  assert.equal(noteReceipt(run, 'pending', name), '本轮未处理，已留给下一轮');
+  assert.equal(noteReceipt(run, 'forwarded', name), '已转入后续提问');
+  assert.equal(waiting(run, false, name).busy, false);
+  run.decision = {recovery:{kind:'late_update'}};
+  assert.equal(noteReceipt(run, 'pending', name), '待确认更新建议');
+  assert.equal(noteReceipt(run, 'answered', name), '成员已回应');
 });
 
 test('clarification waits only for explicitly addressed outstanding questions', () => {
@@ -107,6 +126,22 @@ test('completed reviews use their checked claim and response identity rather tha
   for (const changed of ['different', undefined]) {
     assert.deepEqual(grouped([same[0],review(2, changed),same[2]]), ['review_p1','review_p2','review_p3']);
   }
+});
+
+test('forwarded notes stay at their own time with one linked receipt across retries', () => {
+  const note = (id, status, time, origin) => ({kind:'user', id, status, content:'改到周一。', created_at:time, forwarded_from:origin});
+  const run = (...discussion) => ({workflow:'decision_v1', discussion});
+  const original = note('authored', 'forwarded', '1');
+  const carried = note('carried', 'answered', '5', 'authored');
+  const repeated = note('repeated', 'answered', '6');
+  const messages = [{role:'user', id:'newer', created_at:'4', content:'改到周二。'}];
+  const runs = [run(carried, repeated), run(note('retry', 'forwarded', '3', 'authored')),
+    run(original, {id:'outdated', content:'原答复', created_at:'2'}), run(note('legacy', 'forwarded', '0'))];
+  const entries = timeline(messages, runs, []);
+  assert.deepEqual(Array.from(entries, x => x.item?.id || x.message.id),
+    ['authored', 'outdated', 'newer', 'carried', 'repeated']);
+  assert.equal(entries[3].item.forwarded_from, original.id);
+  assert.equal(timeline([], [run(carried)], [])[0].item, carried);
 });
 
 test('timeline links active reports and shows each type of short answer exactly once', () => {

@@ -154,16 +154,36 @@ class NamedMembersTests(TestCase):
         self.assertEqual(call.call_args.kwargs['connection'].provider, 'kimi')
         self.assertEqual(len(run.decision_state['participants']), 1)
 
+    def test_ambiguous_address_needs_an_explicit_model_before_spending_a_call(self):
+        self.team['verifier'] = replace(self.team['challenger'], model='another-kimi-model')
+        summary = team_summary(self.team)
+        self.task.goal = '@Kimi 帮我核对这份书单。'
+        self.task.save()
+        Message.objects.filter(conversation=self.conversation, role='user').update(content=self.task.goal)
+        self.body.update(expected_task_updated_at=self.task.updated_at.isoformat(),
+                         expected_team=summary['revision'], participant_ids=summary['default_member_ids'])
+        response = self.submit(round_audience='auto')
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json()['code'], 'member_unavailable')
+        self.assertFalse(TeamRun.objects.exists())
+        self.check_selected_member(self.team['verifier'])
+
     def test_single_choice_routes_to_exact_model_even_when_provider_is_shared(self):
         alternate = replace(self.team['challenger'], model='another-kimi-model')
         self.team['verifier'] = alternate
         self.body['expected_team'] = team_summary(self.team)['revision']
         selected = [self.ids[0], connection_revision(alternate)]
-        result = self.submit(participant_ids=selected, direct_member_id=selected[1], round_audience='member',
-                             expected_max_calls=1)
+        self.body['participant_ids'] = selected
+        self.check_selected_member(alternate)
+        self.assertEqual(self.task.goal, '比较两种方案')
+
+    def check_selected_member(self, alternate):
+        selected_id = connection_revision(alternate)
+        result = self.submit(direct_member_id=selected_id, round_audience='member',
+                             discussion_mode='quick', expected_max_calls=1)
         self.assertEqual(result.status_code, 202, result.content)
         visible = result.json()['run']['decision']['selected_members']
-        self.assertEqual([p['id'] for p in visible], selected[1:])
+        self.assertEqual([p['id'] for p in visible], [selected_id])
         with patch('delivery.decision_team_engine.generate_reply', return_value='{"reply":"先核对两个条件。"}') as send:
             process_next_run()
         run = TeamRun.objects.get()
@@ -171,7 +191,6 @@ class NamedMembersTests(TestCase):
         self.assertEqual(run.steps.get().model, alternate.model)
         self.assertEqual(send.call_args.kwargs['connection'].model, alternate.model)
         self.assertEqual(send.call_count, 1)
-        self.assertEqual(self.task.goal, '比较两种方案')
 
     def test_audience_and_budget_must_agree_and_team_can_override_a_written_mention(self):
         for override in [

@@ -24,14 +24,21 @@ test("the composer and confirmation use the same custom menu and truthful style 
 
 test("a single connection cannot authorize a team, even with a provider mention", () => {
   const people = [{provider:"kimi", model:"K3", id:"one"}];
-  assert.deepEqual(Array.from(picker.audience(people, 14, true, x => x), item => item.value), ["one"]);
+  assert.deepEqual(Array.from(picker.audience(people, 14, "kimi", x => x), item => item.value), ["one"]);
   assert.deepEqual(Array.from(picker.modes(1), item => !!item.disabled), [false, false, true, true]);
-  people.push({provider:"kimi", model:"K4", id:"two"});
-  const list = picker.audience(people, 9, true, x => x);
-  assert.deepEqual(Array.from(list, item => item.value), ["auto", "one", "two", "team", "deep"]);
-  assert.match(list[1].label, /K3/);
-  assert.match(list[2].label, /K4/);
+});
+
+test("each addressed variant comes first without an ambiguous Auto option or roster reorder", () => {
+  const people = [{provider:"qwen",model:"Q1",id:"q"}, {provider:"kimi",model:"K3",id:"one"},
+    {provider:"kimi",model:"K4",id:"two"}];
+  const list = picker.audience(people, 9, "kimi", x => x);
+  assert.deepEqual(Array.from(list, item => item.value), ["one", "two", "q", "team", "deep"]);
+  assert.match(list[0].label, /K3/);
+  assert.match(list[1].label, /K4/);
+  assert.match(list[1].detail, /kimi.*1 次/);
+  assert.match(list[2].label, /qwen/);
   assert.match(list.at(-1).detail, /9 次/);
+  assert.deepEqual(people.map(m => m.id), ["q", "one", "two"]);
 });
 
 test("the panel avoids the trigger and stays in the visible area, including the software keyboard", () => {

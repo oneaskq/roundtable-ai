@@ -18,7 +18,11 @@
 
 在 Auto 或 Instant 下发送消息时，如果点名的模型还没勾选，输入框旁会打开模型列表。例如，只选了 DeepSeek 却在开头写了「@Kimi」，可用的 Kimi 会临时排在最前面。勾选它或按空格即可回到原稿。也可以点「返回编辑」或按 Esc 修改点名。再次发送并确认后才会调用模型。连接不可用时可以从列表底部进入「管理模型与密钥」。
 
-手动选择 Thinking 或 Pro 时，勾选的模型会一起讨论。即使开头点名了 Kimi，讨论范围也不会自动缩小。确认卡会列出本轮收件人，点名的模型未参与时会明确提示。如果只想问 Kimi，在确认卡上选「Instant · Kimi」。列表里找不到它时，先取消并在左上角勾选 Kimi。
+如果同时勾选了两个 Kimi 型号，单写「@Kimi」还无法确定问哪一个。Auto 和 Instant 会在确认卡里提示「选择型号」。点开后，两个型号排在最前面。选定其中一个再确认，只会调用它一次。也可以取消、仅保存提问，或改选多人讨论。
+
+单独提问时，排队过程中仍能补充条件。模型开始回复后再发的补充会留给下一轮。回复出现后，可以从每条补充下方核对是否随本轮提交。例如，读书会时间从周日改为周一，旧回复没收到这条更正时，点开「依据补充前的信息」就能看到漏掉的更正。再提问并确认后，后续回答才有机会采用新时间。
+
+手动选择 Thinking 或 Pro 时，勾选的模型会一起讨论。即使开头点名了 Kimi，讨论范围也不会自动缩小。确认卡会列出本轮收件人，点名的模型未参与时会明确提示。如果只想问 Kimi，在确认卡上选择它对应的 Instant 选项。列表里找不到它时，先取消并在输入框旁或左上角勾选 Kimi。
 
 两种多人模式都允许成员说明理由后认可对方，也允许保留分歧。需要你回答时，输入框上方会列出问题，可以回答或跳过。文件制作沿用单独的交付流程。
 
@@ -151,7 +155,7 @@ $env:NODE_PATH = (Resolve-Path -LiteralPath .\work\picker-test\node_modules).Pat
 node --test tests/browser/model_picker.cjs
 ```
 
-如需指定其他可执行文件，可设置环境变量 `ROUNDTABLE_TEST_CHROMIUM` 和 `ROUNDTABLE_TEST_PYTHON`，分别指向 Chromium 浏览器和已安装项目依赖的 Python。浏览器测试独立于上面的常规测试。
+浏览器测试独立于常规测试。默认使用 Chromium 引擎。在已有对应 Playwright 浏览器的环境里，可把 `ROUNDTABLE_TEST_BROWSER` 设为 `firefox` 或 `webkit`，重复运行同一条测试命令。可用 `ROUNDTABLE_TEST_CHROMIUM`、`ROUNDTABLE_TEST_FIREFOX` 或 `ROUNDTABLE_TEST_WEBKIT` 指定对应浏览器的可执行文件，`ROUNDTABLE_TEST_PYTHON` 指向装好项目依赖的 Python。Firefox 用窄窗口模拟触控，未启用移动视口模拟。WebKit 测试不能替代在 iPhone 上实测。
 
 用 `python -m operations.decision_trials --case catalog --arm team` 离线预览一道题的模型和调用上限。实测、匿名评分和数据范围见[讨论质量验收](docs/decision-quality.md)。普通测试和预览不会发起付费请求。
 

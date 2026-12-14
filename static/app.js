@@ -546,6 +546,12 @@ function clearPickerFeedback() {
     note.textContent = note.dataset.description;
   }
 }
+function providerLabels(members) {
+  const counts = new Map();
+  for (const {provider} of members) counts.set(provider, (counts.get(provider) || 0) + 1);
+  return Array.from(counts, ([provider, count]) =>
+    providerName(provider) + (count > 1 ? ` ×${count}` : ""));
+}
 function renderParticipantOptions(locked) {
   const group = $("#participant-options");
   const team = state.capabilities?.team;
@@ -556,13 +562,13 @@ function renderParticipantOptions(locked) {
   const roster = frozen?.length ? frozen : selectedMembers();
   const selected = roster.map(member => member.id);
   const names = $("#team-names");
-  const labels = roster.map(person => roster.some(other => other.id !== person.id && other.provider === person.provider)
-    ? person.model : providerName(person.provider));
+  const labels = providerLabels(roster);
   names.textContent = labels.join(" + ") || "选择模型";
-  names.dataset.count = String(labels.length);
-  $("#team-short").textContent = labels.length > 1 ? labels.length + " 个模型" : "";
+  names.dataset.count = String(roster.length);
+  $("#team-short").textContent = roster.length > 1 ? roster.length + " 个模型" : "";
   names.title = roster.map(member => `${providerName(member.provider)} · ${member.model}`).join("、") || "选择模型";
-  $("#team-picker > summary").setAttribute("aria-label", "选择模型" + (labels.length ? "，" + labels.join("、") : ""));
+  const description = labels.length < roster.length ? names.title : labels.join("、");
+  $("#team-picker > summary").setAttribute("aria-label", "选择模型" + (description ? "，" + description : ""));
   const signature = JSON.stringify(listed);
   if (group.dataset.signature !== signature) {
     group.replaceChildren(...listed.map((member, index) => el("label", {
@@ -1257,6 +1263,7 @@ async function switchView(view) {
 function taskLabel(task) {
   const run = task?.runs?.[0];
   if (run?.status === "queued") return "已排队";
+  if (run?.decision?.direct_provider && run.status === "running") return "回复中";
   if (run?.status === "failed" && run.workflow === "decision_v1") return "讨论中断";
   if (run?.status === "awaiting_input" && !state.replyFeedback[state.conversation?.id]?.briefStale) {
     if (run.decision?.waiting_for_budget) return "等待额度恢复";
@@ -1539,9 +1546,12 @@ function teamChatMessage(item, run, stage = null, members = [item], answer = nul
     [member.model, member.label, assignment?.task, assignment?.focus, dateText(member.created_at)].filter(Boolean).join(" · ")
   ).join("\n");
   const label = stage ?? (item.role !== 'clarifier' && !item.role?.startsWith('quick_') ? item.label : "");
-  const subtitle = [label, speakers.length === 1 && speakers[0].assignment?.label].filter(Boolean).join(" · ");
+  const sameProvider = !isUser && speakers.length === 1 && run.decision?.participants?.some(
+    person => person.provider === item.provider && person.model && person.model !== item.model);
+  const subtitle = [label, sameProvider && item.model, speakers.length === 1 && speakers[0].assignment?.label].filter(Boolean).join(" · ");
   const target = isUser && item.target_provider ? `@${providerName(item.target_provider)}` : "";
-  const text = el("div", { class: "team-chat-bubble" });
+  const carried = isUser && item.forwarded_from;
+  const text = el("div", { class: carried ? "carried-note" : "team-chat-bubble" });
   if (item.later_user_notes?.length) {
     const notes = run.discussion.filter(entry => item.later_user_notes.includes(entry.id));
     text.append(el("details", {class: "turn-reference", dataset: {analysisKey: item.id + "/updates"}}, [
@@ -1550,14 +1560,20 @@ function teamChatMessage(item, run, stage = null, members = [item], answer = nul
     ]));
   }
   const address = (item.content || "").trimStart().replace(/^[@＠]\s*/, "").toLowerCase();
-  if (target && ![target.slice(1), item.target_provider].some(name => address.startsWith(name.toLowerCase()))) {
+  if (!carried && target && ![target.slice(1), item.target_provider].some(name => address.startsWith(name.toLowerCase()))) {
     text.append(el("span", { class: "team-chat-mention", text: target + " " }));
   }
   const renderText = value => !isUser && window.RoundtableMessage ? window.RoundtableMessage.render(value) : document.createTextNode(value);
   const turn = window.RoundtableDiscussion?.turnPresentation(item);
   const draftFirst = !isUser && !turn && item.draft_first === true && item.sendable_text &&
     typeof window.RoundtableMessage?.shortReply === "function";
-  if (turn) {
+  if (carried) {
+    text.append(el("details", {class: "turn-reference", dataset: {analysisKey: item.id + "/origin"}}, [
+      el("summary", {text: ["查看随附的历史补充", target].filter(Boolean).join(" · ")}),
+      el("blockquote", {text: item.content}),
+      copyButton("复制消息", item.content),
+    ]));
+  } else if (turn) {
     const key = JSON.stringify([run.id, item.id || item.role, item.provider, item.created_at]);
     if (turn.reference) text.append(el("details", {class: "turn-reference", dataset: {analysisKey: key + "/source"}}, [
       el("summary", {text: turn.reference.label}), el("blockquote", {text: turn.reference.text}),
@@ -1599,16 +1615,13 @@ function teamChatMessage(item, run, stage = null, members = [item], answer = nul
   const copyLabel = isUser ? "复制消息" : item.sendable_text ? "复制完整回复" : "复制回复";
   const body = turn?.text && !turn.detail ? [turn.decision, turn.text].filter(Boolean).join("。") : item.content || "";
   const copyText = item.later_user_notes?.length ? "【依据补充前的信息】\n" + body : body;
-  const copy = draftFirst ? null : copyButton(copyLabel, copyText);
+  const copy = draftFirst || carried ? null : copyButton(copyLabel, copyText);
   const review = !isUser && run.status === "completed" && run.decision && typeof answerReviews !== "undefined"
     ? answerReviews.action({kind:"turn", id:run.id, text:item.content,
       role:run.decision.concise_reply === item.content && members.length > 1 ? "concise" : item.role}) : null;
-  const receipts = {included: "已送达讨论", answered: "成员已回应", mention_failed: "点名回复未完成，你的消息已保留。"};
-  const pendingReceipt = run.decision?.recovery?.kind === "late_update" ? "待确认更新建议" :
-    ["queued", "running", "awaiting_input"].includes(run.status) ? "等待后续讨论采用" : "本轮未处理，已留给下一轮";
-  const status = !isUser ? "" : item.status === "pending" ? pendingReceipt : receipts[item.status] || "";
+  const status = isUser ? window.RoundtableDiscussion.noteReceipt(run, item.status, providerName) : "";
   return el("article", { class: `team-chat-message${isUser ? " is-user" : ""}`, dataset: isUser ? {userTurn: item.id} : {} }, [
-    teamChatAvatar(item.provider, isUser),
+    carried ? null : teamChatAvatar(item.provider, isUser),
     el("div", { class: "team-chat-message-body" }, [el("div", { class: "team-chat-meta" }, [el("strong", { text: name, title: metadata }), !isUser && subtitle ? el("span", {text:subtitle}) : null]), text, copy, review,
       answer ? journal.controls(answer) : null, ...speakers.flatMap(({member}) => memberReplyActions(member, run)), status && !reassessment ? el("small", { class: "team-chat-status", text: status }) : null, reassessment]),
   ]);
@@ -1664,7 +1677,7 @@ function saveInterjectionDraft(id, draft) {
   } catch { /* In-memory use still works. */ }
 }
 function memberReplyActions(member, run) {
-  if (member.kind !== "assistant" || !member.id || !member.provider ||
+  if (run.decision?.direct_provider || member.kind !== "assistant" || !member.id || !member.provider ||
       !["running", "queued"].includes(run.status) || interjectionRun()?.id !== run.id) return [];
   const members = run.decision?.selected_members;
   if (members && members.filter(choice => choice.provider === member.provider).length !== 1) return [];
@@ -1696,7 +1709,8 @@ function useDraftAsAnswer() {
 function renderInterjectionControls() {
   const run = interjectionRun();
   const select = $("#team-chat-target");
-  $("#team-chat-target-row").hidden = !run;
+  const direct = run?.decision?.direct_provider;
+  $("#team-chat-target-row").hidden = !run || Boolean(direct);
   const pendingAnswer = interjectionDraft();
   if (pendingAnswer?.kind === "clarification" && pendingAnswer.text === $("#message-input").value.trim() && !state.activeSave) {
     $("#send-message").disabled = false;
@@ -1732,7 +1746,9 @@ function renderInterjectionControls() {
   const input = $("#message-input");
   input.placeholder = open ? "随时补充信息，或向团队提问…" : closed ? "这条补充属于已停止的讨论…" : "把这条补充留给下一轮…";
   input.maxLength = 2000;
-  const recipient = select.value ? "发送给 " + providerName(select.value) : "发送补充给全体";
+  const dispatched = direct && (run.calls_used > 0 || run.steps?.some(step => ["running", "completed"].includes(step.status)));
+  const recipient = direct ? (dispatched ? "保存给下一轮" : "保存补充") :
+    select.value ? "发送给 " + providerName(select.value) : "发送补充给全体";
   const label = open ? recipient : closed ? "核对这条补充" : "保存给下一轮";
   $("#composer-hint").textContent = `Enter ${label} · Shift + Enter 换行`;
   $("#send-message").setAttribute("aria-label", label);
@@ -1740,7 +1756,11 @@ function renderInterjectionControls() {
   $("#send-label").textContent = sending ? "发送中…" : label;
   $("#send-message").disabled = sending || Boolean(state.activeSave) || !input.value.trim();
   $("#availability-text").textContent = open ? "讨论进行中，随时可以补充。" : closed ? "原轮次已停止，可以核对是否已送达。" : "本轮已结束，这条补充将留给下一轮。";
-  if (run.status === "running" && run.decision?.phase === "synthesis") {
+  if (direct && open) {
+    input.placeholder = dispatched ? "补充给下一轮…" : "补充本次提问的条件…";
+    $("#availability-text").textContent = dispatched ? providerName(direct) + " 已开始回复，新补充会留给下一轮。" :
+      "本轮只问 " + providerName(direct) + "。未赶上本轮的补充会留给下一轮。";
+  } else if (run.status === "running" && run.decision?.phase === "synthesis") {
     input.placeholder = "补充最新条件…";
     $("#availability-text").textContent = "正在生成建议。此时补充可能需要确认再次调用模型，剩余次数不足时将留给下一轮。";
   }
@@ -1767,7 +1787,8 @@ $("#message-input").addEventListener("input", () => {
   }
 });
 $("#message-input").addEventListener("keydown", (event) => {
-  if (event.key !== "@" || !interjectionRun() || event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return;
+  if (event.key !== "@" || $("#team-chat-target-row").hidden || !interjectionRun() ||
+      event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return;
   const before = event.currentTarget.value.slice(0, event.currentTarget.selectionStart);
   if (/[A-Za-z0-9._%+-]$/.test(before)) return;
   event.preventDefault();
@@ -1822,9 +1843,13 @@ async function sendInterjection(run, content) {
       composerDrafts.remember(); resizeComposer();
     }
     if (result.status === "mention_queued") showToast("已点名，等待成员回复。");
-    else showToast(result.reply_style_applied ? result.message.content : result.continuation_required ? "本轮已结束，补充已保存给下一轮。" : "补充已送达团队。");
+    else if (result.reply_style_applied) showToast(result.message.content);
+    else if (result.continuation_required) showToast("本轮已结束，补充已保存给下一轮。");
+    else if (!run.decision?.direct_provider) showToast("补充已保存。");
     state.conversationRevision++;
-    await reloadConversation(conversationId, state.viewVersion).catch(() => {});
+    await reloadConversation(conversationId, state.viewVersion).catch(() => {
+      if (current()) showToast("补充已保存，暂时无法刷新本轮进度。", true);
+    });
   } catch (error) {
     if ([400, 404, 409, 429].includes(error.status) && state.authVersion === request.auth &&
         interjectionDraft(conversationId)?.receipt === receipt) {
@@ -2600,14 +2625,20 @@ function promptAIConsent(action, format = null, chooseFormat = false) {
       return;
     }
     const one = members.length === 1;
-    const quick = one || recommendation.mode === "quick" || (direct && named.length === 1);
+    const ambiguous = direct && named.length > 1;
+    const quick = one || recommendation.mode === "quick" || direct;
     state.consentDraft.addressed = recommendation.address ? recommendation.provider : null;
-    state.consentDraft.options = window.RoundtablePicker.audience(members, deliveryLimit(), direct && named.length > 1, providerName);
-    select.value = quick ? (named[0] || members[0]).id :
-      ({address:"auto", deep:"deep"})[recommendation.mode] || "team";
-    const reason = one ? "只选择了一个模型，本轮由它单独回答。" :
-      direct && quick ? "已选中你点名的模型。" : recommendation.reason;
-    state.consentDraft.suggestion = {value:select.value, reason};
+    state.consentDraft.options = window.RoundtablePicker.audience(members, deliveryLimit(),
+      ambiguous ? recommendation.provider : null, providerName);
+    if (ambiguous) {
+      state.consentDraft.matchCount = named.length;
+      select.value = "";
+    } else {
+      select.value = quick ? (named[0] || members[0]).id : recommendation.mode === "deep" ? "deep" : "team";
+      const reason = one ? "只选择了一个模型，本轮由它单独回答。" :
+        direct ? "已选中你点名的模型。" : recommendation.reason;
+      state.consentDraft.suggestion = {value:select.value, reason};
+    }
   }
   renderConsentCost();
   $("#ai-consent-save").hidden = action !== "send";
@@ -2618,10 +2649,12 @@ function promptAIConsent(action, format = null, chooseFormat = false) {
 }
 function recipientNotice(addressed, selected) {
   if (!addressed || (selected.length === 1 && selected[0].provider === addressed)) return "";
-  const names = new Set(selected.map(person => person.provider));
-  const recipients = Array.from(names, providerName).join("、");
-  if (!names.has(addressed)) return `${providerName(addressed)} 未参与。本轮发给 ${recipients}。`;
-  if (names.size < selected.length) return `本轮发给包含 ${providerName(addressed)} 在内的 ${selected.length} 个模型。`;
+  const labels = providerLabels(selected);
+  const recipients = labels.join("、");
+  if (!selected.some(member => member.provider === addressed)) {
+    return `${providerName(addressed)} 未参与。本轮发给 ${recipients}。`;
+  }
+  if (labels.length < selected.length) return labels.join(" + ");
   return `${recipients} 都会收到本轮消息。`;
 }
 function renderConsentCost() {
@@ -2630,16 +2663,30 @@ function renderConsentCost() {
   const {format, chooseFormat} = draft;
   const select = $("#consent-audience");
   const choosing = state.deliveryMode === "text" && !chooseFormat;
-  if (choosing) modePicker.set(select, "本轮回答", draft.options);
   const member = choosing && selectedMembers().find(person => person.id === select.value);
   const mode = member ? "quick" : ({team:"roundtable", deep:"deep"})[select.value];
-  draft.choice = !choosing ? null : {identity:state.pendingConsent,
-    audience:member ? "member" : select.value === "auto" ? "auto" : "team",
-    ...(mode ? {mode} : {}), ...(member ? {memberId:member.id} : {})};
+  const unresolved = choosing && !mode;
+  const confirm = $("#ai-consent-confirm");
+  const recipients = $("#consent-recipients");
+  const usage = $("#consent-usage");
+  confirm.disabled = unresolved;
+  if (choosing) modePicker.set(select, unresolved ? "选择型号" : "本轮回答", draft.options);
+  if (unresolved) {
+    draft.choice = null;
+    recipients.textContent = `已选 ${draft.matchCount} 个 ${providerName(draft.addressed)} 型号。`;
+    recipients.hidden = false;
+    usage.hidden = true;
+    usage.textContent = "";
+    $("#ai-consent-text").textContent = "选 Instant 只问一个型号。改选 Thinking 或 Pro 会发给所有已勾选的模型。";
+    confirm.textContent = "请先选择";
+    return;
+  }
+  draft.choice = !choosing ? null : {identity:state.pendingConsent, mode,
+    audience:member ? "member" : "team", ...(member ? {memberId:member.id} : {})};
   const count = state.conversation?.included_sources_count || 0;
   const materials = count ? `，以及所选 ${count} 份材料的文字与出处` : "";
   const cost = member ? "本轮只调用该成员 1 次，不联网检索。" : state.deliveryMode === "text"
-    ? `${select.value === "auto" ? "单独点名只调用 1 次。" : ""}全队讨论最多调用 ${deliveryLimit()} 次。${state.roundSourcesOnly ? "本轮仅使用对话和选定资料，不联网检索。" : "需要查证时会自动检索公开关键词。"}`
+    ? `全队讨论最多调用 ${deliveryLimit()} 次。${state.roundSourcesOnly ? "本轮仅使用对话和选定资料，不联网检索。" : "需要查证时会自动检索公开关键词。"}`
     : `${state.deliveryMode === "files" ? "本轮将制作可下载的文件，支持 Markdown、纯文本、CSV、JSON、网页和源码。" : ""}每轮最多调用 ${deliveryLimit()} 次。`;
   const names = member ? `${providerName(member.provider)} · ${member.model}` : modelName();
   const keyNote = state.capabilities?.key_source === "personal" ? "使用个人 API 密钥，费用由服务商收取。" : "使用默认模型，无需个人密钥。";
@@ -2652,8 +2699,7 @@ function renderConsentCost() {
   const selected = member ? [member] : selectedMembers();
   // An explicit group mode or a change in the confirmation menu can override
   // a direct address. State the actual recipients before the user authorizes it.
-  const notice = choosing && mode ? recipientNotice(draft.addressed, selected) : "";
-  const recipients = $("#consent-recipients");
+  const notice = choosing ? recipientNotice(draft.addressed, selected) : "";
   recipients.textContent = notice;
   recipients.hidden = !notice;
   const modelsKey = models => JSON.stringify(models.map(model => JSON.stringify(model)).sort());
@@ -2663,7 +2709,6 @@ function renderConsentCost() {
     item.mode === (state.deliveryMode === "files" ? "files" : "text") && item.single === Boolean(member) &&
     (member || (item.discussion_mode || "") === (choosing ? mode || "" : "")) &&
     modelsKey(item.models) === selectedKey);
-  const usage = $("#consent-usage");
   usage.hidden = chooseFormat || !history;
   if (history) {
     const seconds = history.seconds;
@@ -2681,10 +2726,13 @@ function renderConsentCost() {
     $("#ai-consent-text").textContent = `已选择交付 ${format.replacement_formats.join("、")}，其余要求沿用原文。\n` + $("#ai-consent-text").textContent;
   }
   const sendTo = member ? providerName(member.provider) : selected.length + " 个模型";
-  $("#ai-consent-confirm").textContent = chooseFormat ? `改用 ${format.replacement_formats.join("、")}`
+  confirm.textContent = chooseFormat ? `改用 ${format.replacement_formats.join("、")}`
     : notice ? `发给 ${sendTo}` : member ? "确认发送" : "确认并开始";
 }
-$("#consent-audience").addEventListener("change", renderConsentCost);
+$("#consent-audience").addEventListener("change", () => {
+  renderConsentCost();
+  $(".consent-details").scrollTop = 0;
+});
 async function checkDeliveryFormat(action, content) {
   const check = {version: state.viewVersion, account: state.authVersion, conversation: state.conversation?.id,
     task: currentTask()?.id, revision: currentTask()?.updated_at, model: modelIdentity()};
@@ -2757,6 +2805,7 @@ $("#ai-consent-confirm")?.addEventListener("click", () => {
     promptAIConsent(action, draft.format);
     return;
   }
+  if (state.deliveryMode === "text" && !draft.choice) return;
   state.aiConsentFor = draft.choice ? null : state.pendingConsent; closeAiConsent(); renderModelControls();
   if ($("#composer-options")) $("#composer-options").open = false;
   $("#message-input").focus();
