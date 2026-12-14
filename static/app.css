@@ -1348,6 +1348,11 @@ body > .site-filing {
   border-bottom: 1px solid var(--line);
 }
 .participant-options { display: grid; }
+/* On overflow, place the count hint below the attempted choice. Keep
+   every checkbox in its existing DOM, focus and tab order. */
+.participant-picker:has(.selection-limit) { display: grid; }
+.participant-options:has(.selection-limit) { display: contents; }
+.participant-options .selection-limit ~ .participant-option { order: 1; }
 .participant-picker .participant-option { padding: 8px 10px; border-radius: 12px; }
 .participant-option {
   display: flex;
@@ -1369,6 +1374,17 @@ body > .site-filing {
 .participant-details { display: grid; gap: 1px; min-width: 0; }
 .participant-details strong { color: var(--ink); }
 .participant-picker .setting-description { margin: 6px 10px; color: var(--muted); font-size: 12px; line-height: 1.6; }
+/* When enlarged type leaves too little room for the message, give the
+   model ID a full line below its logo, name and check. */
+.participant-picker .tight-limit {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  row-gap: 1px;
+  padding: 4px;
+}
+.tight-limit .participant-details { display: contents; }
+.tight-limit .participant-model { grid-column: 1 / -1; grid-row: 2; }
+.participant-picker:has(.tight-limit) #participant-count-note { margin: 4px; line-height: 1.4; }
 
 .composer-settings .delivery-options,
 .composer-settings .project-selector {

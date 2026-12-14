@@ -49,7 +49,7 @@ async function isolatedPage(browser, errors, mobile, roster = members) {
   const body = renderHome();
   const drafts = [];
   const team = {...fixtures.get("/api/capabilities").team, members: roster,
-    default_member_ids: roster.map(m => m.id)};
+    default_member_ids: roster.filter(m => m.ready).slice(0, 3).map(m => m.id)};
   page.setDefaultTimeout(5000);
   page.on("pageerror", e => errors.push(e.message));
   // No running server, browser profile or provider connection. Only the in-memory draft accepts writes.
@@ -423,6 +423,82 @@ test("mobile selection feedback stays inside both menus and clears on close", as
     assert.match(await count.innerText(), /Instant/);
     await header.tap();
   }
+  assert.deepEqual(errors, []);
+});
+
+test("a selection limit keeps the attempted model and the reason together in a short menu", async t => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  const errors = [];
+  const extra = members.map(m => ({...m, id: m.id + "2", model: m.model + "-v2"}));
+  const page = await isolatedPage(browser, errors, true, [...members, ...extra]);
+  const header = page.locator("#team-picker > summary"), trigger = page.locator("#discussion-mode");
+  const rows = page.locator("#participant-options label"), checked = rows.locator("input:checked");
+  const hint = page.locator("#participant-count-note"), draft = page.locator("#message-input");
+  const text = "我们应该先验证哪一项？";
+  await draft.fill(text);
+  const key = name => page.keyboard.press(name);
+  const verify = async (row, expected, reason) => {
+    assert.equal(await checked.count(), expected);
+    assert.match(await hint.innerText(), reason);
+    assert.ok(await row.evaluate(label => {
+      const menu = label.closest("#mode-menu") || label.closest(".team-popover");
+      const bounds = menu.getBoundingClientRect();
+      return [label, document.getElementById("participant-count-note")].every(node => {
+        const r = node.getBoundingClientRect();
+        return r.top >= bounds.top && r.bottom <= bounds.bottom && r.height > 1;
+      });
+    }), "the picker must show both the row and the reason");
+    assert.equal(await draft.inputValue(), text);
+    assert.equal(await page.locator("#ai-consent").isVisible(), false);
+  };
+  await page.setViewportSize({width: 850, height: 375});
+  await trigger.press("ArrowUp");
+  await key("ArrowRight");
+  for (let i = 0; i < 4; i++) await key("ArrowDown");
+  await key("Space");
+  await verify(rows.nth(3), 3, /最多选 3 个模型/);
+  assert.equal(await rows.nth(3).locator("input:focus").count(), 1);
+  assert.equal(await rows.nth(3).locator("input").isChecked(), false);
+  for (const index of [2, 1]) {
+    await key("ArrowUp");
+    assert.equal(await rows.nth(index).locator("input:focus").count(), 1);
+    await key("Space");
+    assert.doesNotMatch(await hint.innerText(), /请先取消一个/);
+  }
+  await key("ArrowUp");
+  await key("Space");
+  await verify(rows.first(), 1, /请至少保留一个模型/);
+  assert.equal(await rows.first().locator("input:focus").count(), 1);
+  await key("Escape");
+  await page.setViewportSize({width: 540, height: 240});
+  await header.tap();
+  assert.match(await hint.innerText(), /Instant/);
+  await rows.first().tap();
+  await verify(rows.first(), 1, /请至少保留一个模型/);
+  await rows.nth(1).tap();
+  assert.equal(await checked.count(), 2);
+  assert.match(await hint.innerText(), /已选 2 个模型/);
+  await key("Escape");
+  await page.addStyleTag({content: ".team-popover *, #mode-menu * {font-size:28px!important}"});
+  await trigger.press("ArrowUp");
+  await key("ArrowRight");
+  await key("ArrowDown");
+  await key("ArrowDown");
+  await key("Space");
+  await key("ArrowUp");
+  await key("Space");
+  await verify(rows.first(), 1, /至少选 1 个模型/);
+  await key("ArrowDown");
+  await key("Space");
+  assert.equal(await checked.count(), 2);
+  assert.ok(await rows.nth(1).evaluate(label => {
+    const box = label.closest("#mode-menu").getBoundingClientRect(), row = label.getBoundingClientRect();
+    return label.contains(document.activeElement) && row.top >= box.top && row.bottom <= box.bottom;
+  }), "dismissing the hint must not scroll the corrected choice out of view");
+  assert.equal(await draft.inputValue(), text);
+  assert.match(await hint.innerText(), /已选 2 个模型/);
+  await key("Escape");
   assert.deepEqual(errors, []);
 });
 

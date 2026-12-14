@@ -541,12 +541,33 @@ function showMissingModel(provider) {
   if (note.textContent !== message) note.textContent = message;
   return preferred;
 }
+function showParticipantCount(row, attemptedCount) {
+  const note = $("#participant-count-note");
+  $("#participant-options .selection-limit")?.classList.remove("selection-limit", "tight-limit");
+  if (!row) {
+    const description = note.dataset.description || "";
+    if (note.textContent !== description) note.textContent = description;
+    return;
+  }
+  const belowMinimum = attemptedCount === 0;
+  note.textContent = belowMinimum ? "请至少保留一个模型" : "最多选 3 个模型，请先取消一个";
+  // A short list can show the reason in the usual footer. On a longer
+  // list, keep the one live region beside the model the user just tried.
+  const popup = row.closest("#mode-menu") || row.closest(".team-popover");
+  const fits = () => note.getBoundingClientRect().bottom - row.getBoundingClientRect().top <= popup.clientHeight;
+  if (!fits() || note.getBoundingClientRect().bottom > popup.getBoundingClientRect().bottom) {
+    row.classList.add("selection-limit");
+    if (!fits()) {
+      row.classList.add("tight-limit");
+      note.textContent = belowMinimum ? "至少选 1 个模型" : "最多选 3 个模型";
+    }
+  }
+  note.scrollIntoView({block: "nearest"});
+  row.scrollIntoView({block: "nearest"});
+}
 function clearPickerFeedback() {
   showMissingModel();
-  const note = $("#participant-count-note");
-  if (note.dataset.description && note.textContent !== note.dataset.description) {
-    note.textContent = note.dataset.description;
-  }
+  showParticipantCount();
 }
 function providerLabels(members) {
   const counts = new Map();
@@ -594,7 +615,7 @@ function renderParticipantOptions(locked) {
   note.dataset.description = !members.length || (!locked && needsModelSetup("text"))
     ? teamSetupHint("text")
     : locked ? "本轮模型已确定" : selected.length === 1 ? "一个模型用 Instant，选择多个模型可讨论" : `已选 ${selected.length} 个模型 · 最多 3 个`;
-  if (note.textContent !== note.dataset.description) note.textContent = note.dataset.description;
+  showParticipantCount();
   const missing = $("#participant-alert").dataset.provider;
   if (missing) showMissingModel(locked ? "" : missing);
 }
@@ -602,14 +623,13 @@ $("#participant-options").addEventListener("change", event => {
   const input = event.target;
   if (input.type !== "checkbox" || input.disabled) return;
   const group = event.currentTarget;
+  const row = input.closest(".participant-option");
   const ids = Array.from(group.querySelectorAll("input:checked"))
     .sort((a, b) => a.parentElement.dataset.index - b.parentElement.dataset.index)
     .map(item => item.value);
   if (!ids.length || ids.length > 3) {
     input.checked = !input.checked;
-    const note = $("#participant-count-note");
-    note.textContent = !ids.length ? "请至少保留一个模型" : "最多选 3 个模型，请先取消一个";
-    note.scrollIntoView({block: "nearest"});
+    showParticipantCount(row, ids.length);
     return;
   }
   const shown = effectiveDiscussionMode(selectedMembers().length);
@@ -623,6 +643,8 @@ $("#participant-options").addEventListener("change", event => {
   try { localStorage.setItem(`roundtable:participants:${state.user.id}`, JSON.stringify(ids)); } catch {}
   state.aiConsentFor = null; closeAiConsent(); renderModelControls();
   if (missing && !$("#participant-alert").dataset.provider) modePicker.close(true);
+  // Removing a limit message can move the newly selected row above the viewport.
+  else row.scrollIntoView({block: "nearest"});
 });
 function modelIdentity() {
   const revision = state.capabilities?.team?.revision; const cases = state.conversation?.acceptance_cases || [];
