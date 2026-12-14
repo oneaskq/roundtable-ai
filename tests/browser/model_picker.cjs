@@ -192,6 +192,95 @@ test("touch and keyboard share one model list with the header, without sending t
   assert.deepEqual(errors, []);
 });
 
+test("a provider logo and its fallback never cover each other, including slow and failed loads", async t => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  const errors = [];
+  const page = await isolatedPage(browser, errors, true);
+  let release;
+  const gate = new Promise(done => { release = done; });
+  // Distinct URLs prevent previously loaded icons in the header from
+  // satisfying the requests made by the confirmation menu.
+  await page.route(/\/static\/icons\/.*\?delayed$/, async route => {
+    await gate;
+    const file = new URL(route.request().url()).pathname;
+    if (file.endsWith("kimi.svg")) return route.abort();
+    return route.fulfill({path: path.join(root, file)});
+  });
+  await page.locator("#team-progress").evaluate(node => {
+    for (const key of ["iconDeepseek", "iconKimi", "iconQwen"]) {
+      node.dataset[key] = node.dataset[key].split("?")[0] + "?delayed";
+    }
+  });
+  const input = page.locator("#message-input");
+  await input.fill("请帮我看看两种方案。");
+  await input.press("Enter");
+  await page.locator("#consent-audience").tap();
+  const icons = page.locator("#mode-menu .team-chat-avatar");
+  const snapshot = () => icons.evaluateAll(items => items.map(icon => {
+    const visible = node => !!node && node.getBoundingClientRect().height > 0;
+    return [icon.dataset.provider, visible(icon.querySelector("img")), visible(icon.firstElementChild)];
+  }));
+  try {
+    assert.deepEqual(await snapshot(), [["deepseek", false, true], ["kimi", false, true], ["qwen", false, true]]);
+  } finally {
+    release();
+  }
+  await page.waitForFunction(() => document.querySelectorAll("#mode-menu img.team-chat-logo").length === 2 &&
+    document.querySelectorAll("#mode-menu .team-chat-avatar-fallback[hidden]").length === 2);
+  assert.deepEqual(await snapshot(), [["deepseek", true, false], ["kimi", false, true], ["qwen", true, false]]);
+  assert.equal(await page.locator('#mode-menu [data-provider="kimi"]').innerText(), "K");
+  assert.deepEqual(errors, []);
+});
+
+test("changing the mode or available height keeps the whole draft readable", async t => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  const errors = [];
+  const page = await isolatedPage(browser, errors, true);
+  const input = page.locator("#message-input");
+  const choose = async value => {
+    await page.locator("#discussion-mode").tap();
+    await page.locator('#mode-menu [data-value="' + value + '"]').tap();
+  };
+  // The draft fits beside Auto, but the wider Thinking button needs the row.
+  const text = "读书会明天几点开始";
+  await input.fill(text);
+  assert.equal(await input.evaluate(n => n.form.classList.contains("is-multiline")), false);
+  await page.locator("#discussion-mode").evaluate(button => {
+    button.addEventListener("change", () => requestAnimationFrame(() => {
+      const field = document.querySelector("#message-input");
+      window.draftFitsFirstFrame = field.scrollHeight <= field.clientHeight + 1;
+    }), {once: true});
+  });
+  await choose("roundtable");
+  await page.locator("#composer.is-multiline").waitFor();
+  await page.waitForFunction(() => window.draftFitsFirstFrame !== undefined);
+  assert.equal(await page.evaluate(() => window.draftFitsFirstFrame), true);
+  assert.equal(await input.inputValue(), text);
+  assert.equal(await input.evaluate(n => n.scrollHeight <= n.clientHeight + 1), true);
+  await choose("auto");
+  await page.locator("#composer:not(.is-multiline)").waitFor();
+  assert.equal(await input.inputValue(), text);
+
+  // A keyboard can reduce height without changing width or firing input.
+  const draft = "周六上午读书。\n周六下午讲座。\n周日早上分享。\n写一条通知。";
+  await input.fill(draft);
+  await page.setViewportSize({width: 390, height: 298});
+  assert.equal(await input.evaluate(n => n.scrollHeight > n.clientHeight &&
+    ["auto", "scroll"].includes(getComputedStyle(n).overflowY)), true);
+  await page.setViewportSize({width: 390, height: 844});
+  assert.equal(await input.inputValue(), draft);
+  assert.equal(await input.evaluate(n => n.scrollHeight <= n.clientHeight + 1), true);
+  await input.fill(draft.repeat(10));
+  await input.evaluate(n => { n.setSelectionRange(42, 51); n.scrollTop = 120; });
+  const position = () => input.evaluate(n => [n.selectionStart, n.selectionEnd, n.scrollTop]);
+  const original = await position();
+  await choose("deep");
+  assert.deepEqual(await position(), original);
+  assert.deepEqual(errors, []);
+});
+
 test("a restored group draft respects the visible Auto mode after another tab narrows the roster", async t => {
   const browser = await launch();
   t.after(() => browser.close());

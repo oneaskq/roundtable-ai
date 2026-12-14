@@ -262,7 +262,9 @@ function resizeComposer() {
   input.style.overflowY = "hidden";
   if (input.value && input.scrollHeight > input.clientHeight) composer.classList.add("is-multiline");
   input.style.height = `${input.scrollHeight}px`;
-  if (input.scrollHeight > input.clientHeight) input.style.overflowY = "auto";
+  // The keyboard or a confirmation card can lower the CSS height limit
+  // without changing the draft. Allow scrolling as soon as it is needed.
+  input.style.overflowY = "auto";
   const count = $("#composer-count");
   if (count) {
     count.textContent = `${input.value.length.toLocaleString()} / ${input.maxLength.toLocaleString()}`;
@@ -711,10 +713,15 @@ function renderModelControls() {
   scope.parentElement.hidden = !textRound && !state.roundSourcesOnly;
   scope.disabled = running || Boolean(state.activeSave) || unresolved || clarifying;
   const mode = $("#discussion-mode");
+  const visibleLabel = () => mode.parentElement.hidden ? "" : mode.textContent;
+  const previousLabel = visibleLabel();
   mode.parentElement.hidden = !textRound || !selectedTeamReady("text") || running || clarifying;
   mode.disabled = scope.disabled;
   mode.value = effectiveDiscussionMode(roster.length);
   modePicker.set(mode, "回答方式", window.RoundtablePicker.modes(roster.length), names.join(" + "));
+  // Fit the draft before painting a wider label, including automatic changes
+  // when the roster drops to one model or the question becomes a file task.
+  if (draft && previousLabel !== visibleLabel()) resizeComposer();
   scope.checked = run && ["queued", "running", "awaiting_input"].includes(run.status)
     ? Boolean(run.decision?.round_sources_only) : Boolean(state.roundSourcesOnly);
   const shortcut = $("#scope-toggle");
@@ -1524,10 +1531,14 @@ function teamChatAvatar(provider, isUser) {
   const icon = !isUser && ["deepseek", "kimi", "qwen"].includes(provider)
     ? $("#team-progress").getAttribute("data-icon-" + provider) : "";
   if (icon) {
-    const logo = el("img", {alt: "", class: "team-chat-logo"});
-    logo.addEventListener("load", () => { fallback.hidden = true; }, {once: true});
+    // A transparent logo can be painted a frame before its load event.
+    // Switch the two layers together so the letter never bleeds through.
+    const logo = el("img", {alt: "", class: "team-chat-logo", hidden: true});
+    const showLogo = () => { fallback.hidden = true; logo.hidden = false; };
+    logo.addEventListener("load", showLogo, {once: true});
     logo.addEventListener("error", () => { logo.remove(); fallback.hidden = false; }, {once: true});
     logo.src = icon;
+    if (logo.complete && logo.naturalWidth) showLogo();
     avatar.append(logo);
   }
   return avatar;
@@ -2515,15 +2526,27 @@ function placeComposerSettings() {
 $("#composer-options").addEventListener("toggle", placeComposerSettings);
 window.addEventListener("resize", placeComposerSettings);
 $("#roundtable-view").addEventListener("scroll", placeComposerSettings, {passive: true});
-let composerWidth;
-new ResizeObserver(([entry]) => {
-  if (entry.contentRect.width !== composerWidth) {
-    composerWidth = entry.contentRect.width;
-    resizeComposer();
-  }
-  placeComposerSettings();
-  modePicker.place();
-}).observe($("#composer"));
+let composerWidth, modeWidth, composerFrame = null;
+const composerObserver = new ResizeObserver(() => {
+  // Changing the input height also resizes the composer. Do the layout
+  // outside the observer and combine notifications from the same frame.
+  if (composerFrame !== null) return;
+  composerFrame = requestAnimationFrame(() => {
+    composerFrame = null;
+    const width = $("#composer").clientWidth;
+    const button = $("#discussion-mode").offsetWidth;
+    if (width !== composerWidth || button !== modeWidth) {
+      composerWidth = width;
+      modeWidth = button;
+      resizeComposer();
+    }
+    placeComposerSettings();
+    modePicker.place();
+  });
+});
+composerObserver.observe($("#composer"));
+// Auto and Thinking leave different amounts of room for a one-line draft.
+composerObserver.observe($("#discussion-mode"));
 $("#open-model-settings")?.addEventListener("click", () => {
   if ($("#composer-options")) $("#composer-options").open = false;
   void switchView("models");
