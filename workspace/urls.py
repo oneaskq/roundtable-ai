@@ -10,6 +10,7 @@ urlpatterns = [
     re_path(rf"^projects/(?P<project_id>{UID})/?$", views.project_detail, name="project-detail"),
     re_path(rf"^projects/(?P<project_id>{UID})/export/?$", views.project_export, name="project-export"),
     re_path(r"^conversations/?$", views.conversations, name="conversations"),
+    re_path(r"^conversations/search/?$", views.search_conversations, name="search-conversations"),
     re_path(rf"^conversations/(?P<conversation_id>{UID})/?$", views.conversation_detail, name="conversation-detail"),
     re_path(rf"^messages/(?P<message_id>{UID})/edit/?$", views.edit_message, name="message-edit"),
     re_path(rf"^conversations/(?P<conversation_id>{UID})/acceptance-cases/?$", views.acceptance_cases, name="acceptance-cases"),

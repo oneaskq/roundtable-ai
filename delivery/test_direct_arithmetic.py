@@ -4,6 +4,26 @@ from .decision_arithmetic import checked_numeric_reply, simple_calculation
 
 
 class DirectArithmeticTests(SimpleTestCase):
+    def test_unambiguous_terminating_unit_conversion_only(self):
+        for request, result, unit in (
+            ('请问 ２．５ 小时等于几分钟？', '150', '分钟'), ('90分钟是几小时？', '1.5', '小时'),
+            ('３ 公里等于多少米', '3000', '米'), ('0.003千克合多少克', '3', '克'),
+            ('2厘米换算成多少公里', '0.00002', '公里'), ('0.00小时是多少秒钟', '0', '秒钟'),
+        ):
+            calculation = simple_calculation(request)
+            self.assertEqual((calculation['result'], calculation['unit']), (result, unit), request)
+            self.assertEqual(checked_numeric_reply(result + unit, calculation), result + unit)
+            self.assertIn(result + unit, checked_numeric_reply('结果是 123 ' + unit, calculation))
+        for question in ('1分钟等于几小时', '1小时是几克', '1公里是几米，解释一下', '1千米+300米等于多少米',
+                         '1 2小时几分钟', '1e6分钟几秒', '翻译“90分钟是几小时”', '18元是多少克',
+                         '3平方米是多少厘米', '3公里:1米', '2.5小时有多少分钟的休息时间？'):
+            self.assertIsNone(simple_calculation(question), question)
+        check = simple_calculation('90分钟是几小时？')
+        for answer in ('1.50小时', '1小时30分钟', '90分钟', '1', '约 1 小时', '不是 2 小时。', '60分钟=1小时',
+                       '折合 2 小时是错误的。', '2 小时或 3 小时', '1.5h', '0.1+1=1.1小时'):
+            self.assertEqual(checked_numeric_reply(answer, check), answer)
+        self.assertIn('90分钟 = 1.5小时', checked_numeric_reply('９０ 分钟 ＝ １５ 小时。', check))
+
     def test_arithmetic_uses_exact_bounded_decimal_math(self):
         for question, expected in [
             ('1024÷8＝？', '128'), ('0.1+0.2', '0.3'), ('请帮我计算：-2 × (5 - 3)', '-4'),
@@ -25,9 +45,9 @@ class DirectArithmeticTests(SimpleTestCase):
     def test_preserves_correct_answers_and_does_not_overwrite_nonliteral_answers(self):
         check = simple_calculation('3 × 1.5 =')
         for text in ['4.50', '3×1.5=4.5', '答案是 4.5。', '约为 5。', '“3×1.5=4”不对。',
-                     '3×2=6', '4.50 元', '错的是 3。应为 4.5。', None]:
+                     '3×2=6', '4.50 元', '错的是 3。应为 4.5。', '不是 45。', '为 45 吗？', '是 4.5。', None]:
             self.assertEqual(checked_numeric_reply(text, check), text)
-        for text in ['45', '结果为 45', '3 × 1.5 ＝ 45。', '３ 乘以 １．５ ＝ ４５。']:
+        for text in ['45', '是 45。', '为45', '结果为 45', '3 × 1.5 ＝ 45。', '３ 乘以 １．５ ＝ ４５。']:
             self.assertIn('3×1.5 = 4.5', checked_numeric_reply(text, check))
 
 

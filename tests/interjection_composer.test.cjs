@@ -5,6 +5,7 @@ const test = require('node:test');
 const vm = require('node:vm');
 
 const script = fs.readFileSync(path.join(__dirname, '../static/app.js'), 'utf8');
+const draftText = script.slice(script.indexOf('function composerText()'), script.indexOf('const composerDrafts ='));
 const getRun = script.slice(script.indexOf('function interjectionRun('), script.indexOf('function renderInterjectionControls('));
 const controls = script.slice(script.indexOf('function renderInterjectionControls('),
   script.indexOf('$("#message-input").addEventListener("input"', script.indexOf('function renderInterjectionControls(')));
@@ -33,7 +34,7 @@ function setup(store = new Map()) {
   });
   ctx.window = {};
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../static/text-limits.js'), 'utf8'), ctx);
-  vm.runInContext(getRun + send + clarify + lookupWait + monitor, ctx);
+  vm.runInContext(draftText + getRun + send + clarify + lookupWait + monitor, ctx);
   return {ctx, run, input, state, target, calls, ack: () => finish({accepted: true})};
 }
 

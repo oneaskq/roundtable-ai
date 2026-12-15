@@ -4,7 +4,7 @@ from pathlib import Path
 
 from django.test import SimpleTestCase
 
-from .answer_charts import answer_view
+from .answer_charts import answer_view, redraw_reference, redraw_warning, verified_parts
 from .decision_synthesis import _summary_details
 
 EXAMPLES = json.loads((Path(__file__).resolve().parents[1] / 'tests/fixtures/answer_charts.json').read_text('utf8'))
@@ -15,6 +15,73 @@ def answer_chart(text, request, choice=None):
 
 
 class AnswerChartTests(SimpleTestCase):
+    def test_verified_parts_only_use_an_exact_self_contained_list_in_this_turn(self):
+        for question in ('甲0.1元，乙0.2元，各占多少？', '@Kimi 算占比，甲：0.1元，乙：0.2元',
+                         '看看本月生活开支的构成。\n甲：0.1元\n乙：0.2元'):
+            self.assertEqual(verified_parts(question), {'unit':'元','total':'0.3','items':[
+                {'label':'甲','value':'0.1','percent':'33.3%'}, {'label':'乙','value':'0.2','percent':'66.7%'}
+            ]}, question)
+        tiny = verified_parts('看看占比，备料0.00001克，主料999999999999.99999克')
+        self.assertEqual([r['percent'] for r in tiny['items']], ['<0.1%','>99.9%'])
+        for question in ('乙20元，甲10人，各占多少？','售价10元，单价20元，算占比','房租1000元，交通未知，算占比',
+                         '甲2人，乙2人，甲1人，算占比','多选统计，甲1人，乙2人，画饼图','套餐甲3元，套餐乙6元，画饼图',
+                         '看看占比。甲1元，乙2元。哪种合适？','两个月前甲1元，乙3元，能不能省钱？',
+                         '周一1人，周二2人，画饼图','只用文字，甲3人，乙4人，各占多少','甲0人，乙2人，算占比'):
+            self.assertIsNone(verified_parts(question), question)
+        self.assertEqual(answer_view('甲：10元，乙：30元','甲10元，乙30元，丙未知，画饼图','share'),{})
+        self.assertEqual(answer_view('甲完成率：40%，乙完成率：60%','各自占比','share'), {})
+
+    def test_share_has_only_original_values_and_never_replaces_a_direct_request_for_plain_output(self):
+        answer = ('房租占了一半，餐饮排第二。这四项合起来是 3,600 元。\n\n'
+                  '房租：1800元\n餐饮：1080元\n交通：450元\n日用品：270元\n\n'
+                  '房租和餐饮合计 2,880 元，占这四项的 80%。')
+        request = '看看本月生活开支的构成。房租1800元，餐饮1080元，交通450元，日用品270元。'
+        for choice in ('share', None):
+            chart = answer_chart(answer, request, choice)
+            self.assertEqual(chart['kind'], 'share')
+            self.assertEqual(chart['unit'], '元')
+            self.assertEqual(chart['excerpt'], answer.split('\n\n')[1])
+            self.assertEqual(chart['rows'][-1], {'label': '日用品', 'value': '270'})
+        self.assertEqual(answer_view(answer, request, 'none'), {})
+        for suffix in ['只要文字', '不要图表', '用表格列出', '只给原文']:
+            self.assertEqual(answer_view(answer, request+suffix, 'share'), {})
+        self.assertIn('number_warning', answer_view(answer.replace('450元', '480元'), request, 'share'))
+        self.assertEqual(answer_view(answer.replace('3,600', '3,601'), request, 'share'), {})
+        self.assertEqual(answer_view(answer.replace('日用品：270元', ''), request, 'share'), {})
+        self.assertEqual(answer_view(answer+'\n\n其他：未计入', request, 'share'), {})
+
+    def test_share_percentages_must_already_sum_to_one_hundred(self):
+        text = '早班：37.50%，晚班：25.25%，中班：37.25%。'
+        self.assertEqual(answer_chart(text, '三班所占比例', 'share')['unit'], '%')
+        for bad in ('37.24%', '37.26%', '37.25人', '超出范围'):
+            self.assertEqual(answer_view(text.replace('37.25%', bad), '各班占比', 'share'), {})
+        table = '| 分类 | 份额（%） |\n|---|---|\n| 线下 | 80 |\n| 线上 | 20 |'
+        chart = answer_chart(table, '看看各渠道的构成', 'share')
+        self.assertEqual((chart['kind'],chart['title'],chart['unit']), ('share','份额','%'))
+
+    def test_no_share_for_alternatives_overlaps_scores_periods_or_changing_units(self):
+        for text in ['方案甲：50元，方案乙：60元','套餐甲：30元，套餐乙：45元',
+                     '甲：10分，乙：90分', '甲：10元/月，乙：30元/月', '甲：20元，乙：10分钟',
+                     '甲：0人，乙：10人', '甲：10人，甲：5人', '甲：10人，合计：25人，乙：15人',
+                     '甲：10人，其中：5人', '甲：50%，乙：50%。多选题。', '周一：30人，周二：40人',
+                     '答对率：90%，通过率：10%', '1月：10人，5月：60人', '甲：20人，乙：10人。总计 40 人。',
+                     '\n'.join(f'第{i}组：10人' for i in range(7))]:
+            self.assertEqual(answer_view(text,'帮我看占比','share'), {}, text)
+        self.assertEqual(answer_view('甲：10元，乙：20元', '哪家更便宜', 'share'), {})
+        self.assertEqual(answer_view('甲：10人，乙：20人', '甲有10人，乙花20元，问占比', 'share'), {})
+        self.assertEqual(answer_view('先选一份。\n\n甲：10人，乙：20人\n\n丙：25人，丁：15人',
+                                     '帮我看占比', 'share'), {})
+
+    def test_share_redraw_of_existing_data_checks_the_previous_values(self):
+        original = '散文60本，小说40本。'
+        history = [{'role':'user', 'content':original}, {'role':'assistant', 'content':'共100本。'},
+                   {'role':'user', 'content':'换成环形图。'}]
+        reference = redraw_reference(history)
+        self.assertEqual(reference, (original, '你上一条消息'))
+        for text in ('散文：60本，小说：50本。','散文：60本，漫画：40本。','散文：60份，小说：40份。'):
+            self.assertTrue(redraw_warning(answer_chart(text, '换成环形图', 'share'), reference))
+        self.assertFalse(redraw_warning(answer_chart('散文：60本，小说：40本。', '换成环形图','share'), reference))
+
     def test_study_schedule_from_a_saved_prose_answer(self):
         example = EXAMPLES['schedule']
         answer = example['reply']
@@ -136,6 +203,49 @@ class AnswerChartTests(SimpleTestCase):
         self.assertEqual(view['rows'][1]['rest'], True)
         self.assertIsNone(answer_chart(table.replace('09:10–10', '09:05–10'), '安排学习任务'))
 
+    def test_schedule_table_validates_the_whole_row_before_charting(self):
+        table = ('| 时间段 | 任务 | 时长 |\n| :--- | --- | ---: |\n'
+                 '| **14:00–14:30** | 背单词 | 30 分钟 |\n| 14:30–14:40 | 休息 | 10分 |\n'
+                 '| 14:40–15:40 | 复习语法 | 1小时 |')
+        chart = answer_chart('按以下顺序复习。\n\n' + table + '\n\n有空再回顾。', '帮我排日程', 'timeline')
+        self.assertEqual((chart['kind'], chart['excerpt']), ('timeline', table))
+        self.assertEqual([(row['label'], row['end']-row['start'], row['rest']) for row in chart['rows']],
+                         [('背单词',30,False),('休息',10,True),('复习语法',60,False)])
+        self.assertIsNone(answer_chart(table, '只要表格'))
+        self.assertIsNone(answer_chart(table, '帮我安排一下', 'none'))
+        self.assertIsNone(answer_chart(table, '帮我安排一下', 'bars'))
+        conflict = answer_view(table.replace('10分', '15分钟'), '排个复习计划')
+        self.assertNotIn('answer_chart', conflict)
+        self.assertIn('10 分钟', conflict['schedule_warning'])
+        self.assertIn('15 分钟', conflict['schedule_warning'])
+        for old, new in [('时长', '建议'), ('时长', '时长（小时）'), ('时长', '任务'), ('时长', '任务备注'),
+                         ('10分', '10'), ('10分', ''), ('10分', '10 或 15 分钟'), ('10分', '约10分'),
+                         ('10分', '10分|另一项'), ('复习语法', '复习语法，提交作业'), ('休息', '休息（5分）'),
+                         ('背单词', '背单词|重点'), ('14:40–15:40','14:50–15:50')]:
+            with self.subTest(new=new):
+                self.assertIsNone(answer_chart(table.replace(old, new), '请排计划', 'timeline'))
+
+    def test_distinct_start_and_end_columns_include_all_tasks_without_guessing_units(self):
+        table = ('内容 | 开始时间 | 结束时间 | 用时（分钟）\n---|---|---|---\n'
+                 '阅读 | 9:00 | 9:30 | 30\n休息 | 9:30 | 9:40 | 10\n精读 | 9:40 | 11:10 | 90')
+        short = '\n'.join(line.rsplit('|',1)[0].rstrip() for line in table.splitlines())
+        for data in (table, short, table.replace('90', '90分钟')):
+            with self.subTest(data=data):
+                chart = answer_chart(data, '制定学习计划')
+                self.assertEqual(chart['excerpt'], data)
+                self.assertEqual([(r['start'],r['end']) for r in chart['rows']],[(540,570),(570,580),(580,670)])
+        for data in (table.replace('内容','班级'), table.replace('结束时间', '开始时间'), table.replace('9:00','09:61'),
+                     table.replace('9:30 | 9:40','9:30 | 次日9:40'), '跨夜安排\n' + table,
+                     table.replace('90','1.5小时'), table.replace('90','90%'), table.replace('阅读','')):
+            with self.subTest(data=data):
+                self.assertIsNone(answer_chart(data, '帮我排计划', 'timeline'))
+
+    def test_schedule_table_never_hides_the_end_of_a_label(self):
+        table = '时间 | 事项\n---|---\n08:00–09:00 | 阅读\n09:00–09:10 | 休息\n09:10–10:00 | 写作，别忘了交稿'
+        self.assertEqual(answer_view(table, '安排学习任务'), {})
+        amounts = '项目 | 时间\n---|---\n阅读 | 45分钟\n口语 | 30分钟\n写作 | 20分钟'
+        self.assertEqual(answer_chart(amounts, '对比三项用时')['kind'], 'bars')
+
     def test_compare_the_exact_options_only_for_a_decision(self):
         options = [dict(name='甲', tradeoffs='更快，费用更高。', conditions='报价仍待核实。'),
                    dict(name='乙', tradeoffs='更便宜，但要等。')]
@@ -175,6 +285,63 @@ class AnswerChartTests(SimpleTestCase):
         self.assertIn('answer_chart', answer_view(sample['reply'], original, 'bars', latest='改为159元/月'))
         trend = EXAMPLES['trend']
         self.assertIn('number_warning', answer_view(trend['reply'], '请画折线图。' + trend['reply'].replace('141人','142人'), 'trend'))
+
+    def test_followup_uses_only_the_last_authorized_numeric_source(self):
+        source = '基础版：99元/月，标准版：169元/月，进阶版：229元/月'
+        reply = EXAMPLES['fees']['reply']
+        chart = answer_chart(reply, '画图', 'bars')
+        history = [{'role':'user','content':'@Kimi ' + source}, {'role':'assistant','content':'Kimi：' + reply},
+                   {'role':'user','content':'请把上面的数据画成柱状图。'}]
+        def check():
+            return redraw_warning(chart, redraw_reference(history))
+        self.assertRegex(check(), '你上一条消息.*169 元/月.*159 元/月')
+        for change in ('画个图看看', '原数据别改，帮我画一张折线图', '画成图我看看', '折线图吧',
+                       '能不能把刚刚的结果可视化一下', '这个表格我想改成条形图', '用条形图试试',
+                       '换成横向柱状图', '这个能画成柱状图吗'):
+            history[-1]['content'] = change
+            self.assertRegex(check(), '你上一条消息.*169 元/月.*159 元/月')
+        self.assertFalse(answer_view(reply, '直接列成表就行', 'bars'))
+        for previous in (source.replace('169','159.00'), source.replace('元/月','元/年'),
+                         '算出优惠后的价格。' + source, source.replace('标准版','增强版')):
+            history[0]['content'] = previous
+            self.assertEqual(check(), '', previous)
+        history[0]['content'] = '列出月费。'
+        history[1]['content'] = 'Kimi：' + source
+        self.assertRegex(check(), '上一条回答.*169 元/月.*159 元/月')
+        for context in ([], history[-1:], history[-2:], [history[0], history[0], history[-1]]):
+            self.assertIsNone(redraw_reference(context))
+        for latest in ('假设全部打八折再画柱状图', '请把上面的数据画成图，然后换算成美元。',
+                       '换个话题，给我画一张图。','翻译“请画图”', '表里的数已经改了，标准版改为159元/月'):
+            history[-1]['content'] = latest
+            self.assertIsNone(redraw_reference(history), latest)
+
+    def test_new_display_preference_beats_a_model_visual_even_in_followups(self):
+        reply = EXAMPLES['trend']['reply']
+        for latest in ('还是文字说吧', '这次只要文字就行', '表格不要了，就用文字', '用表格展示一下',
+                       '文字就行，不用做文件', '图表就不用了，原文给我看看', '帮我换成表格看看',
+                       '把这些做成表格', 'Can you put that in a table?', '给我个表格就行'):
+            self.assertEqual(answer_view(reply, latest, 'trend'), {}, latest)
+        for latest in ('请画图，不要用文字', '把上面的数据画成图。', '用表格里的数字做折线图'):
+            self.assertIn('answer_chart', answer_view(reply, latest, 'trend'), latest)
+
+    def test_explicit_table_does_not_become_a_chart_or_override_another_request(self):
+        from .decision_team_engine import _prepare_request
+        from .answer_charts import table_output_requested
+        table = '|月份|成交额（万元）|\n|:---|---:|\n|1月|40.5|\n|2月|43.0|\n|3月|52|'
+        for request in ('@Kimi 用表格比较四处自习地点，列出骑行时间和费用。', '用表格的形式列出费用',
+                        '只给我一张对照表', '把这些整理成表格', '用 Markdown 表格列出月度数据', 'Put this in a table'):
+            packet = {'conversation': [dict(role='user', content=request)], 'member': 'Kimi'}
+            reply, _, _ = _prepare_request('quick_p2', '答疑', None, packet, '')
+            prompt = reply.options['system_instruction']
+            self.assertIn('Markdown 表格', prompt, request)
+            self.assertNotIn('visual', prompt, request)
+            self.assertEqual(answer_view(table, request, 'trend'), {}, request)
+        for request in ('如何用表格比较两份文件', '请不要用表格', '“请用表格比较”是什么意思',
+                        '帮我翻译：用表格做笔记', '用表格里的数字做折线图', '用表格中的数字求和',
+                        '用表格的第二行作答', '用表格比较后再画趋势图', '给我表格，最后只输出 JSON',
+                        'Do not put these in a table', '用表格比较，只给文字', '直接写一封感谢信'):
+            self.assertFalse(table_output_requested(request), request)
+        self.assertIn('answer_chart', answer_view(table, '用表格比较', 'trend', latest='画成折线图'))
 
     def test_chart_instructions_reach_the_writer_without_changing_simple_or_strict_replies(self):
         from .decision_team_engine import _prepare_request

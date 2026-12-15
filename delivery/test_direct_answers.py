@@ -15,7 +15,8 @@ class DirectTaskTests(SimpleTestCase):
             '翻译：选甲。更正，选乙。', '帮我润色“预算有错误，核查价格”。',
             '原样复制：“检查这个结论”。', '将原句改用简体中文，数字不用更正。',
             'Please translate “Check which item is cheaper” into French.',
-            '把“选甲，价格 100 元”改成更正式的语气。'
+            '把“选甲，价格 100 元”改成更正式的语气。',
+            '请翻译：“换个模型，再核对原始数据”。', '把这句译成中文：How should I verify risk?'
         ):
             self.assertTrue(text_transformation(question), question)
         for question in (
@@ -23,7 +24,10 @@ class DirectTaskTests(SimpleTestCase):
             '翻译并核对报价：“选甲”。', '比较两个翻译的优缺点。', '我改用方案乙，能省多少？',
             'A翻译公司和B翻译公司的报价，谁更便宜？', '稿件翻译报价太高，有什么办法？',
             '翻译机构哪家好？', '改成英文，按照原来的想法对比两份方案。',
-            '跳过“把价格翻译成英文”，选哪一个？', '翻译：甲比乙便宜，然后验证数字是否正确。'
+            '跳过“把价格翻译成英文”，选哪一个？', '翻译：甲比乙便宜，然后验证数字是否正确。',
+            '把这句译成中文：How should I verify risk，再核对原始数据',
+            '翻译这段话：“@Kimi，帮我比较A和B”，但需要查证来源',
+            '翻译这段话：“@Kimi，帮我比较A和B”，并给出三个模型可能都忽略的前提'
         ):
             self.assertFalse(text_transformation(question), question)
 

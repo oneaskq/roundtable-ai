@@ -59,6 +59,27 @@
     const flush = () => { if (plain) { parent.append(document.createTextNode(plain)); plain = ""; } };
     while (index < text.length) {
       const char = text[index];
+      if ((char === "\\" || char === "$") && window.RoundtableMath) {
+        if (char === "\\" && text[index+1] === "$") {
+          plain += "$"; index += 2; continue;
+        }
+        const part = window.RoundtableMath.token(text, index);
+        if (part) {
+          flush();
+          const formula = window.RoundtableMath.formula(part);
+          index = part.next;
+          const suffix = !part.display && text.slice(index,index+4).match(/^[，。、；：！？）》】」』”’]+/u)?.[0];
+          if (suffix) {
+            // Punctuation must not wrap to a line by itself after an equation.
+            const group = node("span","formula-phrase");
+            group.append(formula, document.createTextNode(suffix));
+            parent.append(group);
+            index += suffix.length;
+          } else parent.append(formula);
+          continue;
+        }
+        if (char === "\\" && /[\[(]/u.test(text[index+1] || "")) { plain += char; index++; continue; }
+      }
       if (char === "\\" && /[\\`*_[\]{}()#+.!>~|-]/.test(text[index + 1] || "")) {
         plain += text[index + 1]; index += 2; continue;
       }
@@ -152,29 +173,27 @@
       clearTimeout(resetTimer);
       try {
         if (!navigator.clipboard?.writeText) throw new Error("Clipboard unavailable");
-        await navigator.clipboard.writeText(source);
+        await navigator.clipboard.writeText(typeof source === "function" ? source() : source);
         copy.textContent = "已复制";
-      } catch { copy.textContent = "复制失败，请选中文本"; }
+        copy.setAttribute("data-copied", "yes");
+      } catch {
+        copy.textContent = className === "message-code-copy" ? "请手动复制" : "复制失败，请选中文本";
+        copy.setAttribute("data-copied", "no");
+      }
       finally {
         copy.disabled = false;
-        resetTimer = setTimeout(() => { copy.textContent = label; }, 3000);
+        resetTimer = setTimeout(() => { copy.textContent = label; copy.removeAttribute("data-copied"); }, 3000);
       }
     });
     return copy;
   }
 
   function codeBlock(source, language, copyLabel = "复制代码") {
-    const block = node("section", "message-code-block");
-    const header = node("div", "message-code-header");
-    const copy = copyButton(source, copyLabel, "message-code-copy");
-    const label = language.trim().split(/\s+/)[0].slice(0, 40) || "代码";
-    header.append(node("span", "message-code-language", label), copy);
+    if (window.RoundtableCode) return window.RoundtableCode.render(source, language, copyLabel, copyButton);
     const pre = node("pre");
-    pre.setAttribute("tabindex", "0");
-    pre.setAttribute("aria-label", `${label}代码`);
+    pre.className = "message-plain-code";
     pre.append(node("code", "", source));
-    block.append(header, pre);
-    return block;
+    return pre;
   }
 
   const fence = (line) => line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
@@ -195,6 +214,10 @@
     const cells = [];
     let current = "";
     for (let i = 0; i < trimmed.length; i++) {
+      if ((trimmed[i] === "$" || trimmed[i] === "\\") && window.RoundtableMath) {
+        const math = window.RoundtableMath.token(trimmed, i);
+        if (math) { current += math.source; i = math.next-1; continue; }
+      }
       if (trimmed[i] === "\\" && trimmed[i + 1] === "|") {
         current += "|"; i++; continue;
       }
@@ -233,7 +256,8 @@
     return {headers, aligns};
   }
 
-  const startsBlock = (line, nextLine = "") => !line.trim() || fence(line) || heading(line) || rule(line) || listItem(line) || quote(line) || Boolean(tableStart(line, nextLine));
+  const startsBlock = (line, nextLine = "") => !line.trim() || fence(line) || heading(line) || rule(line) || listItem(line) || quote(line) ||
+    /^ {0,3}(?:\$\$|\\\[)/u.test(line) || Boolean(tableStart(line, nextLine));
 
   function evidenceIndex(decision) {
     const evidence = new Map();
@@ -310,6 +334,14 @@
         result.append(codeBlock(lines.slice(index + 1, end).join("\n"), opening[2]));
         index = end < lines.length ? end + 1 : end; continue;
       }
+      const formula = window.RoundtableMath?.block(lines, index);
+      if (formula) {
+        const paragraph = node("p","message-equation");
+        paragraph.append(window.RoundtableMath.formula(formula, copyButton));
+        result.append(paragraph);
+        index = formula.after;
+        continue;
+      }
       const title = heading(line);
       if (title) {
         section = title[1] === "##" ? title[2] : "";
@@ -326,6 +358,7 @@
       }
       const table = tableStart(line, lines[index + 1]);
       if (table) {
+        const start = index, overflow = [];
         index += 2;
         const rows = [];
         while (index < lines.length && rows.length < 500) {
@@ -334,11 +367,19 @@
               (!rowLine.trimStart().startsWith("|") && listItem(rowLine))) break;
           const parsed = splitTableRow(rowLine);
           if (!parsed) break;
+          // GFM drops excess columns. Preserve non-empty data that would
+          // otherwise be invisible both in the table and on the clipboard.
+          if (parsed.slice(table.headers.length).some(Boolean)) {
+            overflow.push("第 " + (rows.length + 1) + " 行原文\n" + rowLine);
+          }
           rows.push(parsed);
           index++;
         }
         const wrap = node("div", "message-table-wrap");
         const tableEl = node("table", "message-table");
+        wrap.setAttribute("tabindex", "0");
+        wrap.setAttribute("role", "region");
+        wrap.setAttribute("aria-label", "表格内容，可横向滚动");
         const thead = node("thead");
         const headRow = node("tr");
         table.headers.forEach((cell, col) => {
@@ -356,6 +397,10 @@
             for (let col = 0; col < table.aligns.length; col++) {
               const td = node("td", table.aligns[col] ? `align-${table.aligns[col]}` : "");
               appendInline(td, row[col] ?? "");
+              if ((col === 0 && td.textContent.length <= 6) ||
+                  /^\d{1,2}[:：]\d\d\s*[-~～–—至]\s*\d{1,2}[:：]\d\d$/u.test(td.textContent)) {
+                td.setAttribute("data-compact", "");
+              }
               tr.append(td);
             }
             tbody.append(tr);
@@ -363,7 +408,29 @@
           tableEl.append(tbody);
         }
         wrap.append(tableEl);
-        result.append(wrap);
+        const block = node("div", "message-grid");
+        if (overflow.length) {
+          const warning = node("details", "table-mismatch");
+          warning.open = true;
+          const original = node("pre", "", overflow.join("\n\n"));
+          original.setAttribute("tabindex", "0");
+          original.setAttribute("role", "region");
+          original.setAttribute("aria-label", "列数不匹配的原文");
+          warning.append(node("summary", "", "有 " + overflow.length + " 行超出表头列数，请核对原文"), original);
+          block.append(warning);
+        }
+        block.append(wrap);
+        if (window.RoundtableCharts?.tableTools) {
+          if (overflow.length) {
+            block.append(copyButton(lines.slice(start,index).join("\n"), "复制表格原文", "chart-copy"));
+          } else {
+            // Retain the exact Markdown for a header + one-row quotation.
+            // Never build a quote from rendered labels or padded empty cells.
+            const complete = table.headers.every(Boolean) && rows.every(row=>row.length===table.headers.length);
+            window.RoundtableCharts.tableTools(block, tableEl, copyButton, complete ? lines.slice(start,index) : null);
+          }
+        }
+        result.append(block);
         continue;
       }
       const first = listItem(line);
@@ -697,7 +764,7 @@
     while (walker.nextNode()) {
       const text = walker.currentNode;
       if (!/[\[【]s\d/i.test(text.data) ||
-          text.parentElement?.closest("code, pre, button, a, blockquote, details, .sendable-draft")) continue;
+          text.parentElement?.closest("code, pre, button, a, blockquote, details, .sendable-draft, .message-formula")) continue;
       rows.push(text);
     }
     for (const row of rows) {
@@ -784,7 +851,7 @@
       const recommendation = decision?.summary?.recommendation;
       const formatAnswer = value => {
         const plain = part => blocks(part.split("\n"), 0, references);
-        return (!draft && chart && window.RoundtableCharts?.render(value, chart, plain, key)) || plain(value);
+        return (!draft && chart && window.RoundtableCharts?.render(value, chart, plain, key, copyButton)) || plain(value);
       };
       if (typeof recommendation === "string" && recommendation.trim()) {
         const advice = recommendation.replace(/\r\n?/g, "\n").trim();
@@ -807,7 +874,7 @@
           if (draft) result.append(draftCard(draft, decision.draft_from));
           else if (decision.short_delivery) result.append(copyButton(advice, "复制结论", "sendable-copy"));
           if (!draft && !decision.short_delivery && decision.option_comparison) {
-            const comparison = window.RoundtableCharts?.comparison?.(decision, remainder);
+            const comparison = window.RoundtableCharts?.comparison?.(decision, remainder, copyButton);
             if (comparison) result.append(comparison);
           }
           const cited = [];

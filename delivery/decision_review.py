@@ -412,7 +412,7 @@ def guard_metric_wording(value, packet):
                 record[field] = revised
                 changed = True
     check(value, ('recommendation', 'stance_reason', 'user_reply', 'reply', 'conditions', 'next_steps'))
-    if 'analyses' in packet and not packet.get('answer_for_review') and not packet.get('followup_report'):
+    if 'analyses' in packet and not any(packet.get(k) for k in ('answer_for_review', 'followup_report', 'quoted_answer')):
         notice = _metric_notice(value.get('recommendation'), user_words, sources)
         if notice:
             value['recommendation'] = notice + '\n\n' + value['recommendation']

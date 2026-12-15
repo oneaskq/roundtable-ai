@@ -72,7 +72,7 @@
     button.addEventListener("click", () => {
       dialog.querySelector('[value="original"]').checked = true;
       rest.value = "10";
-      choose(false);
+      choose(button.dataset.example === "study");
       showResult();
       use.hidden = !canUse();
       // The browser restores the previously focused node when closing.

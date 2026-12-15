@@ -1,6 +1,88 @@
 const {test} = require("node:test");
 const assert = require("node:assert/strict");
-const {members, isolatedPage, launch} = require("./isolated.cjs");
+const {members, origin, isolatedPage, launch} = require("./isolated.cjs");
+
+test("memory search reaches an unrendered note, exposes the exact passage and keeps conflicting edits open",async t=>{
+  const browser = await launch(), errors = [];
+  t.after(async () => { await browser.close(); assert.deepEqual(errors,[]); });
+  const text = "读书计划\n" + "学完做个记录。".repeat(460) + "🌱周末读书会";
+  const memories = Array.from({length:30}, (_,i) => ({id:"m"+i, content:i===28 ? text : "学习安排 "+i,
+    source:"manual", updated_at:"2026-03-02T08:30:00Z"}));
+  const responses = new Map([["/api/memories",{enabled:true,memories}]]);
+  const page = await isolatedPage(browser,errors,true,members,{responses});
+  await page.locator("#menu-toggle").click();
+  await page.locator(".account-settings summary").click();
+  await page.locator("button[data-view=memories]").click();
+  const rows = page.locator(".memory-list li"), more = page.locator(".memory-more");
+  const search = page.getByRole("searchbox",{name:"搜索记忆"});
+  await more.waitFor();
+  assert.equal(await rows.count(),24);
+  await search.fill("周末读书会");
+  assert.equal(await rows.count(),1);
+  assert.ok(await more.isHidden());
+  const hit = rows.locator("mark");
+  const pos = await hit.boundingBox();
+  assert.ok(pos && pos.y > 0 && pos.y + pos.height <= 844,JSON.stringify(pos));
+  assert.equal(await hit.innerText(),"周末读书会");
+  assert.match(await rows.innerText(),/🌱周末读书会/);
+  await rows.getByRole("button",{name:"展开全文"}).click();
+  assert.equal(await rows.locator(".memory-text").textContent(),text);
+  await rows.getByRole("button",{name:"收起"}).click();
+  await search.fill("");
+  await more.click();
+  assert.equal(await rows.count(),30);
+  assert.ok(await more.isHidden());
+  await search.fill("周末读书会");
+  let attempted;
+  await page.route(origin+"/api/memories/m28",route=>{
+    attempted=route.request().postDataJSON();
+    memories[28] = {...memories[28], content:"周末读书会已改到下午", updated_at:"2026-03-03T08:30:00Z"};
+    return route.fulfill({status:409,json:{error:"这条记忆已更新。请保留你的修改，关闭后重新核对。"}});
+  });
+  await rows.getByRole("button",{name:"修改记忆"}).click();
+  const field = page.locator("#dialog-fields [name=content]");
+  await field.fill("我在手机上编辑的内容");
+  await page.locator("#dialog-submit").click();
+  await page.locator("#dialog-error").waitFor();
+  assert.equal(attempted.previous_updated_at,"2026-03-02T08:30:00Z");
+  assert.equal(await field.inputValue(),"我在手机上编辑的内容");
+  await page.locator("#dialog-close").click();
+  assert.equal(await rows.locator(".memory-text").textContent(),"周末读书会已改到下午");
+});
+
+test("the two scope switches stay aligned and preserve independent memory choices", async t => {
+  const browser = await launch(), errors = [];
+  t.after(async () => {await browser.close(); assert.deepEqual(errors,[]);});
+  const page = await isolatedPage(browser,errors,true);
+  await page.setViewportSize({width:320,height:650});
+  await page.locator("#composer-options > summary").tap();
+  const scope = page.getByRole("switch",{name:"仅用本次对话和所选资料"});
+  const memory = page.getByRole("switch",{name:"暂停个人记忆"});
+  for (const control of [scope,memory]) {
+    const fits = await control.evaluate(input => {
+      const text = input.parentElement.querySelector("span").getBoundingClientRect();
+      const toggle = input.getBoundingClientRect();
+      return text.right <= toggle.left && toggle.right <= innerWidth && toggle.bottom <= innerHeight &&
+        Math.abs((text.top+text.bottom)-(toggle.top+toggle.bottom)) < 4;
+    });
+    assert.ok(fits);
+  }
+  await scope.tap();
+  assert.ok(await memory.isDisabled());
+  assert.ok(await memory.isChecked());
+  await scope.tap();
+  assert.equal(await memory.isChecked(),false);
+  await memory.tap();
+  await scope.tap();
+  await scope.tap();
+  assert.equal(await memory.isChecked(),true);
+  assert.equal(await memory.isEnabled(),true);
+  assert.equal(await scope.isChecked(),false);
+  await page.keyboard.press("Escape");
+  await page.locator("#message-input").fill("比较两个方案");
+  await page.locator("#send-message").tap();
+  assert.match(await page.locator("#consent-privacy").innerText(), /自动检索.*暂停读取和学习/);
+});
 
 test("a review survives model setup in this view only, never submitting or saving pasted text", async t => {
   const browser = await launch();
@@ -50,7 +132,8 @@ test("the local example changes with the schedule and works before login without
     const page = await isolatedPage(browser, errors, guest, members, {guest});
     const writes = [];
     page.on("request", req => { if (req.method() !== "GET") writes.push(req.url()); });
-    const show = page.locator((guest ? ".auth-example" : ".home-intro") + " button");
+    if (guest) await page.locator("#guest-expand").click();
+    const show = guest ? page.getByRole("button",{name:"实习选择示例"}) : page.locator(".home-intro button");
     const modal = page.locator("#discussion-example");
     await show.click();
     assert.equal(await modal.isVisible(), true);
@@ -71,7 +154,8 @@ test("the local example changes with the schedule and works before login without
     assert.deepEqual(writes, []);
     if (guest) {
       await modal.locator("#example-return").click();
-      assert.ok(await page.locator("#auth-form").isVisible());
+      await page.locator("#guest-collapse").click();
+      assert.ok(await page.locator("#guest-question").isVisible());
     } else {
       await modal.locator('[value="schedule"]').check();
       await modal.locator("#example-use").click();
@@ -105,6 +189,14 @@ test("Auto suggests the new levels in the actual composer without a provider req
     assert.equal(await page.locator("#consent-title").innerText(), "Auto 推荐");
     assert.ok(await page.locator("#consent-history").isHidden());
     assert.equal(await page.locator("#consent-models li").count(), expected.startsWith("Low") ? 1 : 3);
+    const budget = page.locator("#consent-limit");
+    assert.ok(await budget.isVisible());
+    assert.match(await budget.innerText(), expected.startsWith("Low") ? /^调用 1 次$/ : /^最多调用 \d+ 次$/);
+    assert.match(await page.locator("#consent-targets").textContent(), /DeepSeek · deepseek-flash/);
+    if (expected.startsWith("Low")) {
+      assert.equal(await page.locator("#consent-models li").innerText(), "型号 deepseek-flash");
+      assert.doesNotMatch(await page.locator("#consent-targets").textContent(), /Kimi|千问/);
+    }
     assert.match(await page.locator("#consent-privacy").innerText(), expected.startsWith("Low") ? /不联网检索/ : /自动检索/);
     assert.ok(await page.locator("#ai-consent").evaluate(n => n.scrollWidth <= n.clientWidth + 1));
     await page.locator("#ai-consent-cancel").tap();
@@ -163,8 +255,14 @@ test("a saved Low answer opens its real citation on mobile without turning quote
   assert.match(await page.locator("#consent-privacy").innerText(), /不联网检索。暂停/);
   await page.locator("#ai-consent-cancel").click();
   await page.locator("#send-message").click();
+  assert.equal(await current.isChecked(), true);
+  assert.ok(await page.locator("#ai-consent-confirm").isVisible());
+  await page.locator("#ai-consent-cancel").click();
+  await page.locator("#message-input").fill("比较三个新方案。");
+  await page.locator("#send-message").click();
   assert.equal(await current.isChecked(), false);
   await page.locator("#ai-consent-cancel").click();
+  await page.locator("#message-input").fill("比较两个新方案。");
   await page.locator("#messages .review-action").first().click();
   await page.locator("#review-current").check();
   assert.match(await page.locator("#review-scope").innerText(), /不带历史/);
@@ -302,6 +400,48 @@ test("review text stays editable when the hourly budget is exhausted and is neve
   assert.equal(await page.locator("#review-original").inputValue(), "这段文字先留在这里。");
   await page.close();
   assert.deepEqual(errors, []);
+});
+
+test("ordinary typing leaves model controls intact and still responds to draft and mode changes", async t => {
+  const browser = await launch(), errors = [];
+  t.after(async () => {await browser.close(); assert.deepEqual(errors, []);});
+  const page = await isolatedPage(browser, errors, true);
+  const input = page.locator("#message-input"), send = page.locator("#send-message");
+  const mode = page.locator("#discussion-mode"), count = page.locator("#composer-count");
+  await input.fill("这周有哪些计划");
+  await page.evaluate(() => {
+    window.pickerEdits = 0;
+    const watcher = new MutationObserver(entries => { window.pickerEdits += entries.length; });
+    for (const id of ["team-picker", "discussion-mode"]) {
+      watcher.observe(document.getElementById(id), {subtree:true, attributes:true, childList:true, characterData:true});
+    }
+  });
+  await input.press("?");
+  await input.fill("周二下午图书馆读书。\n".repeat(80));
+  await input.press("End");
+  await input.press("a");
+  assert.ok(await input.evaluate(n => n.scrollHeight > n.clientHeight && n.form.classList.contains("is-multiline")));
+  assert.equal(await page.evaluate(() => window.pickerEdits), 0);
+  await input.fill("书".repeat(10800));
+  assert.equal(await count.innerText(), "10,800 / 12,000");
+  await input.fill("导出 CSV 文件");
+  assert.ok(await count.isHidden());
+  assert.ok(await mode.isHidden());
+  await input.fill("问候语");
+  assert.ok(await mode.isVisible());
+  assert.ok(await input.evaluate(n => !n.form.classList.contains("is-multiline") && n.scrollHeight <= n.clientHeight + 1));
+  assert.ok(await send.isEnabled());
+  await input.fill("   ");
+  assert.ok(await send.isDisabled());
+  await input.fill("");
+  assert.ok(await page.locator("#starter-prompts").isVisible());
+  await input.fill("总结上面的观点");
+  await input.press("Enter");
+  await page.locator("#ai-consent").waitFor();
+  await page.locator("#ai-consent-cancel").tap();
+  await input.fill("把上面的观点改成一句话");
+  assert.ok(await send.isEnabled());
+  assert.ok(await page.locator("#ai-consent").isHidden());
 });
 
 test("over-limit drafts survive reload without a partial save, Enter or a clipped emoji", async t => {
@@ -483,7 +623,8 @@ test("study walkthrough recalculates five gaps locally and fills only an empty c
     const page=await isolatedPage(browser,errors,true,members,{guest});
     const writes=[];
     page.on("request",req=>{if(req.method()!=="GET")writes.push(req.url());});
-    const open=page.locator((guest?".auth-example":".home-intro")+" button");
+    if (guest) await page.locator("#guest-expand").click();
+    const open=guest ? page.getByRole("button",{name:"实习选择示例"}) : page.locator(".home-intro button");
     await open.click();
     const modal=page.locator("#discussion-example");
     const study=modal.locator("#example-study");

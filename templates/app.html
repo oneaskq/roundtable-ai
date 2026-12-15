@@ -6,34 +6,42 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
   <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#ffffff">
-  <script src="{% static 'appearance.js' %}?v=1"></script>
+  <script src="{% static 'appearance.js' %}?v=0.38.0"></script>
   <meta name="referrer" content="no-referrer">
   <title>圆桌 · 看清依据，自己判断</title>
-  <link rel="stylesheet" href="{% static 'app.css' %}?v=0.37.0">
-  <link rel="stylesheet" href="{% static 'home.css' %}?v=0.37.0">
-  <link rel="stylesheet" href="{% static 'attachments.css' %}?v=0.37.0">
+  <link rel="stylesheet" href="{% static 'app.css' %}?v=0.38.0">
+  <link rel="stylesheet" href="{% static 'home.css' %}?v=0.38.0">
+  <link rel="stylesheet" href="{% static 'guest-home.css' %}?v=0.38.0">
+  <link rel="stylesheet" href="{% static 'attachments.css' %}?v=0.38.0">
   <link rel="icon" type="image/svg+xml" href="{% static 'favicon.svg' %}?v=3">
-  <link rel="stylesheet" href="{% static 'report-followup.css' %}?v=0.37.0">
-  <script src="{% static 'text-limits.js' %}?v=0.37.0" defer></script>
-  <script src="{% static 'report-followup.js' %}?v=0.37.0" defer></script>
-  <script src="{% static 'report-navigation.js' %}?v=0.37.0" defer></script>
-  <link rel="stylesheet" href="{% static 'answer-charts.css' %}?v=0.37.0">
-  <script src="{% static 'answer-charts.js' %}?v=0.37.0" defer></script>
-  <script src="{% static 'message-format.js' %}?v=0.37.0" defer></script>
-  <script src="{% static 'attachment-files.js' %}?v=0.37.0" defer></script>
-  <script src="{% static 'sources.js' %}?v=0.37.0" defer></script>
-  <link rel="stylesheet" href="{% static 'discussion-status.css' %}?v=0.37.0">
-  <script src="{% static 'discussion-timing.js' %}?v=0.37.0" defer></script>
-  <script src="{% static 'discussion-presentation.js' %}?v=0.37.0" defer></script>
-  <script src="{% static 'delivery-intent.js' %}?v=0.37.0" defer></script>
-  <script src="{% static 'conversation-outline.js' %}?v=1" defer></script>
-  <script src="{% static 'model-settings.js' %}?v=0.37.0" defer></script>
-  <script src="{% static 'composer-drafts.js' %}?v=0.37.0" defer></script>
-  <script src="{% static 'mode-picker.js' %}?v=0.37.0" defer></script>
-  <script src="{% static 'answer-review.js' %}?v=0.37.0" defer></script>
-  <script src="{% static 'decision-journal.js' %}?v=0.35.0" defer></script>
-  <script src="{% static 'discussion-example.js' %}?v=0.37.0" defer></script>
-  <script src="{% static 'app.js' %}?v=0.37.0" defer></script>
+  <link rel="stylesheet" href="{% static 'report-followup.css' %}?v=0.38.0">
+  <script src="{% static 'text-limits.js' %}?v=0.38.0" defer></script>
+  <script src="{% static 'report-followup.js' %}?v=0.38.0" defer></script>
+  <script src="{% static 'report-navigation.js' %}?v=0.38.0" defer></script>
+  <link rel="stylesheet" href="{% static 'answer-charts.css' %}?v=0.38.0">
+  <script src="{% static 'answer-charts.js' %}?v=0.38.0" defer></script>
+  <script src="{% static 'message-math.js' %}?v=0.38.0" defer></script>
+  <script src="{% static 'message-code.js' %}?v=0.38.0" defer></script>
+  <script src="{% static 'message-format.js' %}?v=0.38.0" defer></script>
+  <script src="{% static 'attachment-files.js' %}?v=0.38.0" defer></script>
+  <script src="{% static 'sources.js' %}?v=0.38.0" defer></script>
+  <link rel="stylesheet" href="{% static 'discussion-status.css' %}?v=0.38.0">
+  <script src="{% static 'discussion-timing.js' %}?v=0.38.0" defer></script>
+  <script src="{% static 'discussion-presentation.js' %}?v=0.38.0" defer></script>
+  <script src="{% static 'delivery-intent.js' %}?v=0.38.0" defer></script>
+  <script src="{% static 'conversation-outline.js' %}?v=0.38.0" defer></script>
+  <script src="{% static 'model-settings.js' %}?v=0.38.0" defer></script>
+  <script src="{% static 'composer-drafts.js' %}?v=0.38.0" defer></script>
+  <script src="{% static 'mode-picker.js' %}?v=0.38.0" defer></script>
+  <script src="{% static 'answer-review.js' %}?v=0.38.0" defer></script>
+  <link rel="stylesheet" href="{% static 'answer-tools.css' %}?v=0.38.0">
+  <script src="{% static 'answer-tools.js' %}?v=0.38.0" defer></script>
+  <script src="{% static 'answer-comparison.js' %}?v=0.38.0" defer></script>
+  <script src="{% static 'decision-journal.js' %}?v=0.38.0" defer></script>
+  <script src="{% static 'discussion-example.js' %}?v=0.38.0" defer></script>
+  <script src="{% static 'guest-home.js' %}?v=0.38.0" defer></script>
+  <script src="{% static 'chat-organization.js' %}?v=0.38.0" defer></script>
+  <script src="{% static 'app.js' %}?v=0.38.0" defer></script>
 </head>
 <body>
   <div class="csrf-holder" hidden>{% csrf_token %}</div>
@@ -49,10 +57,15 @@
     </button>
   </template>
   <main id="auth-screen" class="auth-screen"{% if open_trial %} data-open-trial="true"{% endif %} hidden>
+    {% include 'guest_home.html' %}
+    <button type="button" id="guest-back" class="text-button" hidden>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12H4m7-7-7 7 7 7"/></svg>返回提问
+    </button>
     <a class="brand auth-brand" href="/"><span class="roundtable-logo" aria-hidden="true"></span>圆桌 AI</a>
     <section class="auth-panel">
       <div class="auth-card">
         <h1 id="auth-heading">欢迎回来</h1><p id="auth-description" class="muted">继续你的想法与项目。</p>
+        <p id="guest-draft-note" class="form-note" hidden>草稿只保留在此页面。登录后可带入提问框，不会自动发送或上传。</p>
         <div id="auth-tabs" class="segmented" role="group" aria-label="账号操作"><button type="button" id="tab-login" class="active">登录</button><button type="button" id="tab-register">创建账号</button></div>
         <form id="auth-form">
           <label>邮箱<input id="auth-email" name="email" type="email" autocomplete="username" placeholder="you@example.com" maxlength="254" required></label>
@@ -101,23 +114,29 @@
           <button type="button" id="auth-back" class="text-button" hidden>返回登录</button>
         </div>
         <p id="register-note" class="form-note" hidden>{% if open_trial %}注册后可直接使用默认模型，不限次数，无需个人密钥。{% else %}每个账号拥有独立的数据空间。{% endif %}</p>
-        <div class="auth-example">
-          <button type="button" class="example-trigger" aria-controls="discussion-example" aria-haspopup="dialog">
-            <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="8"/><path d="M8 6.7 13 10l-5 3.3Z"/></svg>
-            免登录看一场讨论
-          </button>
-        </div>
         <p class="auth-footnote">圆桌 · {% if local_preview %}本地内测{% elif open_trial %}公开试用{% else %}内测版{% endif %}</p>
       </div>
     </section>
   </main>
 
+  <dialog id="guest-review" aria-labelledby="guest-review-title">
+    <h2 id="guest-review-title">继续刚才的提问？</h2>
+    <p id="guest-target"></p>
+    <textarea id="guest-edit" aria-label="登录前的提问" rows="3" dir="auto" autocomplete="off"></textarea>
+    <div id="guest-review-files"></div>
+    <p role="status" id="guest-merge-note"></p>
+    <div class="guest-review-actions">
+      <button type="button" class="text-button" id="guest-discard">丢弃</button>
+      <button type="button" class="button" id="guest-later" autofocus>稍后</button>
+      <button type="button" class="button primary" id="guest-accept">带入提问框</button>
+    </div>
+  </dialog>
   <div id="app-shell" class="app-shell" hidden>
     <a class="skip-link" href="#main-content">跳到主要内容</a>
     <button id="sidebar-shade" class="sidebar-shade" aria-label="关闭导航" hidden></button>
     <aside id="sidebar" class="sidebar">
       <div class="sidebar-header">
-        <button type="button" class="brand nav-item" data-view="roundtable" aria-label="返回圆桌对话" title="返回圆桌对话"><span class="roundtable-logo" aria-hidden="true"></span></button>
+        <button type="button" class="brand nav-item" data-view="roundtable" aria-label="返回圆桌对话" title="返回圆桌对话">圆桌 AI</button>
         <button type="button" id="sidebar-toggle" class="icon-button" aria-controls="sidebar" aria-label="收起侧边栏" aria-expanded="true" title="收起侧边栏"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg></button>
       </div>
       <nav class="sidebar-actions" aria-label="主导航">
@@ -131,6 +150,10 @@
           <summary>项目<svg class="chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></summary>
           <button id="new-project" type="button" class="sidebar-action"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/><path d="M9.5 14h5M12 11.5v5"/></svg>新建项目</button>
           <div id="sidebar-projects"></div>
+        </details>
+        <details id="sidebar-pinned" class="sidebar-group" open hidden>
+          <summary><svg class="pin-symbol" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 3l6 6m-1-1-5 5 1 4-1 1-9-9 1-1 4 1 5-5M4 20l6-6"/></svg>已置顶<svg class="chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></summary>
+          <div id="pinned-list" class="conversation-list"></div>
         </details>
         <details id="sidebar-chats" class="sidebar-group" open>
           <summary>你的对话<svg class="chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></summary>
@@ -182,21 +205,15 @@
           <div class="conversation-heading-actions">
             <div id="task-controls" class="task-controls" hidden><button id="pause-task" type="button" class="text-button">停止本轮</button></div>
             <span id="task-status" class="status-chip">等待模型接入</span>
-            <details id="conversation-menu" class="conversation-menu"><summary aria-label="会话操作" title="会话操作"><svg viewBox="0 0 24 24" aria-hidden="true"><g fill="currentColor" stroke="none"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></g></svg></summary><div class="conversation-menu-panel"><strong id="menu-chat-title" dir="auto"></strong><details id="team-record"><summary>查看协作记录</summary><div id="team-runs"></div><details id="work-log" class="work-log" hidden><summary>工作记录</summary><div id="work-log-list"></div></details></details><button id="artifacts-toggle" class="text-button" aria-expanded="false" aria-controls="artifacts-panel">历史文件</button><div id="artifacts-panel" class="artifacts-panel" hidden><button id="brief-task" class="text-button" type="button">生成需求文件</button><div id="artifacts-list"></div></div><button type="button" id="delete-conversation" class="text-button danger-text">删除对话</button></div></details>
+            <details id="conversation-menu" class="conversation-menu"><summary aria-label="会话操作" title="会话操作"><svg viewBox="0 0 24 24" aria-hidden="true"><g fill="currentColor" stroke="none"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></g></svg></summary><div class="conversation-menu-panel"><strong id="menu-chat-title" dir="auto"></strong><button id="organize-current" class="text-button" type="button" aria-haspopup="dialog" aria-controls="chat-actions">整理对话</button><details id="team-record"><summary>查看协作记录</summary><div id="team-runs"></div><details id="work-log" class="work-log" hidden><summary>工作记录</summary><div id="work-log-list"></div></details></details><button id="artifacts-toggle" class="text-button" aria-expanded="false" aria-controls="artifacts-panel">历史文件</button><div id="artifacts-panel" class="artifacts-panel" hidden><button id="brief-task" class="text-button" type="button">生成需求文件</button><div id="artifacts-list"></div></div><button type="button" id="delete-conversation" class="text-button danger-text">删除对话</button></div></details>
           </div>
         </div>
       </header>
       <section id="roundtable-view" class="view chat-view">
-        <div id="chat-scroll" class="chat-scroll" tabindex="0" aria-label="对话内容"><div id="chat-content" class="chat-content">
+        <div id="chat-scroll" class="chat-scroll" role="region" tabindex="0" aria-label="对话内容"><div id="chat-content" class="chat-content">
         <div id="chat-empty" class="chat-empty">
-          <h1>今天想弄清什么问题？</h1>
-          <div class="home-intro">
-            <span>让不同的 AI 独立判断，互相核对。</span>
-            <button type="button" class="example-trigger" aria-controls="discussion-example" aria-haspopup="dialog">
-              <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="8"/><path d="M8 6.7 13 10l-5 3.3Z"/></svg>
-              看讨论示例
-            </button>
-          </div>
+          <h1 id="opening-title">今天想聊什么？</h1>
+          <button type="button" class="guest-pill" id="guest-resume" aria-haspopup="dialog" aria-controls="guest-review" hidden>继续登录前的提问</button>
         </div>
         <div id="messages" class="messages" aria-live="polite"></div>
         <div id="reply-feedback" class="reply-feedback" role="status" aria-live="polite" hidden>
@@ -215,7 +232,7 @@
         <section id="team-progress" data-icon-deepseek="{% static 'icons/deepseek.png' %}" data-icon-kimi="{% static 'icons/kimi.svg' %}" data-icon-qwen="{% static 'icons/qwen.png' %}" class="team-progress" aria-label="团队协作进度" hidden>
           <ol id="discussion-stages" class="discussion-stages" aria-label="本轮讨论进展" hidden></ol>
           <div class="team-wait-line">
-            <span id="team-wait-mark" class="team-wait-mark" aria-hidden="true" hidden><i></i><i></i><i></i></span>
+            <span id="team-wait-mark" class="team-wait-mark" aria-hidden="true" hidden></span>
             <p id="team-progress-text" class="team-progress-text" role="status" aria-live="polite" aria-atomic="true"></p>
             <small id="discussion-time" aria-live="off" hidden></small>
           </div>
@@ -225,38 +242,33 @@
           <div class="outline-marks"></div><span class="outline-preview" aria-hidden="true" dir="auto" hidden></span>
         </nav>
         <div class="composer-wrap">
-          <button id="scroll-to-bottom" class="scroll-to-bottom icon-button" type="button" aria-label="查看最新消息" title="查看最新消息" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16m-6-6 6 6 6-6"/></svg>回到最新</button>
-          <section id="ai-consent" class="ai-consent" aria-label="确认本轮模型调用" hidden>
-            <div class="consent-details" tabindex="0" role="region" aria-label="本轮调用范围和费用">
-              <div id="consent-audience-label" hidden><span id="consent-title">本轮回答</span>
-                <button type="button" id="consent-audience" class="mode-trigger" aria-haspopup="menu" aria-controls="mode-menu" aria-expanded="false" aria-describedby="consent-recipients"><span class="mode-current">确认方式</span><svg class="chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
-                <p id="consent-recipients" role="status" hidden></p>
-                <span id="consent-method" hidden></span>
-              </div>
-              <p id="ai-consent-text"></p>
-              <ul id="consent-models" aria-label="接收本轮内容的模型" hidden></ul>
-              <label id="consent-history" class="one-turn-choice" hidden>
-                <input type="checkbox" id="consent-current" aria-describedby="consent-scope consent-privacy">
-                <span>仅带当前问题</span><small id="consent-long" hidden>历史较长，可缩小范围</small>
-              </label>
-              <p id="consent-scope" hidden></p>
-              <p id="consent-privacy" hidden></p>
-              <p id="consent-usage" aria-live="polite" hidden></p>
-            </div>
-            <div class="consent-actions"><button id="ai-consent-cancel" class="text-button" type="button">取消</button><button id="ai-consent-save" class="text-button" type="submit" form="composer" hidden>仅保存</button><button id="ai-consent-confirm" class="button primary" type="button" aria-describedby="consent-recipients ai-consent-text consent-models consent-scope consent-privacy">确认并开始讨论</button></div>
-          </section>
+          <button id="scroll-to-bottom" class="scroll-to-bottom icon-button" type="button" aria-label="查看最新消息" title="查看最新消息" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16m-6-6 6 6 6-6"/></svg></button>
           <form id="composer" class="composer">
             <section id="clarification-prompt" aria-labelledby="clarification-heading" aria-live="polite" hidden>
               <strong id="clarification-heading">等你补充</strong>
               <p id="clarification-questions"></p>
             </section>
             <div id="source-chips" class="source-chips" aria-label="本轮参考材料" hidden></div>
+            <div id="composer-quote" hidden>
+              <span id="quote-status" class="sr-only"></span>
+              <details>
+                <summary aria-label="查看引用的回答">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 5-6 6 6 6M3 11h10a8 8 0 0 1 8 8"/></svg>
+                  <span class="quote-heading">引用回答</span><span id="quote-snippet" dir="auto" aria-live="polite"></span>
+                  <svg class="chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                </summary>
+                <blockquote id="quote-passage" tabindex="0" dir="auto"></blockquote>
+              </details>
+              <button id="remove-quote" type="button" class="icon-button" aria-label="移除引用" title="移除引用">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M6 18 18 6"/></svg>
+              </button>
+            </div>
             <div id="member-reply-context" class="member-reply-context" hidden>
               <span id="member-reply-label" aria-live="polite"></span>
               <button id="draft-as-answer" type="button" hidden>改为回答</button>
               <button id="member-reply-clear" type="button" aria-label="取消点名，发给全体成员">×</button>
             </div>
-            <label class="sr-only" for="message-input">给圆桌发消息</label><textarea data-reply-style="{{ reply_style_pattern }}" data-no-search="{{ no_search_pattern }}" data-no-memory="{{ no_memory_pattern }}" data-quote-pattern="{{ quote_pattern }}" id="message-input" rows="1" data-limit="12000" placeholder="有问题，尽管问" aria-describedby="composer-hint composer-count composer-length-note" required></textarea>
+            <label class="sr-only" for="message-input">给圆桌发消息</label><textarea data-reply-style="{{ reply_style_pattern }}" data-no-search="{{ no_search_pattern }}" data-no-memory="{{ no_memory_pattern }}" data-no-history="{{ no_history_pattern }}" data-quote-pattern="{{ quote_pattern }}" id="message-input" rows="1" data-limit="12000" placeholder="有问题，尽管问" aria-describedby="composer-hint composer-count composer-length-note" required></textarea>
             <div class="composer-bottom">
               <button id="sources-open" class="icon-button sources-open" type="button" aria-label="添加材料" aria-haspopup="dialog" aria-controls="sources-dialog" title="添加或查看参考材料" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
               <div class="discussion-mode" hidden>
@@ -264,15 +276,21 @@
               </div>
               <details id="composer-options" class="composer-options"><summary aria-label="对话设置" title="对话设置"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h3m6 0h9M3 17h9m6 0h3"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/></svg></summary>
                 <div class="composer-settings">
-                  <button type="button" id="choose-team" class="settings-team">选择模型 <span id="composer-options-label"></span><svg class="chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
-                  <button type="button" id="review-paste" class="settings-team" aria-haspopup="dialog" aria-controls="review-dialog">粘贴回答并审查</button>
-                  <label class="participant-option"><input id="round-sources-only" type="checkbox">仅用本次对话和所选资料（关闭联网与记忆）</label>
-                  <label class="participant-option"><input id="pause-memory" type="checkbox">本轮暂停读取和学习个人记忆</label>
+                  <button type="button" id="choose-team" class="settings-team"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="6" r="3.5"/><circle cx="6" cy="16.5" r="3.5"/><circle cx="18" cy="16.5" r="3.5"/></svg>选择模型 <span id="composer-options-label"></span><svg class="chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
+                  <button type="button" id="review-paste" class="settings-team" aria-haspopup="dialog" aria-controls="review-dialog"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="7.5"/><path d="m16 16 5 5M7.5 11l2 2 4-5"/></svg>粘贴回答并审查</button>
+                  <label class="round-setting">
+                    <span>仅用本次对话和所选资料<small id="sources-only-note">本轮关闭联网和个人记忆</small></span>
+                    <input id="round-sources-only" type="checkbox" role="switch" aria-label="仅用本次对话和所选资料" aria-describedby="sources-only-note">
+                  </label>
+                  <label class="round-setting">
+                    <span>暂停个人记忆<small id="pause-memory-note">本轮不读取，也不学习新记忆</small></span>
+                    <input id="pause-memory" type="checkbox" role="switch" aria-label="暂停个人记忆" aria-describedby="pause-memory-note">
+                  </label>
                   <div id="team-chat-target-row" class="delivery-options" hidden><label for="team-chat-target">这条补充发给</label><select id="team-chat-target"><option value="">全体成员</option></select></div>
                   <label class="project-selector"><span>所属项目</span><select id="composer-project"><option value="">未归入项目</option></select></label>
                   <div id="acceptance-controls" class="acceptance-controls" hidden><button type="button" id="acceptance-open" class="text-button" aria-haspopup="dialog" aria-describedby="acceptance-summary">程序验收</button><p id="acceptance-summary">保存需求后可设置验收用例。</p></div>
                   <details id="connection-help" class="connection-help">
-                    <summary>模型连接设置</summary>
+                    <summary>模型连接设置<svg class="chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></summary>
                     <div class="connection-content">
                       <p id="connection-summary">正在读取团队状态。</p>
                       <p>默认模型由管理员提供。个人密钥可选，切换后由服务商向你计费。</p>
@@ -302,11 +320,62 @@
               </div>
             </div>
           </form>
-          <div id="starter-prompts" class="starter-prompts" role="group" aria-label="试试这些问题" hidden>
-            <button type="button" data-prompt="两份实习都做产品。甲每周有导师带，单程通勤 70 分钟。乙离家 15 分钟，但只有月末复盘。新人怎么选？什么条件会让建议改变？"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16m-4 0h8M4 7l8-2 8 2M5 7l-3 7h6Zm14 0-3 7h6Z"/></svg>比较选择</button>
-            <button type="button" data-prompt="一个 8 人团队想把每周的项目例会改成书面周报，省下开会的时间。请审阅这个方案，指出最值得担心的风险，给出一项可以先试的改动。"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="3" width="14" height="18" rx="3"/><path d="M9 8h6M9 12h4m-4 4h2"/></svg>审阅方案</button>
-            <button type="button" data-prompt="咖啡店换了招牌，周末客流就涨了 30%。店长认为是新招牌的功劳，打算给所有分店换招牌。这个判断有哪些盲点？怎么验证？"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 17c0-3-4-4-4-8a7 7 0 0 1 14 0c0 4-4 5-4 8ZM10 21h4"/></svg>找出盲点</button>
-            <button type="button" id="review-starter" aria-haspopup="dialog" aria-controls="review-dialog"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="7.5"/><path d="m16 16 5 5M7.5 10.5l2 2 4-4"/></svg>审查回答</button>
+          <section id="ai-consent" class="ai-consent" aria-label="确认本轮模型调用" hidden>
+            <h1 class="sr-only" id="consent-heading">确认本轮模型调用</h1>
+            <div class="consent-details" tabindex="0" role="region" aria-label="本轮调用范围和费用">
+              <div id="consent-audience-label" hidden><span id="consent-title">本轮回答</span>
+                <button type="button" id="consent-audience" class="mode-trigger" aria-haspopup="menu" aria-controls="mode-menu" aria-expanded="false" aria-describedby="consent-recipients consent-limit"><span class="mode-current">确认方式</span><svg class="chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
+                <p id="consent-recipients" role="status" hidden></p>
+                <span id="consent-limit" hidden></span>
+              </div>
+              <details id="consent-question">
+                <summary><span id="consent-question-label">本次问题</span><bdi id="consent-excerpt"></bdi><svg class="chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></summary>
+                <p id="consent-question-text" dir="auto"></p>
+              </details>
+              <p id="ai-consent-text"></p>
+              <span id="consent-targets" hidden></span>
+              <div class="consent-context">
+                <ul id="consent-models" aria-label="接收本轮内容的模型" hidden></ul>
+                <label id="consent-history" class="one-turn-choice" hidden>
+                  <input type="checkbox" id="consent-current" aria-describedby="consent-scope consent-privacy">
+                  <span id="consent-current-label">仅带当前问题</span><small id="consent-long" hidden>历史较长，可缩小范围</small>
+                </label>
+                <label id="consent-window-label" hidden>对话范围
+                  <select id="consent-window" aria-describedby="consent-scope consent-privacy">
+                    <option value="all">完整对话</option>
+                    <option value="recent" id="consent-recent-option">最近问答</option>
+                    <option value="current" id="consent-current-option">仅带当前问题</option>
+                  </select>
+                </label>
+              </div>
+              <p id="consent-scope" hidden></p>
+              <p id="consent-privacy" hidden></p>
+              <p id="consent-usage" aria-live="polite" hidden></p>
+            </div>
+            <div class="consent-actions"><button id="ai-consent-cancel" class="text-button" type="button">取消</button><button id="ai-consent-save" class="text-button" type="submit" form="composer" hidden>仅保存</button><button id="ai-consent-confirm" class="button primary" type="button" aria-describedby="consent-recipients consent-targets consent-limit ai-consent-text consent-scope consent-privacy">确认并开始讨论</button></div>
+          </section>
+          <div class="home-actions">
+            <div class="home-intro">
+              <button type="button" class="example-trigger" aria-controls="discussion-example" aria-haspopup="dialog" aria-label="看讨论示例">
+                <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="8"/><path d="M8 6.7 13 10l-5 3.3Z"/></svg>看示例
+              </button>
+            </div>
+            <div id="starter-prompts" class="starter-prompts" role="group" aria-label="试试这些问题" hidden>
+              <details id="prompt-menu">
+                <summary>试着问<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></summary>
+                <div class="prompt-choices">
+                  <button type="button" data-prompt="两份实习都做产品。甲每周有导师带，单程通勤 70 分钟。乙离家 15 分钟，但只有月末复盘。新人怎么选？什么条件会让建议改变？"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16m-4 0h8M4 7l8-2 8 2M5 7l-3 7h6Zm14 0-3 7h6Z"/></svg>比较选择</button>
+                  <button type="button" data-prompt="一个 8 人团队想把每周的项目例会改成书面周报，省下开会的时间。请审阅这个方案，指出最值得担心的风险，给出一项可以先试的改动。"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="3" width="14" height="18" rx="3"/><path d="M9 8h6M9 12h4m-4 4h2"/></svg>审阅方案</button>
+                  <button type="button" data-prompt="咖啡店换了招牌，周末客流就涨了 30%。店长认为是新招牌的功劳，打算给所有分店换招牌。这个判断有哪些盲点？怎么验证？"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 17c0-3-4-4-4-8a7 7 0 0 1 14 0c0 4-4 5-4 8ZM10 21h4"/></svg>找出盲点</button>
+                </div>
+              </details>
+              <button type="button" id="review-starter" aria-haspopup="dialog" aria-controls="review-dialog"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="7.5"/><path d="m16 16 5 5M7.5 10.5l2 2 4-4"/></svg>审查回答</button>
+            </div>
+          </div>
+          <div id="material-prompts" class="home-actions" role="group" aria-label="根据材料提问" hidden>
+            <button type="button" data-prompt="请用三句话概括所选材料的重点，标明各自对应的原文。">提炼重点</button>
+            <button type="button" data-prompt="帮我核对所选材料里的关键数字和单位，列出原文依据。遇到识别不清的数字请标出来，不要猜。">核对数字</button>
+            <button type="button" id="material-compare" data-prompt="请对照所选材料，列出关键差异和各自的原文依据。没有写明的地方请注明。">对比差异</button>
           </div>
           <div id="home-team" class="home-team" hidden>
             <button id="home-team-settings" class="home-team-pill" type="button" aria-controls="composer-options">查看讨论成员</button>
@@ -351,7 +420,7 @@
         <div id="review-members" role="group" aria-labelledby="review-model-label" aria-describedby="review-model-note"></div>
         <label id="review-history" class="one-turn-choice" hidden>
           <input type="checkbox" id="review-current" aria-describedby="review-scope">
-          <span>仅带当前问题</span><small id="review-long" hidden>历史较长，可缩小范围</small>
+          <span>不带其他历史消息</span><small id="review-long" hidden>历史较长，可缩小范围</small>
         </label>
       </fieldset>
       <p id="review-scope"></p>
@@ -360,18 +429,31 @@
       <div class="dialog-actions"><button type="button" class="button" id="review-cancel">取消</button><button type="submit" class="button primary" id="review-start" disabled>开始审查</button></div>
     </form>
   </dialog>
+  <dialog id="chat-actions" aria-labelledby="chat-actions-title">
+    <div class="chat-actions-head">
+      <strong id="chat-actions-title" dir="auto"></strong>
+      <button id="chat-actions-close" class="icon-button" type="button" aria-label="关闭整理对话"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M6 18 18 6"/></svg></button>
+    </div>
+    <button type="button" data-action="pin"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 3l6 6m-1-1-5 5 1 4-1 1-9-9 1-1 4 1 5-5M4 20l6-6"/></svg><span id="pin-title">置顶对话</span></button>
+    <button type="button" data-action="rename"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 5 5 5M3 21l5-1L21 7a2 2 0 0 0 0-3l-1-1a2 2 0 0 0-3 0L4 16Z"/></svg>重命名</button>
+    <button type="button" data-action="move"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z M8 14h8m-3-3 3 3-3 3"/></svg><span id="move-title">移入项目</span></button>
+    <p id="chat-actions-error" class="form-error" role="alert" hidden></p>
+  </dialog>
   <dialog id="chat-search-dialog" class="chat-search-dialog" aria-label="搜索对话">
     <div class="search-dialog-heading">
       <svg class="search-dialog-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></svg>
-      <input id="conversation-search" type="search" maxlength="200" placeholder="搜索对话标题或消息内容…" aria-label="搜索对话标题或消息" autocomplete="off" aria-controls="search-results">
+      <input id="conversation-search" type="text" role="searchbox" enterkeyhint="search" maxlength="200" placeholder="搜索标题或消息" aria-label="搜索对话标题或消息" autocomplete="off" aria-controls="search-results">
+      <button id="search-clear" type="button" class="icon-button" aria-label="清空搜索" title="清空搜索" hidden><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="8"/><path d="m7 7 6 6m0-6-6 6"/></svg></button>
       <kbd class="search-esc">ESC</kbd>
-      <button id="search-close" type="button" class="icon-button" aria-label="关闭搜索">×</button>
+      <button id="search-close" type="button" class="text-button" aria-label="关闭搜索">取消</button>
     </div>
-    <div id="search-results" class="search-results" aria-live="polite"></div>
+    <span id="search-status" class="sr-only" role="status"></span>
+    <div id="search-results" class="search-results"></div>
   </dialog>
   <dialog id="form-dialog" aria-labelledby="dialog-title"><form id="dialog-form"><div class="dialog-heading"><h2 id="dialog-title"></h2><button type="button" class="icon-button" id="dialog-close" aria-label="关闭">×</button></div><div id="dialog-fields"></div><p id="dialog-error" class="form-error" role="alert" hidden></p><div class="dialog-actions"><button type="button" id="dialog-cancel" class="button">取消</button><button type="submit" id="dialog-submit" class="button primary">保存</button></div></form></dialog>
   <dialog id="acceptance-dialog" class="acceptance-dialog" aria-labelledby="acceptance-title" aria-describedby="acceptance-description"><form id="acceptance-form"><div class="dialog-heading"><h2 id="acceptance-title">程序验收用例</h2><button type="button" class="icon-button" id="acceptance-close" aria-label="关闭程序验收">×</button></div><p id="acceptance-description" class="acceptance-description">用输入和预期输出验收 Python 程序（main.py）。</p><details class="acceptance-help"><summary>填写规则</summary><p>按原文逐字比较，包含空格和换行。最多 5 个用例，每项输入和预期输出各最多 2,000 字符；空字符串也有效。移除全部用例并保存，即可清除标准。</p></details><p id="acceptance-environment" class="notice" role="status"></p><div id="acceptance-cases" class="acceptance-cases"></div><div class="acceptance-edit-actions"><button type="button" id="acceptance-add" class="button">＋ 添加用例</button><span id="acceptance-count"></span></div><p id="acceptance-error" class="form-error" role="alert" hidden></p><button type="button" id="acceptance-reload" class="text-button" hidden>重新载入已保存的用例（放弃本次修改）</button><div class="dialog-actions"><button type="button" id="acceptance-cancel" class="button">取消</button><button type="submit" id="acceptance-save" class="button primary">保存用例</button></div></form></dialog>
   <dialog id="sources-dialog" class="sources-dialog" aria-labelledby="sources-title" aria-describedby="sources-description">
+    <button type="button" class="picker-grip" aria-label="收起附件菜单"></button>
     <div class="dialog-heading">
       <h2 id="sources-title">添加材料</h2>
       <button type="button" id="sources-close" class="icon-button" aria-label="关闭参考材料">
@@ -432,6 +514,8 @@
     <p id="sources-error" class="form-error" role="alert" hidden></p>
     <div class="source-dialog-footer" id="source-dialog-footer" hidden><button type="button" id="sources-cancel-request" class="text-button" hidden>停止等待</button><button type="button" id="sources-done" class="button">完成</button></div>
   </dialog>
-  <div id="mode-menu" class="mode-menu" role="menu" hidden></div>
+  <section class="picker-layer" aria-label="回答方式与模型">
+    <div id="mode-menu" class="mode-menu" role="menu" hidden></div>
+  </section>
 </body>
 </html>

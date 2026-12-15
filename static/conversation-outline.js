@@ -16,7 +16,10 @@ window.RoundtableOutline = {
       if (rect.bottom <= bounds.top || rect.top >= bounds.bottom) return hidePreview();
       preview.textContent = turns[index].label;
       preview.hidden = false;
-      preview.style.top = (rect.top + rect.height / 2 - panel.getBoundingClientRect().top) + 'px';
+      const center = rect.top + rect.height / 2 - panel.getBoundingClientRect().top;
+      const room = Math.max(0, (scroller.clientHeight - preview.offsetHeight) / 2 - 4);
+      const middle = list.clientHeight / 2;
+      preview.style.top = Math.max(middle - room, Math.min(middle + room, center)) + 'px';
     }
     function setTabStop(index) {
       if (buttons[tabIndex]) buttons[tabIndex].tabIndex = -1;
@@ -41,12 +44,13 @@ window.RoundtableOutline = {
       if (needsLayout) {
         needsLayout = false;
         const height = scroller.clientHeight;
-        panel.hidden = turns.length < 2 || !height || scroller.scrollHeight - height < height / 2;
+        panel.hidden = turns.length < 2 || height < 96 || scroller.scrollHeight - height < height / 2;
         if (panel.hidden) { hidePreview(); return; }
         panel.style.top = (scroller.offsetTop + height / 2) + 'px';
         list.style.maxHeight = Math.max(32, height - 48) + 'px';
         const origin = scroller.getBoundingClientRect().top - scroller.scrollTop;
         offsets = turns.map(turn => turn.node.getBoundingClientRect().top - origin);
+        if (previewIndex >= 0) showPreview(previewIndex);
       }
       if (panel.hidden) return;
       const top = scroller.scrollTop;
@@ -92,7 +96,8 @@ window.RoundtableOutline = {
     }
     function refresh() {
       const next = Array.from(messages.querySelectorAll('article.message.user[data-message], article[data-user-turn]'), node => {
-        const text = node.querySelector('.message-content, .team-chat-bubble')?.textContent || node.querySelector('textarea')?.value || '';
+        const text = node.querySelector('.quoted-question')?.textContent ||
+          node.querySelector('.message-content, .team-chat-bubble')?.textContent || node.querySelector('textarea')?.value || '';
         const id = node.dataset.message || node.dataset.userTurn;
         node.id = 'chat-turn-' + id;
         const characters = Array.from(text.trim().replace(/\s+/g, ' '));

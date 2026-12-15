@@ -145,9 +145,9 @@ def _post_team_message(request, conversation_id, payload):
 
 @api('GET')
 def run_status(request, conversation_id, run_id):
-    """Cheap owner-scoped change token for one run, without serializing its history."""
+    """Keep stable polls small. A changed token can carry the new view in the same trip."""
     from .background import expire_queued_runs
-    conversation = Conversation.objects.filter(pk=conversation_id, owner=request.user).only('id').first()
+    conversation = Conversation.objects.filter(pk=conversation_id, owner=request.user).first()
     if not conversation:
         return JsonResponse({'error': '会话不存在。'}, status=404)
     expire_queued_runs(conversation_id=conversation_id)
@@ -162,7 +162,11 @@ def run_status(request, conversation_id, run_id):
     interjections = list(TeamInterjection.objects.filter(run_id=run_id).order_by('created_at', 'id').values_list(
         'id', 'status', 'public_order'))
     version = hashlib.sha256(json.dumps([run, steps, interjections], sort_keys=True, default=str).encode()).hexdigest()
-    response = JsonResponse({'version': version, 'status': run['status'], 'task_status': run['task__status']})
+    payload = {'version': version, 'status': run['status'], 'task_status': run['task__status']}
+    if request.GET.get('include') == 'conversation' and request.GET.get('since') != version:
+        from workspace.views import conversation_snapshot
+        payload['snapshot'] = conversation_snapshot(conversation, request.user)
+    response = JsonResponse(payload)
     response['Cache-Control'] = 'no-store'
     return response
 
@@ -268,6 +272,14 @@ def collaborate(request, conversation_id):
     audience = request.payload.get('round_audience', 'auto')
     direct_id = request.payload.get('direct_member_id')
     discussion_mode = request.payload.get('discussion_mode')
+    # A distinct audience value makes older servers reject this request
+    # instead of silently ignoring the scope and sending the whole history.
+    limited = audience == 'recent_member'
+    if limited or 'recent_message_ids' in request.payload:
+        if not (limited and background and one_call_only and discussion_mode == 'quick' and
+                round_sources_only and pause_memory and not question_only and 'expected_review' not in request.payload):
+            return JsonResponse({'error': '最近问答仅用于 Low，并需暂停联网和个人记忆。'}, status=400)
+        audience = 'member'
     single = bool(member_ids and len(member_ids) == 1)
     if single and not (one_call_only and audience == 'member' and discussion_mode == 'quick'
                        and direct_id == member_ids[0] and mode == 'text'):
@@ -408,7 +420,24 @@ def collaborate(request, conversation_id):
                                  'code': 'connection_changed'}, status=409)
         if not task or task.status not in ('waiting', 'failed'):
             return JsonResponse({'error': '没有可处理的任务，或任务正在处理/已暂停。'}, status=409)
-        from workspace.memory_rules import declines_memory
+        from workspace.memory_rules import declines_history, declines_memory
+        # A saved message may be launched later or by a client without the
+        # scope selector. Respect the instruction on the frozen task as well.
+        if not review and declines_history(task.goal):
+            if limited:
+                return JsonResponse({'error': '问题要求不带历史消息，请改选仅带当前问题。',
+                                     'code': 'recent_context_changed'}, status=409)
+            question_only = round_sources_only = pause_memory = True
+        if question_only:
+            decision_state['question_only'] = True
+        recent = None
+        if limited:
+            from .run_inputs import recent_context
+            recent = recent_context(task, request.payload.get('recent_message_ids'))
+            if not recent or review:
+                return JsonResponse({'error': '最近问答已变动，请刷新后重新确认范围。',
+                                     'code': 'recent_context_changed'}, status=409)
+            decision_state['recent_pairs'] = len(recent) // 2
         if pause_memory or declines_memory(task.goal):
             decision_state['pause_memory'] = True
         if workflow == 'decision_v1':
@@ -416,10 +445,9 @@ def collaborate(request, conversation_id):
             if review:
                 bind_review(decision_state, review)
             if question_only:
-                decision_state['question_only'] = True
                 decision_state['_analysis_input_order'] = 0
             report = None if review else resolve_report(conversation, task.goal, selected_sources=source_snapshot,
-                                                        excerpt_only=question_only)
+                                                        excerpt_only=question_only or limited)
             if report:
                 decision_state['followup_report'] = report
             from .report_followups import split_report_quote
@@ -470,7 +498,7 @@ def collaborate(request, conversation_id):
             transaction.set_rollback(True)
             return JsonResponse({'error': '提交未被接受，请刷新任务状态后重试。',
                                  'code': 'request_conflict'}, status=409)
-        context = initialize_run(run, connections, source_inputs)
+        context = initialize_run(run, connections, source_inputs, recent=recent)
         if background and workflow == 'decision_v1':
             try:
                 check_decision_history(context, decision_state)
@@ -723,7 +751,7 @@ def confirm_decision_brief(request, conversation_id):
         from .clarification_mentions import cancel_mentions
         cancel_mentions(run)
         for item in run.interjections.filter(status__in=['pending', 'answered', 'mention_failed', 'mention_cancelled']):
-            if item.content.startswith('引用第 '):
+            if item.content.startswith(('引用第 ', '引用回答')):
                 from .report_followups import resolve_report
                 report = resolve_report(conversation, item.content, excerpt_only=bool(state.get('question_only')))
                 if report:
@@ -734,7 +762,7 @@ def confirm_decision_brief(request, conversation_id):
                 context.append(entry)
         input_order = run.discussion_counter
         if conversational and answer and not resuming_saved:
-            if answer.startswith('引用第 '):
+            if answer.startswith(('引用第 ', '引用回答')):
                 from .report_followups import resolve_report
                 report = resolve_report(conversation, answer, excerpt_only=bool(state.get('question_only')))
                 if report:

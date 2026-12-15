@@ -1,6 +1,7 @@
+#discussion-time:empty { display: none; }
 #discussion-time {
   margin-left: auto;
-  color: var(--subtle, #96969e);
+  color: var(--subtle, #969696);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -33,7 +34,7 @@
 @media (max-width: 600px) {
   .team-wait-line { flex-wrap: wrap; row-gap: 2px; }
   .team-wait-line .team-progress-text { flex: 1; min-width: 0; }
-  .team-wait-line #discussion-time { flex-basis: 100%; margin-left: 31px; white-space: normal; }
+  .team-wait-line #discussion-time { flex-basis: 100%; margin-left: 22px; white-space: normal; }
   .discussion-stages:not([hidden]) { gap: 6px; }
   .discussion-stages li span { margin-left: 3px; font-size: 11px; }
 }
@@ -55,7 +56,7 @@
   font-size: 12px;
   font-weight: 650;
   letter-spacing: 0.03em;
-  color: var(--ink, #111113);
+  color: var(--ink, #111111);
 }
 #clarification-questions {
   margin: 5px 0 0;
@@ -65,7 +66,7 @@
   white-space: pre-line;
   font-size: 13px;
   line-height: 1.65;
-  color: var(--ink-secondary, #3a3a40);
+  color: var(--ink-secondary, #3a3a3a);
 }
 
 .composer:has(#clarification-prompt:not([hidden])) .send-button {

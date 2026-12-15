@@ -65,3 +65,19 @@ test('short or switched conversations hide the outline and clear previous previe
   f.turns(['新的一问', '简单补充']);
   assert.equal(f.panel.hidden, true);
 });
+
+test('the outline leaves room for typing and keeps the last question preview above the composer', () => {
+  const f = fixture();
+  f.scroller.clientHeight = 80;
+  f.turns(['第一问', '第二问']);
+  assert.equal(f.panel.hidden, true);
+  f.scroller.clientHeight = 200;
+  f.turns(['第一问', '第二问']);
+  f.preview.offsetHeight = 76;
+  f.list.children[1].getBoundingClientRect = () => ({top:168, bottom:200, height:32});
+  f.list.children[1].focus();
+  assert.equal(f.preview.style.top, '158px');
+  assert.equal(f.preview.textContent, '第二问');
+  f.list.keydown({key:'Escape'});
+  assert.equal(f.preview.hidden,true);
+});

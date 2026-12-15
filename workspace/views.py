@@ -1,5 +1,6 @@
 """Owner-scoped APIs. Never accept an owner identifier from an HTTP client."""
 import json
+import re
 import uuid
 from functools import wraps
 
@@ -7,7 +8,7 @@ from django.contrib.auth import get_user_model, logout as auth_logout
 from django.contrib.sessions.models import Session
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, OperationalError, transaction
-from django.db.models import Exists, F, OuterRef, Prefetch, Q, prefetch_related_objects
+from django.db.models import Exists, F, OuterRef, Prefetch, Q, Subquery, prefetch_related_objects
 from django.http import Http404, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -102,7 +103,7 @@ def serialize_project(project):
 def serialize_conversation(conversation):
     from .sources import sources_revision
     sources = list(conversation.sources.filter(owner_id=conversation.owner_id))
-    return {"id": str(conversation.id), "title": conversation.title,
+    return {"id": str(conversation.id), "title": conversation.title, "pinned": conversation.pinned_at is not None,
             "sources_revision": sources_revision(sources), "sources_count": len(sources),
             "included_sources_count": sum(source.included for source in sources),
             "acceptance_cases": conversation.acceptance_cases,
@@ -351,16 +352,57 @@ def composer_drafts(request):
         else:
             draft = ComposerDraft.objects.create(owner=request.user, conversation=conversation, **values)
             now = draft.updated_at
-        if conversation and content:
-            # Editing an old conversation makes it active for retention purposes.
-            conversation.save(update_fields=['updated_at'])
+        # The draft has its own revision and retention clock. Touching the
+        # conversation here would invalidate the user's open send confirmation.
     return JsonResponse({'saved': True, 'revision': timestamp(now)})
+
+
+def _owned_conversations(user):
+    return Conversation.objects.filter(owner=user).order_by(
+        F("pinned_at").desc(nulls_last=True), "-updated_at", "-created_at", "-id")
+
+
+def _matching_messages(query):
+    return Message.objects.filter(role__in=[Message.Role.USER, Message.Role.ASSISTANT],
+                                  superseded_by__isnull=True, content__icontains=query)
+
+
+@api_required("POST")
+def search_conversations(request):
+    """Keep search terms out of request URLs. Return one visible excerpt per chat."""
+    query = string_value(payload(request), "q", 200)
+    if "\0" in query:
+        raise APIError("请移除搜索词中的空字符。")
+    matches = _matching_messages(query)
+    latest = matches.filter(conversation_id=OuterRef("pk")).order_by("-created_at", "-id")
+    rows = list(_owned_conversations(request.user).annotate(hit_id=Subquery(latest.values("id")[:1]))
+                .filter(Q(title__icontains=query) | Q(hit_id__isnull=False)).values("id", "title", "hit_id", "pinned_at")[:50])
+    # Recheck ownership, branch and text in one batch. Never fetch private
+    # provider context, old message versions, attachments or model traces.
+    hits = matches.filter(conversation__owner=request.user, pk__in=[row["hit_id"] for row in rows if row["hit_id"]])
+    by_chat = {hit["conversation_id"]: hit for hit in hits.values("conversation_id", "content", "role", "id")}
+    literal = re.compile(re.escape(query), re.IGNORECASE)
+    results = []
+    for row in rows:
+        result = {"id": row["id"], "title": row["title"], "pinned": row["pinned_at"] is not None}
+        hit = by_chat.get(row["id"])
+        if hit and (found := literal.search(hit["content"])):
+            text = hit["content"]
+            left, right = max(0, found.start() - 14), found.end() + 32
+            result["match"] = {
+                "id": hit["id"], "role": hit["role"],
+                "excerpt": ("…" if left else "") + text[left:right] + ("…" if right < len(text) else ""),
+            }
+        elif not literal.search(row["title"]):
+            continue
+        results.append(result)
+    return JsonResponse({"conversations": results})
 
 
 @api_required("GET", "POST")
 def conversations(request):
     if request.method == "GET":
-        queryset = Conversation.objects.filter(owner=request.user)
+        queryset = _owned_conversations(request.user)
         if request.GET.get("project_id"):
             project = get_object_or_404(Project, id=parse_uuid(request.GET["project_id"]), owner=request.user)
             queryset = queryset.filter(project=project)
@@ -368,10 +410,14 @@ def conversations(request):
         if query:
             if len(query) > 200:
                 raise APIError("搜索词最多 200 字。")
-            messages = Message.objects.filter(conversation_id=OuterRef("pk"), superseded_by__isnull=True,
-                                              content__icontains=query)
+            messages = _matching_messages(query).filter(conversation_id=OuterRef("pk"))
             matches = queryset.filter(Q(title__icontains=query) | Exists(messages))
             return JsonResponse({"conversations": list(matches.values("id", "title")[:50])})
+        if request.GET.get("summary") == "1":
+            # The sidebar only needs links. Avoid looking up each conversation's
+            # materials and sending full acceptance cases on every refresh.
+            links = queryset.annotate(pinned=Q(pinned_at__isnull=False)).values("id", "title", "project_id", "pinned")
+            return JsonResponse({"conversations": list(links)})
         return JsonResponse({"conversations": [serialize_conversation(c) for c in queryset]})
     data = payload(request)
     project = None
@@ -395,24 +441,87 @@ def conversations(request):
     return JsonResponse({"conversation": serialize_conversation(conversation)}, status=201)
 
 
-@api_required("GET", "POST", "DELETE")
+def conversation_snapshot(conversation, user):
+    """The same owner-scoped public view for first load and changed run progress."""
+    if conversation.owner_id != user.pk:
+        raise Http404
+    # Private journal text stays out of messages, search, model context and polling responses.
+    rows = conversation.messages.annotate(
+        noted=Exists(DecisionNote.objects.filter(owner=user, message=OuterRef('pk'))),
+        rated=AnswerFeedback.objects.filter(owner=user, message=OuterRef('pk')).values('kind')[:1],
+    )
+    messages = [{**serialize_message(m), **({'has_note': True} if m.noted else {}),
+                 **({'feedback': m.rated} if m.rated else {})} for m in rows]
+    reports = {m['id']: m for m in messages if m['role'] == 'assistant'}
+    tasks = _detailed_tasks(conversation.tasks.filter(owner=user), user.pk, reports)
+    return {"conversation": serialize_conversation(conversation), "messages": messages, "tasks": tasks}
+
+
+def _organize_conversation(request, conversation_id):
+    """Update one visible property, leaving concurrent changes to other fields intact."""
+    data = payload(request)
+    fields = {"title", "pinned", "project_id", "new_project"} & data.keys()
+    if len(fields) != 1:
+        raise APIError("每次请选择一项对话设置。")
+    field = fields.pop()
+    if set(data) != {field, "previous"}:
+        raise APIError("对话设置不完整，请刷新后重试。")
+    with transaction.atomic():
+        chat = lock_conversation(request.user, conversation_id)
+        previous_updated_at = timestamp(chat.updated_at)
+        if field == "new_project":
+            # First project from an unfiled chat. Save both changes together,
+            # so a lost acknowledgement cannot leave duplicate empty projects.
+            title = string_value(data, field, 120)
+            if data["previous"] is not None or any(ord(c) < 32 for c in title):
+                raise APIError("请从未归入项目的对话新建项目，并填写一行项目名称。")
+            if chat.project_id:
+                target = get_object_or_404(Project, pk=chat.project_id, owner=request.user)
+                if target.title != title:
+                    raise APIError("这条对话已归入其他项目，请刷新后再试。", 409)
+            else:
+                target = Project.objects.create(owner=request.user, title=title)
+                chat.project = target
+                chat.save(update_fields=["project", "updated_at"])
+            return JsonResponse({"conversation": serialize_conversation(chat), "project": serialize_project(target),
+                                 "previous_updated_at": previous_updated_at})
+        project = str(chat.project_id) if chat.project_id else None
+        current = {"title": chat.title, "pinned": chat.pinned_at is not None, "project_id": project}[field]
+        if field == "title":
+            value = string_value(data, field, 120)
+            if any(ord(c) < 32 for c in value):
+                raise APIError("请用一行文字为对话命名。")
+            chat.title = value
+        elif field == "project_id":
+            value = data[field]
+            target = None if value is None else get_object_or_404(
+                Project, id=parse_uuid(value), owner=request.user)
+            chat.project = target
+        else:
+            value = data[field]
+            if type(value) is not bool:
+                raise APIError("请重新选择是否置顶。")
+            chat.pinned_at = timezone.now() if value else None
+        if current != value:
+            if type(current) is not type(data["previous"]) or current != data["previous"]:
+                raise APIError("这项设置已在其他页面更改，请刷新后再试。", 409)
+            chat.save(update_fields=[{"pinned": "pinned_at", "project_id": "project"}.get(field, field), "updated_at"])
+        else:
+            # Replaying an acknowledgement must not reorder a pinned chat.
+            chat.refresh_from_db()
+        return JsonResponse({"conversation": serialize_conversation(chat), "previous_updated_at": previous_updated_at})
+
+
+@api_required("GET", "POST", "PATCH", "DELETE")
 def conversation_detail(request, conversation_id):
+    if request.method == "PATCH":
+        return _organize_conversation(request, conversation_id)
     conversation = get_object_or_404(Conversation, id=conversation_id, owner=request.user)
     if request.method == "GET":
         # Progress remains truthful even if the separate queue worker is down.
         from delivery.background import expire_queued_runs
         expire_queued_runs(conversation_id=conversation.id)
-        # Send only small indicators to the workspace. Private journal text
-        # stays out of messages, search, model context and polling responses.
-        rows = conversation.messages.annotate(
-            noted=Exists(DecisionNote.objects.filter(owner=request.user, message=OuterRef('pk'))),
-            rated=AnswerFeedback.objects.filter(owner=request.user, message=OuterRef('pk')).values('kind')[:1],
-        )
-        messages = [{**serialize_message(m), **({'has_note': True} if m.noted else {}),
-                     **({'feedback': m.rated} if m.rated else {})} for m in rows]
-        reports = {m['id']: m for m in messages if m['role'] == 'assistant'}
-        tasks = _detailed_tasks(conversation.tasks.filter(owner=request.user), request.user.pk, reports)
-        return JsonResponse({"conversation": serialize_conversation(conversation), "messages": messages, "tasks": tasks})
+        return JsonResponse(conversation_snapshot(conversation, request.user))
     if request.method == "DELETE":
         from delivery.models import TeamRun
         data = payload(request)
@@ -444,8 +553,12 @@ def conversation_detail(request, conversation_id):
     data = payload(request)
     content = string_value(data, "content", 30000)
     message_id = parse_uuid(data['client_message_id']) if 'client_message_id' in data else None
+    if 'after_answer' in data and (not message_id or not isinstance(data['after_answer'], dict)
+                                   or data.get('review_target') is not None):
+        raise APIError('请核对本轮追问的对话范围。')
     return _save_question(request.user, conversation, content, message_id, paused=_memory_paused(data),
-                          review=data.get("review_target"), review_context=data.get("review_context"))
+                          review=data.get("review_target"), review_context=data.get("review_context"),
+                          after_answer=data.get('after_answer'))
 
 
 def _memory_paused(data):
@@ -455,7 +568,41 @@ def _memory_paused(data):
     return paused
 
 
-def _save_question(owner, conversation, content, message_id, *, paused=False, review=None, review_context=None):
+def _question_title(content):
+    """A short, local title. Keep the full verbatim request in messages and search."""
+    from delivery.member_address import addressed_body
+    from delivery.schedule_checks import schedule_check
+    body = addressed_body(content).strip() or content
+    if plan := schedule_check(body):
+        tasks = plan["tasks"]
+        labels = "、".join(task["label"] for task in tasks[:2])
+        when = plan.get("start", "")
+        description = f"{labels}等 {len(tasks)} 项" if len(tasks) > 2 else labels
+        return f"{when} 日程 · {description}".strip()
+    return " ".join(body.split())[:60].rstrip()
+
+
+def _matches_answer(conversation, expected):
+    """Check the visible predecessor under the same lock as the new question."""
+    if expected.get('updated_at') != timestamp(conversation.updated_at):
+        return False
+    message = conversation.messages.filter(superseded_by__isnull=True).only('id', 'role').last()
+    if not message or message.role != Message.Role.ASSISTANT or str(message.pk) != expected.get('message'):
+        return False
+    previous = (conversation.tasks.filter(owner_id=conversation.owner_id, superseded_by_message__isnull=True)
+                .only('id', 'status', 'updated_at').first())
+    if not previous or previous.status != Task.Status.COMPLETED:
+        return False
+    info = serialize_conversation(conversation)
+    return expected == {
+        'updated_at': info['updated_at'], 'message': str(message.pk),
+        'task': str(previous.pk), 'task_updated_at': timestamp(previous.updated_at),
+        'sources': info['sources_revision'], 'acceptance': info['acceptance_revision'],
+    }
+
+
+def _save_question(owner, conversation, content, message_id, *, paused=False, review=None, review_context=None,
+                   after_answer=None):
     with transaction.atomic():
         conversation = lock_conversation(owner, conversation.id)
         if review is not None:
@@ -480,6 +627,9 @@ def _save_question(owner, conversation, content, message_id, *, paused=False, re
                 return JsonResponse({"conversation": serialize_conversation(conversation), "message": serialize_message(previous),
                                      "task": serialize_task_detail(task)})
         task = conversation.tasks.filter(owner=owner, status__in=["draft", "waiting", "running", "paused"]).first()
+        if after_answer is not None and (task or not _matches_answer(conversation, after_answer)):
+            return JsonResponse({'code': 'previous_answer_changed',
+                                 'error': '对话或材料已更新。草稿已保留，请核对后重新发送。'}, status=409)
         if task and task.status == Task.Status.RUNNING:
             raise APIError("当前任务正在处理，请等待本次处理结束后补充。", 409)
         if review and review_context is not None and timestamp(conversation.updated_at) != review_context:
@@ -505,11 +655,13 @@ def _save_question(owner, conversation, content, message_id, *, paused=False, re
         event_content = ("补充已保存，任务保持暂停；恢复后再处理。" if task.status == Task.Status.PAUSED
                          else "需求已保存，等待执行。保存消息不会自动调用模型。")
         TaskEvent.objects.create(task=task, kind="saved", content=event_content)
-        if conversation.title == "新的任务":
-            conversation.title = "审查回答" if review else content[:60]
+        if conversation.title == "新的任务" and (conversation.pk == message_id or
+                not conversation.messages.filter(role=Message.Role.USER, reply_style__isnull=True).exclude(pk=message.pk).exists()):
+            conversation.title = "审查回答" if review else _question_title(content)
         conversation.save(update_fields=["title", "updated_at"])
     return JsonResponse({"conversation": serialize_conversation(conversation), "message": serialize_message(message),
-                         "task": serialize_task_detail(task)}, status=201)
+                         "task": serialize_task_detail(task),
+                         **({'appended_after': after_answer['message']} if after_answer is not None else {})}, status=201)
 
 
 @api_required("POST")
@@ -564,8 +716,10 @@ def edit_message(request, message_id):
         task = Task.objects.create(owner=request.user, conversation=conversation, goal=content,
                                    status=Task.Status.WAITING, edit_message=new_message)
         TaskEvent.objects.create(task=task, kind='edited', content='消息已修改；编辑前的对话和结果保留在历史中。')
-        if conversation.title == original.content[:60]:
-            conversation.title = content[:60]
+        if (conversation.title in (original.content[:60], _question_title(original.content)) and
+                not conversation.messages.filter(role=Message.Role.USER, reply_style__isnull=True,
+                                                 superseded_by__isnull=True).exclude(pk=new_message.pk).exists()):
+            conversation.title = _question_title(content)
             conversation.save(update_fields=['title', 'updated_at'])
         else:
             conversation.save(update_fields=['updated_at'])
@@ -591,17 +745,21 @@ def memories(request):
 
 @api_required("PATCH", "DELETE")
 def memory_detail(request, memory_id):
-    memory = get_object_or_404(Memory, id=memory_id, owner=request.user)
-    if request.method == "DELETE":
-        with transaction.atomic():
-            memory = get_object_or_404(Memory.objects.select_for_update(), id=memory_id, owner=request.user)
+    with transaction.atomic():
+        memory = get_object_or_404(Memory.objects.select_for_update(), id=memory_id, owner=request.user)
+        data = payload(request) if request.method == "PATCH" or request.body else {}
+        # Another tab, or a new correction learned from chat, can replace
+        # the note between opening the form and submitting a change.
+        if 'previous_updated_at' in data and data['previous_updated_at'] != timestamp(memory.updated_at):
+            raise APIError("这条记忆已更新。请保留你的修改，关闭后重新核对。", 409)
+        if request.method == "DELETE":
             record_deletion('memory', memory.id)
             memory.delete()
-        return HttpResponse(status=204)
-    memory.content = string_value(payload(request), "content", 6000)
-    memory.source_turn = None
-    memory.source_conversation = None
-    memory.save(update_fields=["content", "source_turn", "source_conversation", "updated_at"])
+            return HttpResponse(status=204)
+        memory.content = string_value(data, "content", 6000)
+        memory.source_turn = None
+        memory.source_conversation = None
+        memory.save(update_fields=["content", "source_turn", "source_conversation", "updated_at"])
     return JsonResponse({"memory": serialize_memory(memory)})
 
 

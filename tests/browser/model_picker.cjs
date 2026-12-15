@@ -507,7 +507,7 @@ test("a provider with multiple models requires a specific choice and preserves t
       return rect.top >= bounds.top && rect.bottom <= bounds.bottom && label.scrollWidth <= label.clientWidth + 1;
     });
     assert.equal(visibleID, true);
-    assert.match(await page.locator("#ai-consent-text").innerText(), /1 次/);
+    assert.equal(await page.locator("#consent-limit").innerText(), "调用 1 次");
     assert.deepEqual(await page.locator("#consent-models li").allTextContents(), ["Kimi · kimi-2026-example-extended-b"]);
     await audience.tap();
     await menu.locator('[data-value="team"]').tap();
@@ -517,6 +517,61 @@ test("a provider with multiple models requires a specific choice and preserves t
     assert.equal(await draft.inputValue(), text);
   }
   assert.deepEqual(errors, []);
+});
+
+test("the mobile confirmation shows four complete lines and keeps a longer draft scrollable", async t => {
+  const browser = await launch(), errors = [];
+  t.after(async () => { await browser.close(); assert.deepEqual(errors,[]); });
+  const page = await isolatedPage(browser,errors,true);
+  const draft = page.locator("#message-input");
+  await page.setViewportSize({width:320,height:650});
+  const text = "@Kimi 学习计划\n背单词 90 分钟\n复习语法 60 分钟\n练口语 30 分钟";
+  for (const value of [text,text.repeat(12)]) {
+    await draft.fill(value);
+    await draft.press("Enter");
+    await page.locator("#ai-consent-confirm").waitFor();
+    const {visible,full,line} = await draft.evaluate(n => ({
+      visible:n.clientHeight, full:n.scrollHeight, line:parseFloat(getComputedStyle(n).lineHeight)
+    }));
+    assert.ok(visible >= 4 * line);
+    assert.equal(visible % line, 0);
+    assert.equal(full <= visible + 1, value === text);
+    await page.locator("#ai-consent-cancel").tap();
+    assert.equal(await draft.inputValue(), value);
+  }
+});
+
+test("short confirmation shows the actual question and never submits when previewing it", async t => {
+  const browser = await launch(), errors = [];
+  t.after(async () => { await browser.close(); assert.deepEqual(errors,[]); });
+  const page = await isolatedPage(browser, errors, true);
+  const draft = page.locator("#message-input"), preview = page.locator("#consent-question");
+  const confirm = page.locator("#ai-consent-confirm");
+  for (const [width,height] of [[667,353],[540,240],[320,355]]) {
+    await page.setViewportSize({width,height});
+    const text = "@Kimi 请保留这一行\n" + "阅读计划📚 ".repeat(32) + "\n<img src=no> 最后一行";
+    await draft.fill(text);
+    await draft.press("Enter");
+    await confirm.waitFor();
+    assert.ok(await draft.isHidden());
+    assert.ok(await preview.isVisible());
+    assert.match(await preview.locator("summary").innerText(), /本次问题[\s\S]*请保留这一行/);
+    await preview.locator("summary").tap();
+    assert.equal(await page.locator("#consent-question-text").textContent(), text);
+    assert.equal(await preview.locator("img").count(), 0);
+    assert.ok(await confirm.evaluate(b=>{
+      const r=b.getBoundingClientRect();
+      return b.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+    }));
+    await preview.locator("summary").tap();
+    assert.ok(await page.locator("#consent-question-text").isHidden());
+    await page.setViewportSize({width:390,height:844});
+    await draft.waitFor();
+    assert.ok(await preview.isHidden());
+    await page.locator("#ai-consent-cancel").tap();
+    assert.equal(await draft.inputValue(), text);
+    assert.equal(await preview.locator("p").textContent(), "");
+  }
 });
 
 test("the confirmation card shows who receives a named draft on short screens, including at large type", async t => {

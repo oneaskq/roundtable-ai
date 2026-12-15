@@ -130,7 +130,7 @@ def _validated_legacy_checkpoint(run):
             note.target_provider
             or note.status != 'included'
             or not note.public_order
-            or note.content.startswith('引用第 ')
+            or note.content.startswith(('引用第 ', '引用回答'))
             or (note.created_at <= confirmed_at if confirmed_at else note.public_order <= first_analysis)
         ):
             return None

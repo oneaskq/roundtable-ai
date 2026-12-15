@@ -1,17 +1,3 @@
-/* A first visit should explain the value of comparing answers before a call. */
-.home-intro, .auth-example {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-wrap: wrap;
-  gap: 0 6px;
-  font-size: 14px;
-  line-height: 1.6;
-  color: var(--muted);
-  margin-top: 8px;
-}
-.auth-example { margin-top: 16px; }
-.auth-card:has(#auth-form[hidden]) .auth-example { display: none; }
 .auth-card:has(#auth-form:not([hidden])) .auth-footnote { margin-top: 14px; }
 .example-trigger {
   display: inline-flex;
@@ -39,29 +25,109 @@
 #review-setup p { margin: 0 0 8px; color: var(--ink-secondary); }
 #review-setup .button { min-height: 34px; font-size: 13px; }
 .review-return { margin: 0 0 14px; }
-#consent-method { color: var(--muted); font-weight: 400; }
+#consent-limit {
+  margin-inline-start: auto;
+  color: var(--ink-secondary);
+  font-size: 13px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+#consent-audience-label:has(#consent-recipients:not([hidden])) #consent-limit {
+  float: inline-end;
+  margin-inline-start: 8px;
+}
+#consent-title { font-size: 14px; font-weight: 600; }
+#consent-question { display: none; margin-block: 4px 6px; }
+.ai-consent:has(#ai-consent-save[hidden]) #consent-question,
+:root[data-keyboard="short"] #consent-question { display: block; }
+@media (max-height: 390px) {
+  #consent-question { display: block; }
+}
+#consent-question summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  padding-inline: 10px;
+  border-radius: 12px;
+  background: var(--surface-subtle);
+  color: var(--ink);
+  list-style: none;
+  cursor: pointer;
+  font-size: 13px;
+}
+#consent-question summary::-webkit-details-marker { display: none; }
+#consent-question summary:hover { background: var(--surface-hover); }
+#consent-question summary span { flex: none; font-weight: 500; }
+#consent-question .chevron { width: 16px; height: 16px; flex: none; margin-inline-start: auto; }
+#consent-excerpt { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--muted); }
+#consent-question[open] summary { position: sticky; top: 0; }
+#consent-question[open] .chevron { transform: rotate(180deg); }
+#consent-question[open] #consent-excerpt { display: none; }
+#consent-question-text { padding: 8px 10px; color: var(--ink); white-space: pre-wrap; }
 #ai-consent-text { color: var(--ink); }
+.consent-fill {
+  min-height: 34px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 500;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.consent-fill:is(:hover, :focus-visible) { background: var(--surface-hover); }
+.consent-context {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 2px 10px;
+  margin-block: 6px;
+}
+.consent-context:not(:has(> :not([hidden]))) { display: none; }
+#consent-history, #consent-window-label { margin: 0; max-width: 100%; }
 #consent-models {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
-  gap: 5px;
-  margin: 10px 0 7px;
+  gap: 2px 12px;
+  max-width: 100%;
+  margin: 0;
   padding: 0;
   list-style: none;
 }
 #consent-models li {
   max-width: 100%;
   overflow-wrap: anywhere;
-  border: 1px solid var(--panel-border);
-  border-radius: 7px;
-  background: var(--surface-subtle);
-  color: var(--ink-secondary);
-  padding: 2px 7px;
-  font-size: 12px;
+  color: var(--muted);
+  font-size: 13px;
   line-height: 1.5;
 }
-#consent-scope, #consent-privacy { color: var(--muted); line-height: 1.6; }
+#consent-scope, #consent-privacy { color: var(--muted); line-height: 1.6; font-size: 13px; }
+#consent-scope:not([hidden]), #consent-privacy:not([hidden]) { display: inline; }
+#consent-window-label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  justify-content: space-between;
+  font-size: 14px;
+}
+#consent-window {
+  font: inherit;
+  width: auto;
+  max-width: 100%;
+  min-height: 38px;
+  border-radius: 12px;
+  padding: 5px 9px;
+  background: var(--surface-muted);
+  color: var(--ink);
+  border: 1px solid var(--line);
+}
 #review-fields > .one-turn-choice, .one-turn-choice {
   display: flex;
   flex-wrap: wrap;
@@ -78,98 +144,6 @@
 .one-turn-choice small { font-weight: 400; font-size: 12px; color: var(--muted); }
 #review-fields > #review-history { margin-top: 10px; }
 #review-history:has(:checked) small, #consent-history:has(:checked) small { display: none; }
-@media (max-height: 520px) {
-  #consent-models { margin-block: 5px; }
-}
-#discussion-example {
-  --example-accent: #156b54;
-  --example-tint: #eef8f3;
-  width: min(550px, 100vw - 28px);
-  line-height: 1.6;
-  overscroll-behavior: contain;
-  overflow-wrap: anywhere;
-}
-:root[data-theme="dark"] #discussion-example { --example-accent: #89d8bd; --example-tint: #233a33; }
-#discussion-example p, #discussion-example h3 { margin: 0; }
-#discussion-example .dialog-heading { align-items: flex-start; margin-bottom: 14px; }
-#discussion-example h2 { font-size: 20px; margin-top: 3px; }
-#example-caption { font-size: 12px; color: var(--muted); }
-.example-switch {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0,1fr));
-  gap: 3px;
-  padding: 3px;
-  margin-block: 14px;
-  border-radius: var(--r-md);
-  background: var(--surface-muted);
-}
-.example-switch button {
-  min-height: 39px;
-  border: 0;
-  padding: 5px 8px;
-  border-radius: var(--r-sm);
-  font-size: 14px;
-  color: var(--muted);
-  background: transparent;
-}
-.example-switch button[aria-pressed="true"] {
-  background: var(--paper);
-  color: var(--ink);
-  font-weight: 600;
-  box-shadow: var(--shadow-xs);
-}
-.example-switch button:focus-visible { outline: 2px solid var(--ink); }
-.example-rest { display: flex; align-items: center; justify-content: space-between; margin: 14px 0 9px; gap: 8px; flex-wrap: wrap; }
-.example-rest label { font-size: 14px; font-weight: 550; }
-.example-rest select { width: auto; min-height: 40px; padding: 6px 12px; }
-#example-finish { color: var(--example-accent); font-size: 14px; }
-#example-visual .chart-original, .example-plain { white-space: pre-line; }
-.example-question { border-radius: var(--r-md); background: var(--bubble); padding: 12px 15px; }
-.example-voices { display: grid; gap: 10px; padding: 18px 2px; }
-.example-voices p { display: grid; grid-template-columns: auto 1fr; gap: 14px; color: var(--ink-secondary); }
-.example-voices strong { color: var(--ink); font-weight: 600; }
-.example-conditions { border: 0; margin: 0; padding: 0; min-width: 0; }
-.example-conditions legend { font-weight: 600; padding: 0 2px; margin-bottom: 5px; }
-.example-conditions label {
-  display: flex;
-  align-items: center;
-  padding: 8px 10px;
-  cursor: pointer;
-  border-radius: var(--r-sm);
-  gap: 9px;
-}
-.example-conditions label:hover { background: var(--surface-hover); }
-.example-conditions label:has(:checked) { background: var(--example-tint); color: var(--example-accent); }
-.example-conditions input[type="radio"] {
-  appearance: auto;
-  width: 16px;
-  min-height: 16px;
-  height: 16px;
-  flex: none;
-  accent-color: var(--example-accent);
-  margin: 0;
-  padding: 0;
-}
-.example-result { margin: 16px 2px 0; padding-left: 14px; border-left: 3px solid var(--example-accent); }
-#discussion-example h3 { font-size: 16px; font-weight: 600; margin-bottom: 4px; }
-.example-result p { color: var(--ink-secondary); }
-#discussion-example .dialog-actions { flex-wrap: wrap; margin-top: 18px; padding-top: 14px; }
-@media (max-width: 760px) {
-  .home-intro { flex-direction: column; gap: 8px; margin-top: 12px; }
-  .example-trigger { min-height: 42px; }
-  .example-conditions label { min-height: 44px; }
-  #discussion-example { padding: 18px; max-height: calc(100dvh - 24px); }
-  .example-voices p { gap: 10px; }
-}
-@media (max-width: 360px) {
-  .example-voices p { grid-template-columns: 1fr; gap: 2px; }
-}
-@media (max-height: 520px) {
-  .chat-view:has(#starter-prompts[hidden]) .home-intro { display: none; }
-}
-@media (max-height: 380px) {
-  .chat-empty .home-intro { display: none; }
-}
 @media (forced-colors: active) {
   .example-conditions label:has(:checked) { outline: 1px solid Highlight; outline-offset: -1px; }
 }

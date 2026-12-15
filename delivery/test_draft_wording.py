@@ -37,6 +37,23 @@ class DraftWordingTests(SimpleTestCase):
         for cancel in ('不用重新写通知了。', '别再写这条群公告。', '取消拟稿，请只检查时间。', '不用写读书会改期通知了。'):
             self.assertFalse(sendable_draft(value, [request, cancel], ['可原样发送：' + draft]), cancel)
 
+    def test_switching_topics_does_not_resurrect_an_old_copyable_message(self):
+        from .draft_wording import wants_sendable_text
+        request = '帮我写一条读书会改期通知。'
+        stale = '读书会改到周二。'
+        draft = {'sendable_text': stale}
+        def wanted(*turns):
+            return wants_sendable_text([{'role': 'user', 'content': text} for text in turns])
+        for task in ('什么是光合作用？', '请帮我解释量子纠缠。', '换个话题，说说上海。',
+                     '18 × 25 是多少？', '@Kimi 写一段 Python 代码。', 'Compare two job offers.'):
+            with self.subTest(task):
+                self.assertFalse(wanted(request, task, '再短一点。'))
+                self.assertFalse(sendable_draft(draft, [request, task], ['可原样发送：' + stale]))
+                self.assertTrue(wanted(request, task, request))
+        for revision in ('再短一点', '定在周二', '语气改得温和些', '帮我检查这条通知的措辞',
+                         '最后加上“换个话题”。'):
+            self.assertTrue(wanted(request, revision), revision)
+
     def test_revising_a_previous_notice_does_not_revive_an_old_promise(self):
         draft = '请周二下午三点到青禾书屋二楼参加读书会。'
         bits = {'sendable_text': draft + '我们今天就付订金。'}

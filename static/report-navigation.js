@@ -24,6 +24,8 @@
       const decision = report.decision;
       if (!decision.summary?.recommendation || !nodes[index].hasAttribute("data-report-id")) return;
       const article = nodes[index];
+      // A connected report is retained only with all of its original peers.
+      if (article.parentElement === container) return;
       const title = decision.answer_review ? "审查结果" : "圆桌结论";
       const label = el("h3",{class:"report-heading-title",text:title,tabindex:"-1",id:"report-title-" + index});
       article.setAttribute("aria-labelledby",label.id);

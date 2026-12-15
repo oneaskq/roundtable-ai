@@ -28,5 +28,27 @@
     }
     return false;
   }
-  window.RoundtableText = {count, measure, tooLong, longHistory, messageLimit:12000, supplementLimit:2000};
+  // Use whole question/answer pairs only. IDs are confirmed again on the
+  // server. A saved question already appears as the last user message.
+  function recentMessages(messages, draft) {
+    const turns = (messages || []).filter(row => !row.superseded_by && ["user","assistant"].includes(row.role));
+    let question = draft;
+    if (question == null) {
+      const saved = turns.pop();
+      if (!saved || saved.role !== "user" || saved.review_target) return [];
+      question = saved.content;
+    }
+    const ids = [];
+    let size = JSON.stringify(question || "").length + 40;
+    for (let i = turns.length - 1; i >= 1 && ids.length < 6; i -= 2) {
+      const user = turns[i-1], reply = turns[i];
+      if (user.role !== "user" || reply.role !== "assistant" || !user.id || !reply.id ||
+          !user.content || !reply.content || user.review_target || reply.review_target) break;
+      size += JSON.stringify(user.content).length + JSON.stringify(reply.content).length + 80;
+      if (size > 24000) break;
+      ids.unshift(user.id, reply.id);
+    }
+    return turns.length > ids.length ? ids : [];
+  }
+  window.RoundtableText = {count, measure, tooLong, longHistory, recentMessages, messageLimit:12000, supplementLimit:2000};
 })();

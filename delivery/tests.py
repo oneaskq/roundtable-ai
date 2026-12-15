@@ -110,6 +110,27 @@ class DeliveryTests(TestCase):
         generate.assert_called_once_with([{'role': 'user', 'content': '整理一份学习计划'}], connection=get_connection())
 
     @override_settings(AI_MODEL='test/model', AI_GATEWAY_API_KEY='fake', SERVICE_REGION='test')
+    def test_legacy_response_omits_previous_turns_when_the_user_says_so(self):
+        from workspace.reply_style import active_style
+        self.approve_chat()
+        Message.objects.create(conversation=self.conversation, role='system', content='偏好',
+                               reply_style={'language':'en'})
+        goal = '不要用以前的聊天记录，给一条旅行建议。'
+        self.task.goal = goal
+        self.task.save()
+        Message.objects.create(conversation=self.conversation, role='user', content=goal)
+        seen = []
+
+        def answer(context, **kwargs):
+            seen.append((context, active_style.get()))
+            return '提前规划行程。'
+
+        with patch('delivery.views.generate_reply', side_effect=answer):
+            response = self.post(f'conversations/{self.conversation.id}/respond', {'confirm_cost': True})
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(seen, [([{'role':'user', 'content':goal}], {})])
+
+    @override_settings(AI_MODEL='test/model', AI_GATEWAY_API_KEY='fake', SERVICE_REGION='test')
     def test_late_response_cannot_overwrite_a_new_execution(self):
         self.approve_chat()
         newer_id = uuid.uuid4()

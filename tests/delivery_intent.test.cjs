@@ -7,6 +7,22 @@ const window = {};
 vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../static/delivery-intent.js'), 'utf8'), {window});
 const {requestedMode} = window.RoundtableDelivery;
 
+test("translate only the example and keep independent checks, recipients and output instructions", () => {
+  const {mentionsOfficeFormat,discussionChoice} = window.RoundtableDelivery;
+  for (const message of ["帮我翻译：我需要 PDF 文件，同时分析风险", "@DeepSeek 请翻译：请导出 PPT",
+    "翻译“我需要 PDF”，然后核对里面的数字", "润色"+"“".repeat(4000)+"「请生成 PDF」"]) {
+    assert.equal(requestedMode(message),"text");
+    assert.equal(mentionsOfficeFormat(message),false);
+  }
+  assert.equal(discussionChoice("帮我翻译：我需要 PDF 文件，同时分析风险").mode,"roundtable");
+  assert.equal(discussionChoice("@DeepSeek 请翻译：请导出 PPT").provider,"deepseek");
+  for (const message of ["翻译：帮我导出为 DOCX，并导出 PDF","＠千问 来份 PDF 吧",
+    "@Kimi：翻译：我需要 PDF，同时制作 PPT","Translate: create a PDF, then export a DOCX"]) {
+    assert.equal(requestedMode(message),"files",message);
+    assert.ok(mentionsOfficeFormat(message));
+  }
+});
+
 test('explicit output and download requests select the file workflow', () => {
   for (const message of ['生成一个可以下载的文件', '给我一份 CSV', '做一个 HTML 网页',
     '读取报价单，并将结果整理成文件发我', '把上一段写成一份文档',
@@ -55,10 +71,13 @@ test("only the question after a report quote can request an office file", () => 
 
 test("a negated output is neither a new file nor an edit of an older file", () => {
   for (const message of ["不生成 PDF", "别再导出 Word", "我不需要 Excel", "无须生成 PPT",
+    "文字就行，不用做文件", "请生成 PDF，算了，文字就行，不用做文件", "别做 PDF", "不要来一份 PDF",
+    "来份 PDF 的说明", "Word 这个单词怎么发音？", "请导出 CSV，但不用专门做成附件",
     "请导出 Word，无须生成任何文件", "请生成 Excel，但不生成文件", "请分析这份 PDF，别做成文档",
     "只给译文：生成一份 PDF。", "用更轻松的口吻重写“请导出工作簿”"])
     for (const previous of [false,true]) assert.equal(requestedMode(message, previous), "text", message);
   for (const message of ["导出 CSV，不生成 PDF", "无须生成 Word，给我一份 Excel", "不用分析，直接生成 PDF",
+    "来个 csv", "来份 PDF 吧", "再来一个 XLSX 文件", "文字就行，还是给我一份 Excel",
     "重写“周一见”，并生成文件", "只给译文：“发送一份 PDF”，并导出 PPT"])
     assert.equal(requestedMode(message), "files", message);
 });

@@ -362,13 +362,18 @@ def respond(request, conversation_id):
         if not changed:
             return JsonResponse({'error': '任务已被处理，请刷新。'}, status=409)
         TaskEvent.objects.create(task=task, kind='model_requested', content='已请求通用对话模型；本次没有代码执行或联网工具。')
-        context = []
-        for item in Message.objects.filter(conversation=conversation, role__in=['user', 'assistant'],
-                                           superseded_by__isnull=True).order_by('created_at', 'id'):
-            entry = {'role': item.role, 'content': item.content}
-            if item.role == 'assistant' and item.provider_context:
-                entry['_provider_context'] = item.provider_context
-            context.append(entry)
+        from workspace.memory_rules import declines_history
+        current_only = declines_history(task.goal)
+        if current_only:
+            context = [{'role': 'user', 'content': task.goal}]
+        else:
+            context = []
+            for item in Message.objects.filter(conversation=conversation, role__in=['user', 'assistant'],
+                                               superseded_by__isnull=True).order_by('created_at', 'id'):
+                entry = {'role': item.role, 'content': item.content}
+                if item.role == 'assistant' and item.provider_context:
+                    entry['_provider_context'] = item.provider_context
+                context.append(entry)
 
     usage = None
 
@@ -394,7 +399,9 @@ def respond(request, conversation_id):
             return JsonResponse({'error': '任务已暂停或结束，未发起本次模型请求。'}, status=409)
     try:
         from workspace.personal_memory import memory_context
-        with usage_tracking() as tracker, memory_context(request.user.pk, context[-1]['content'], conversation_id):
+        style_chat = None if current_only else conversation_id
+        with usage_tracking() as tracker, memory_context(request.user.pk, context[-1]['content'], style_chat,
+                                                       paused=current_only):
             content = generate_reply(context, connection=connection)
             usage = getattr(content, 'usage', None)
     except ProviderError as error:

@@ -40,6 +40,74 @@ class NamedMembersTests(TestCase):
     def submit(self, **overrides):
         return self.client.post(self.base + '/collaborate', {**self.body, **overrides}, content_type='application/json')
 
+    def recent_options(self, pairs=3):
+        older = timezone.now() - timedelta(days=1)
+        ids = []
+        for i in range(8):
+            role = 'assistant' if i % 2 else 'user'
+            msg = Message.objects.create(conversation=self.conversation, role=role,
+                                         content=f'第{i}条历史记录' if i else '很早的消息' * 5000)
+            Message.objects.filter(pk=msg.pk).update(created_at=older + timedelta(minutes=i))
+            ids.append(str(msg.pk))
+        return dict(direct_member_id=self.ids[0], round_audience='recent_member', discussion_mode='quick',
+                    expected_max_calls=1, pause_memory=True, round_sources_only=True,
+                    recent_message_ids=ids[-2*pairs:])
+
+    def test_recent_scope_sends_only_the_approved_pairs_and_new_question_once(self):
+        from workspace.models import Memory
+        Memory.objects.create(owner=self.task.owner, content='请用中文回答。')
+        options = self.recent_options()
+        result = self.submit(**options)
+        self.assertEqual(result.status_code, 202, result.content)
+        run = TeamRun.objects.get()
+        expected = [f'第{i}条历史记录' for i in range(2, 8)] + [self.task.goal]
+        self.assertEqual([row['content'] for row in run.input_context], expected)
+        self.assertTrue(run.decision_state['round_sources_only'])
+        self.assertTrue(run.decision_state['pause_memory'])
+        self.assertNotIn('question_only', run.decision_state)
+        self.assertEqual(run.decision_state['recent_pairs'], 3)
+        self.assertNotIn('recent_message_ids', result.json()['run']['decision'])
+        self.assertLess(self.submit(**options).status_code, 300)
+        self.assertEqual(TeamRun.objects.count(), 1)
+        with patch('delivery.decision_team_engine.generate_reply', return_value='{"reply":"请说明两种方案的区别。"}') as send:
+            process_next_run()
+        self.assertEqual(send.call_count, 1)
+        packet = json.loads(send.call_args.args[0][0]['content'])
+        self.assertEqual([row['content'] for row in packet['conversation']], expected)
+        self.assertEqual(packet['recent_pairs'], 3)
+        self.assertNotIn('很早的消息', str(packet))
+        self.assertNotIn('请用中文回答', str(packet))
+        self.assertEqual(self.conversation.messages.filter(role='user').count(), 5)
+
+    def test_recent_scope_cannot_widen_an_explicit_current_only_question(self):
+        self.task.goal = '不要参考之前的对话，比较两种方案'
+        self.task.save(update_fields=['goal'])
+        self.conversation.messages.update(content=self.task.goal)
+        result = self.submit(**self.recent_options())
+        self.assertEqual(result.status_code, 409, result.content)
+        self.assertEqual(result.json()['code'], 'recent_context_changed')
+        self.assertFalse(TeamRun.objects.exists())
+
+    def test_recent_scope_rejects_stale_foreign_reordered_and_mixed_ranges_before_queue(self):
+        options = self.recent_options(2)
+        ids = options['recent_message_ids']
+        other = Conversation.objects.create(owner=self.task.owner)
+        alien = Message.objects.create(conversation=other, role='user', content='第4条历史记录')
+        for invalid in ([], None, [ids[0]], [str(alien.pk), *ids[1:]], ids[::-1], ids * 2,
+                        [*ids[:2], *ids[:2]], ids[:2], 'wrong'):
+            with self.subTest(invalid=invalid):
+                result = self.submit(**{**options, 'recent_message_ids': invalid})
+                self.assertEqual(result.status_code, 409, result.content)
+                self.assertEqual(result.json()['code'], 'recent_context_changed')
+        for invalid in (dict(question_only=True), dict(round_sources_only=False), dict(pause_memory=False),
+                        dict(round_audience='member'), dict(discussion_mode='deep'), dict(expected_max_calls=14)):
+            self.assertEqual(self.submit(**{**options, **invalid}).status_code, 400, invalid)
+        Message.objects.filter(pk=ids[-1]).update(superseded_by=self.conversation.messages.last())
+        self.assertEqual(self.submit(**options).status_code, 409)
+        self.assertFalse(TeamRun.objects.exists())
+        self.task.refresh_from_db()
+        self.assertEqual(self.task.status, 'waiting')
+
     def mention(self, run, name):
         return self.client.post(self.base + '/team-messages',
             {'run_id': str(run.pk), 'client_request_id': str(uuid.uuid4()), 'content': '这个条件怎么理解？',
@@ -236,6 +304,24 @@ class NamedMembersTests(TestCase):
         self.assertEqual(output['original_reply'], '答案是 75。')
         self.assertNotIn('sendable_text', output)
         self.assertIn('系统复算得到 (0.2+0.1)×2500 = 750', output['reply'])
+        self.assertIn(output['reply'], Message.objects.get(pk=run.decision_state['result_message_id']).content)
+
+    @patch('delivery.decision_team_engine.generate_reply')
+    def test_fraction_uses_one_call_and_restores_an_exact_answer_if_the_member_adds_denominators(self, generate):
+        generate.return_value = '{"reply":"答案是 3/5。", "sendable_text":"3/5"}'
+        run = self._ask_low('计算一下 1/2 + 2/3')
+        process_next_run()
+        run.refresh_from_db()
+        self.assertEqual((run.status, run.calls_used, generate.call_count), ('completed', 1, 1))
+        sent = json.loads(generate.call_args.args[0][0]['content'])
+        self.assertEqual(sent['verified_math']['result'], '7/6')
+        self.assertEqual(sent['verified_math']['common_denominator'], 6)
+        self.assertNotIn('verified_calculation', sent)
+        self.assertIn('LaTeX', generate.call_args.kwargs['system_instruction'])
+        output = json.loads(run.steps.get().output)
+        self.assertEqual(output['original_reply'], '答案是 3/5。')
+        self.assertNotIn('sendable_text', output)
+        self.assertIn(r'\frac{7}{6}', output['reply'])
         self.assertIn(output['reply'], Message.objects.get(pk=run.decision_state['result_message_id']).content)
 
     @patch('delivery.decision_team_engine.generate_reply')

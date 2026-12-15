@@ -12,12 +12,44 @@ from .decision_questions import requests_short_answer, unquoted_request, written
 from .direct_answers import text_transformation
 from .direct_format import output_rules
 
-KINDS = ('timeline', 'bars', 'trend', 'comparison', 'none')
+KINDS = ('timeline', 'bars', 'trend', 'share', 'comparison', 'none')
+_SHARE = re.compile(r'占比|所占比例|各占(?:多少|百分之多少)|构成|组成|份额|饼图|饼状图|扇形图|环形图|圆环图|'
+                    r'(?:时间|开支|支出|开销|花费|经费|预算)(?:都?花在哪|去向|分布|分配|结构)|'
+                    r'\b(?:pie|donut|doughnut) chart\b|\b(?:breakdown|composition|proportions?)\b', re.I)
+_NOT_PARTS = re.compile(r'多选|重复计|重叠|可兼选|交叉统计|同时进行|并行|不互斥|非互斥|不能相加|'
+                        r'待定|未知|不详|未计入|未列入|尚未统计|漏算|还没算|未提供|有遗漏|缺了|缺少|'
+                        r'报价|比价|方案|套餐|单价|售价|折扣|月费|得分|分数|成绩|评分|满意度|增长|增幅|'
+                        r'收益率|转化率|达标率|通过率|正确率|利率|完成率|准确率|命中率|占用率|覆盖率|出勤率|'
+                        r'单选题|同比|环比|较上|份额变化|各自的?比例|'
+                        r'\b(?:overlap|growth|score|prices?|rates?|plans?|options?|multiple.choice)\b', re.I)
+_PART_UNIT = re.compile(r'%|元|万元|亿元|美元|欧元|港元|人|人次|份|次|个|件|台|单|万人|户|家|张|'
+                        r'小时|分钟|秒|天|公里|千米|米|千克|公斤|克|千瓦时|页|字|本|GB|MB|TB|ms|km|kg|kWh|L|ml')
+_PARTS_ASK = re.compile(
+    r'(?:请|帮我|请帮我)?(?:算算|算一下|计算|看看|看下|看一下|算|画一?[个张]?|做一?[个张]?|给我一?[个张]?)?'
+    r'(?:(?:本月|这个月|我的|这几项|这些|各项|各类)?(?:生活开支|开支|花销|支出|用时|时间|任务|人数)?的?)?'
+    r'(?:占比|所占比例|各占多少|各占百分之多少|构成|饼图|饼状图|扇形图|环形图|圆环图)')
 _COMPARE = re.compile(r'比较|对比|对照|选哪|如何选|怎么选|哪(?:个|家|种|项|一[个家项种])|权衡|取舍|二选一|选[择不]?[甲乙丙AB]|'
                       r'\b(?:vs\.?|versus|compare|comparison|which|choos(?:e|ing)|trade[- ]?offs?)\b', re.I)
 _COMPARE_TABLE = re.compile(r'对照表|对比表|比较表|(?:用|做|给|列|生成).{0,5}表格.{0,5}(?:比较|对比|对照)|comparison table', re.I)
+_TABLE_OUTPUT = re.compile(
+    r'(?:用|以|列成|写成|做成|整理成|改成|生成|换成|转成|排成|只要|只给我?|给我|输出)'
+    r'\s*(?:一?[张个份])?\s*(?:markdown\s*)?(?:表格|对照表|比较表|对比表)(?![里中内上下]|的?(?:数据|内容|数字|第))'
+    r'|(?:^|[，,。])\s*(?:请)?表格(?:展示|列出|呈现|就好|就行)'
+    r'|\b(?:in|as|into|give me|make|create|show me)\s+(?:a\s+)?(?:markdown\s+|comparison\s+)?table\b', re.I)
+_OTHER_OUTPUT = re.compile(
+    r'(?:不用|不需|不要|不必|不想|无需|别|去掉|避免|取消|禁止).{0,12}(?:表格|对照表|比较表|对比表)'
+    r'|表格(?:就)?(?:不要|不用)|(?:纯|只要|只用|只给|只输出)(?:文本|文字)|图表|(?:柱状|条形|折线|趋势|饼)图|可视化'
+    r'|(?:如何|怎么|为什么|为啥|教我)(?:使|要使?)?用表格|(?:教我|解释|讨论).{0,8}(?:生成|输出)表格'
+    r'|\b(?:no|without|avoid|not|don.t|instead of)\b.{0,16}\btables?\b|\b(?:csv|json|charts?|graphs?|html|excel)\b', re.I)
 _PLAIN = re.compile(
     r'(?:只|仅)(?:想|需要|用|要|给我?|显示|保留|返回|输出|写|提供|看|以){0,3}(?:纯)?(?:文字|文本|正文|表格|原文|代码|结果|列表)'
+    r'|(?:^|[，,。；;])\s*(?:请你?|麻烦你?|能不能|可以|帮我|再|这次|直接){0,3}(?:把|将)?'
+    r'(?:(?:刚才|上面|前面|上一条|这些|它们?)(?:的)?(?:回答|回复|内容|数据)?)?'
+    r'(?:还是|就用|改用|改成|换成|用|做成|整理成|列成|转成|给我)(?:一?[张个])?'
+    r'(?:文字|文本|表格?)(?:说|回答|说明|展示|显示|列出|呈现)?(?:一下)?(?:就好|就行|我?看看|试试)?[吧吗呢。！？!?\s]*$'
+    r'|^(?:纯?(?:文字|文本)|表格|原文)(?:就好|就行)(?:[，,。！!?\s]|$)'
+    r'|^(?:图表?|表格)(?:就)?(?:不用|不要)了[，,]\s*(?:只看|看)?(?:原文|文字|文本)'
+    r'|^(?:(?:can|could) you |please )?(?:give me|put (?:this|it|that) in|make (?:this|it|that)) a table(?:,? please)?[.!?\s]*$'
     r'|纯文本|纯文字|(?:不(?:要|用|必|需要|许)|别|无需|禁止|去掉|取消|避免|不要再)[^。；，,\n]{0,9}(?:图|可视化|表格)'
     r'|(?:plain\s*text|text\s*only|no (?:graphs?|charts?|visuals?)|without (?:any )?(?:charts?|graphs?)|'
     r'(?:only|just) (?:the )?(?:text|code|table|answer)|(?:do not|don.t) (?:draw|plot|visuali[sz]e))\b', re.I)
@@ -28,6 +60,7 @@ _RANGE = re.compile(r'(?<![0-9])([0-9]{1,2}[:：][0-9]{2})[ \t]*(?:[-–—~～�
                     r'([0-9]{1,2}[:：][0-9]{2})(?![0-9])')
 _REST = re.compile(r'^(?:小?休息|小休|休整|短休|放松|间歇|课间休息|休息一下|休息喝水|休息放松|break|rest)$', re.I)
 _DURATION = re.compile(r'[\(（]\s*([0-9]{1,3})\s*(?:分(?:钟)?|min)\s*[\)）]$', re.I)
+_OTHER_DAY = re.compile(r'翌日|次日|跨天|跨夜|第二天|二选一|任选其一')
 _SEPARATOR = re.compile(r'[，,；;、。！!？?\n]')
 _NUMERIC = re.compile(
     r'(?P<label>[\w\u4e00-\u9fff][\w\u4e00-\u9fff .·()（）+/-]{0,23}?)'
@@ -69,7 +102,7 @@ def _clean(value):
 def _timeline(text, slots):
     # Accept a single same-day schedule. No silent omission of unlabelled
     # intervals, overlapping alternatives, gaps or midnight rollovers.
-    if not 3 <= len(slots) <= 24 or re.search(r'翌日|次日|跨天|跨夜|第二天|二选一|任选其一', text):
+    if not 3 <= len(slots) <= 24 or _OTHER_DAY.search(text):
         return
     start = slots[0].start()
     prefix = text[:start]
@@ -168,6 +201,110 @@ def _consecutive(rows):
             all(left[0] == right[0] and right[1] == left[1] + 1 for left, right in zip(periods, periods[1:])))
 
 
+def _parts_source(request):
+    """Allow tightly spaced category lists such as '餐饮800元，交通200元'."""
+    if '|' in request:
+        return _table(request, 'bars', request)
+    if not request or len(request) > 5000:
+        return
+    from .member_address import addressed_body
+    body = addressed_body(request)
+    # Add an explicit separator only between a Chinese label and its value.
+    normalized = re.sub(r'(?<=[\u3400-\u9fff])(?=[0-9])', '：', body)
+    return _series(normalized, 'bars', normalized) or _series(body, 'bars', body)
+
+
+def verified_parts(request):
+    """Only a stand-alone question and its complete, single-unit list can be added."""
+    if not request or len(request) > 200 or not _SHARE.search(request) or _BLOCK.search(request):
+        return
+    from .decision_arithmetic import display_percentage
+    from .member_address import addressed_body
+    body = addressed_body(request)
+    if _NOT_PARTS.search(body) or _UNCERTAIN.search(body) or _plain_request(request):
+        return
+    parts = [s.strip() for s in _SEPARATOR.split(body) if s.strip()]
+    if not 3 <= len(parts) <= 7:
+        return
+    if _PARTS_ASK.fullmatch(parts[0]):
+        parts.pop(0)
+    elif _PARTS_ASK.fullmatch(parts[-1]):
+        parts.pop()
+    else:
+        return
+    if any(not re.fullmatch(r'[\u3400-\u9fffA-Za-z]{1,16}\s*[:：=]?\s*[0-9]+(?:\.[0-9]+)?\s*'
+                            r'(?:元|人|份|个|件|次|本|小时|分钟|页|张|克|千克)', s) for s in parts):
+        return
+    source = _parts_source('，'.join(parts))
+    if not source or len(source['rows']) != len(parts) or not _share_view(source, body, '').get('answer_chart'):
+        return
+    total = sum(Decimal(r['value']) for r in source['rows'])
+    items = [{**row, 'percent': display_percentage(Decimal(row['value']), total)} for row in source['rows']]
+    return {'unit': source['unit'], 'total': format(total, 'f'), 'items': items}
+
+
+def _share_view(chart, request, text):
+    """Use only a single, explicitly additive breakdown. Never pool rates or alternatives."""
+    if not chart:
+        return {}
+    rows, unit = chart['rows'], chart['unit']
+    context = request + '\n' + text
+    if (not 2 <= len(rows) <= 6 or not _PART_UNIT.fullmatch(unit) or re.search(r'\n[ \t]*\n', chart['excerpt'])
+            or not _SHARE.search(context) or _NOT_PARTS.search(context)
+            or any(_period(row['label']) or re.search(r'小计|总额|总数|整体|其中|所有|总量|全体|^总|率$', row['label'])
+                   for row in rows)):
+        return {}
+    amounts = {r['label']: Decimal(r['value']) for r in rows}
+    total = sum(amounts.values())
+    if sum(v > 0 for v in amounts.values()) < 2:
+        return {}
+    if unit == '%' and total != 100:
+        # These could be rounded or incomplete shares. Never silently scale them.
+        return {}
+    # Compare a complete set of labeled user values before adding them.
+    if re.search(r'[0-9]', request) and not _BLOCK.search(request):
+        source = _parts_source(request)
+        if source:
+            given = {r['label']: Decimal(r['value']) for r in source['rows']}
+            if (source['unit'] != unit or given.keys() != amounts.keys()
+                    or re.search(r'\n[ \t]*\n', source['excerpt'])):
+                return {}
+            for name in given:
+                if given[name] != amounts[name]:
+                    return {'number_warning': f'“{name}”在你的消息中是 {given[name]} {unit}，回答中是 {amounts[name]} {unit}。'
+                                              '请先核对原始数据，再比较占比。'}
+        elif len(re.findall(r'[0-9]+(?:\.[0-9]+)?', request)) >= 2:
+            # Multiple quantities in a request that we cannot reconcile with
+            # these rows may be an incomplete list, a change, or mixed units.
+            return {}
+    # Don't add one set of components when a separate total explicitly disagrees.
+    total_pattern = (r'(?:^|[，,。\n;；])\s*(?:(?:以上|这|全部|所有)?[一二三四五六1-6]?项)?'
+                     r'(?:合计|合起来|总计|共计|总共|总支出|总金额|总时长)(?:为|是|用时|花费)?[：:]?\s*'
+                     r'((?:[0-9]{1,14}|[0-9]{1,3}(?:,[0-9]{3}){1,4})(?:\.[0-9]{1,5})?)\s*'
+                     + re.escape(unit) + r'(?=[，,。；;！!？?\s]|$)')
+    for claim in re.finditer(total_pattern, context):
+        if Decimal(claim[1].replace(',', '')) != total:
+            return {}
+    return {'answer_chart': chart}
+
+
+def _share_paragraph(text, request):
+    """A separate commentary can include totals, e.g. '这四项合起来是 3,600 元。'"""
+    paragraphs = re.split(r'\n[ \t]*\n+', text)
+    if not 2 <= len(paragraphs) <= 5:
+        return
+    found = None
+    for paragraph in paragraphs:
+        if matched := _series(paragraph, 'share', request):
+            if found:
+                return
+            found = matched
+        elif (re.search(r'[:：=]\s*\S|另有|未计入|未列入|缺少|待定|其余|其他项目|未知|不详', paragraph)
+              or any(_NUMERIC.fullmatch(_clean(row)) for row in paragraph.splitlines())):
+            return
+    return found
+
+
 def _series(text, kind, request):
     rows, unit, start = [], '', None
     # Only convert one contiguous list. Each row must carry the unit and
@@ -216,6 +353,8 @@ def _series(text, kind, request):
     if not kind:
         if consecutive:
             kind = 'trend'
+        elif _SHARE.search(request):
+            kind = 'share'
         elif len(rows) >= 3 or re.search(r'比较|对比|图表|条形图|柱状图|可视化|chart|compare', request, re.I):
             kind = 'bars'
         else:
@@ -225,8 +364,59 @@ def _series(text, kind, request):
     return {'kind': kind, 'excerpt': text[start:end], 'unit': unit, 'rows': rows}
 
 
+_SCHEDULE_FIELDS = {
+    'range': re.compile(r'时间|起止时间|时段|时间段|时间安排'),
+    'start': re.compile(r'开始(?:时间|时刻)?|起始时间'),
+    'end': re.compile(r'结束(?:时间|时刻)?|截止时间'),
+    'task': re.compile(r'事项|任务|安排|活动|学习内容|学习任务|学习安排|任务内容|具体任务|内容|项目'),
+    'duration': re.compile(r'(?:时长|用时|持续时间)(?:\s*[（(]分钟?[）)])?'),
+}
+
+
+def _duration_cell(text, header):
+    """Require explicit units in either the cell or the column. Never round."""
+    minutes = re.fullmatch(r'([0-9]{1,3})\s*(分(?:钟)?|min)?', text, re.I)
+    fixed_minutes = '分' in header
+    if minutes and (fixed_minutes or minutes[2]):
+        return int(minutes[1])
+    if fixed_minutes:
+        return
+    if hours := re.fullmatch(r'([0-9]{1,2}(?:\.[0-9]{1,2})?)\s*小时', text):
+        value = Decimal(hours[1]) * 60
+        if value == int(value) and value < 1000:
+            return int(value)
+
+
+def _schedule_table(headers, items):
+    """Use all cells or keep the table. Reuse the same interval checks as prose."""
+    columns = {key:i for i, name in enumerate(headers) for key, pattern in _SCHEDULE_FIELDS.items()
+               if pattern.fullmatch(name)}
+    if len(columns) != len(headers) or columns.keys() - {'duration'} not in (
+            {'range', 'task'}, {'start', 'end', 'task'}):
+        return
+    lines, labels = [], []
+    for row in items:
+        times = (row[columns['range']] if 'range' in columns
+                 else row[columns['start']] + '–' + row[columns['end']])
+        label = row[columns['task']]
+        if not _RANGE.fullmatch(times) or _SEPARATOR.search(label):
+            return
+        labels.append(_DURATION.sub('', label).strip())
+        if 'duration' in columns:
+            index = columns['duration']
+            minutes = _duration_cell(row[index], headers[index])
+            if minutes is None or _DURATION.search(label):
+                return
+            label += f'（{minutes}分钟）'
+        lines.append(times + ' ' + label)
+    text = '\n'.join(lines)
+    chart = _timeline(text, list(_RANGE.finditer(text)))
+    if chart and [row['label'] for row in chart['rows']] == labels:
+        return chart
+
+
 def _table(text, kind, request):
-    """Read a single, complete two-column Markdown table; never pick a column arbitrarily."""
+    """Read one complete Markdown table with unambiguous columns."""
     lines = text.splitlines()
     selected = [i for i, line in enumerate(lines) if '|' in line]
     if (not 4 <= len(selected) <= 26 or selected[-1] - selected[0] + 1 != len(selected)
@@ -236,22 +426,20 @@ def _table(text, kind, request):
     for i in selected:
         clean = lines[i].strip().removeprefix('|').removesuffix('|')
         cells = [value.replace('**', '').strip() for value in clean.split('|')]
-        if len(cells) != 2 or not all(cells):
+        if not 2 <= len(cells) <= 4 or (table and len(cells) != len(table[0])) or not all(cells):
             return
         table.append(cells)
-    (category, metric), separators, *items = table
+    headers, separators, *items = table
     if not all(re.fullmatch(r':?-{3,}:?', cell) for cell in separators):
         return
     if not all(re.fullmatch(r'[\w \-/%％()（）·]{1,22}', name) for name in table[0]):
         return
-    if kind in ('', 'timeline') and re.fullmatch('时间|起止时间|时段|时间段|时间安排', category):
-        if not all(_RANGE.fullmatch(key) for key, _ in items):
+    if len(headers) > 2 or any(_RANGE.fullmatch(cell) for cell in items[0]):
+        if kind not in ('', 'timeline') or _OTHER_DAY.search(text):
             return
-        data = '\n'.join(key + ' ' + name for key, name in items)
-        chart = _timeline(data, list(_RANGE.finditer(data)))
-        if chart and len(chart['rows']) != len(items):
-            return
+        chart = _schedule_table(headers, items)
     elif kind != 'timeline':
+        metric = headers[1]
         header = re.fullmatch(r'(?P<title>[^（(]+)[（(](?P<unit>[^)）]+)[)）]', metric)
         title, unit = (header['title'].strip(), header['unit']) if header else (metric, '')
         if (_EXCLUDE_LABEL.search(title) or _UNCERTAIN.search(title)
@@ -285,8 +473,8 @@ _DERIVED = re.compile(
     r'\b(?:discount|adjust|calculate|change|convert|increase|deduct|round|tax|forecast|projected|correct)\w*\b', re.I)
 
 
-def _number_warning(chart, request):
-    """Compare only like-for-like, explicitly supplied data in this turn.
+def _number_warning(chart, request, origin='你的消息'):
+    """Compare only like-for-like, explicitly supplied data.
 
     Identical labels with the same unit can still refer to another metric.
     Keep a mismatch advisory, never silently replace what the writer said.
@@ -308,8 +496,57 @@ def _number_warning(chart, request):
     for row in chart['rows']:
         name, value, unit = row['label'], row['value'], chart['unit']
         if Decimal(expected[name]) != Decimal(value):
-            return (f'“{name}”在你的消息中是 {expected[name]} {unit}，回答中是 {value} {unit}。'
+            return (f'“{name}”在{origin}中是 {expected[name]} {unit}，回答中是 {value} {unit}。'
                     '请核对原始数据后再使用。')
+    return ''
+
+
+_REDRAW = re.compile(
+    r'(?:原?数据(?:别改|不变)[，,]\s*)?(?:请你?|麻烦你?|能不能|可以|帮我|再|这次|直接){0,3}(?:把|将)?'
+    r'(?:(?:刚才|刚刚|上面|前面|上一条|这些|这个|它们?)(?:的)?(?:回答|回复|内容|数据|结果|表格)?(?:我想|能)?)?'
+    r'(?:可视化|(?:横向|纵向)?(?:柱状图|条形图|折线图|趋势图|饼图|饼状图|环形图|扇形图)|'
+    r'(?:整理成|改成|换成|变成|做成|转成|用|改用|给我|我想看|只要|只用|画成?)'
+    r'(?:一?[张个])?(?:横向|纵向)?(?:图表?|柱状图|条形图|折线图|趋势图|饼图|饼状图|环形图|扇形图)(?:展示|显示|表示|呈现)?)'
+    r'(?:一下)?(?:就行|就好|我?看看|试试)?'
+    r'|(?:请你?|麻烦你?|能不能|可以|帮我|再|这次|直接){0,3}(?:用|改用)(?:柱状图|条形图|折线图|趋势图)'
+    r'(?:展示|对比|比较)(?:一下)?(?:这几|上述|上面几)(?:个?月|年|天|周|季度)的(?:人数|数量|次数|数据|销量)'
+    r'|(?:(?:can|could) you |please )?(?:put|turn|make|format) (?:this|that|it|the above) '
+    r'(?:(?:in|into|as) )?a chart(?:,? please)?', re.I)
+
+
+def redraw_reference(conversation):
+    """Use only the immediately preceding, already authorized question and answer."""
+    from .member_address import addressed_body
+    if [turn.get('role') for turn in conversation[-3:]] != ['user', 'assistant', 'user']:
+        return
+    previous, reply, latest = (turn['content'].strip() for turn in conversation[-3:])
+    if len(latest) > 80 or not _REDRAW.fullmatch(addressed_body(latest).rstrip('吧吗呢。！？!?. ')):
+        return
+    # A user's numbers take priority. Never look further back to fill in
+    # a missing value, or classify a model's numbers as user-provided.
+    if re.search('[0-9]', previous):
+        return addressed_body(previous), '你上一条消息'
+    if (not re.search('[0-9]', reply) or '【' in reply or reply.startswith('## 当前建议与条件')):
+        return
+    body = re.sub(r'^(?:DeepSeek|Kimi|千问|Qwen)(?: · [^：:\n]{1,60})?[：:]\s*', '', reply, flags=re.I)
+    return body, '上一条回答'
+
+
+def redraw_warning(chart, reference):
+    if reference and chart and chart.get('kind') in ('bars', 'trend', 'share'):
+        if chart.get('kind') == 'share':
+            original, origin = reference
+            source = _parts_source(original)
+            if source and source['unit'] == chart['unit']:
+                before = {r['label']: Decimal(r['value']) for r in source['rows']}
+                after = {r['label']: Decimal(r['value']) for r in chart['rows']}
+                if before.keys() != after.keys():
+                    return f'回答列出的项目与{origin}不同，请核对项目后再比较占比。'
+                if before != after:
+                    return f'回答列出的数值与{origin}不同，请核对原始数据后再比较占比。'
+            elif source:
+                return f'回答使用的单位与{origin}不同，请先核对单位。'
+        return _number_warning(chart, *reference)
     return ''
 
 
@@ -331,6 +568,14 @@ _SOCIAL = re.compile(r'(?:@[\w.-]+\s+)?(?:你好[呀啊吗]?|您好|大家好|�
 def allow_view_instruction(request):
     """Leave open-ended choices to the model, skip explicit format contracts and greetings."""
     return bool(request and not _SOCIAL.fullmatch(request.strip()) and not _plain_request(request))
+
+
+def table_output_requested(request):
+    """An explicit table as the deliverable, not data from an existing table."""
+    wording = unquoted_request(request)
+    return bool(_TABLE_OUTPUT.search(wording) and not _OTHER_OUTPUT.search(wording)
+                and not (requests_short_answer(wording) or text_transformation(wording)
+                         or written_message_request(wording) or _PROSE.search(wording) or output_rules(wording)))
 
 
 def _comparison(options, request, kind):
@@ -356,7 +601,7 @@ def _comparison(options, request, kind):
     return {'option_comparison': {'expanded': bool(kind or _COMPARE_TABLE.search(request))}}
 
 
-def answer_view(text, request, choice=None, *, latest=None, options=None):
+def answer_view(text, request, choice=None, *, latest=None, options=None, schedule=None):
     """Project public metadata. Omission supports old answers, an explicit opt-out wins."""
     if (not isinstance(text, str) or not 1 <= len(text.strip()) <= 5000 or not isinstance(request, str)
             or _BLOCK.search(text)):
@@ -370,6 +615,8 @@ def answer_view(text, request, choice=None, *, latest=None, options=None):
     if not numeric and not options:
         return {}
     if _plain_request(request) or (latest and latest != request and _plain_request(latest)):
+        return {}
+    if not options and table_output_requested(latest or request):
         return {}
     comparison = {}
     if options:
@@ -385,6 +632,10 @@ def answer_view(text, request, choice=None, *, latest=None, options=None):
         chart = _timeline(text, slots) if kind in ('', 'timeline') else None
     else:
         chart = _series(text, kind, request)
+        if not chart and (kind == 'share' or not kind and _SHARE.search(request)):
+            chart = _share_paragraph(text, request)
+    if chart and chart['kind'] == 'share':
+        return _share_view(chart, unquoted_request(latest or request), text)
     if chart and chart['kind'] == 'timeline':
         from .schedule_checks import check_slots
         if conflict := chart.get('conflict'):
@@ -396,7 +647,7 @@ def answer_view(text, request, choice=None, *, latest=None, options=None):
                                      r'星期|明天|隔天|另一天|parallel|overlap|alternative', context, re.I)):
                     return {}
             return {'schedule_warning': message}
-        warning = _schedule_warning(text, chart) or check_slots(latest or request, chart['rows'])
+        warning = _schedule_warning(text, chart) or check_slots(latest or request, chart['rows'], plan=schedule)
         if warning:
             return {'schedule_warning': warning}
     elif chart and (warning := _number_warning(chart, unquoted_request(latest or request))):

@@ -2,13 +2,17 @@
 
 圆桌帮助你在做决定前看清自己和 AI 可能忽略的前提。即使几位成员都推荐同一个方案，你也应该能追问「你们按什么标准判断？哪条证据能支持它？换一个条件，建议还成立吗？」讨论的目标是让你有充分依据形成自己的判断，取舍由你决定。
 
-[0.37 体验与验收说明](docs/roundtable-0.37.md)整理了这次的界面变化、回答核对范围和本地复测步骤。
+[0.38 体验与验收说明](docs/roundtable-0.38.md)介绍了访客草稿、材料预览、选模与多轮追问，也列出了本地复测步骤。上一版的图表、识别校正与注册流程见 [0.37 说明](docs/roundtable-0.37.md)。
+
+打开首页可以先写问题、选图片或拖入文件。登录前，这些内容只留在当前页面，刷新会丢失。登录后核对要导入的内容，已有草稿也会保留。侧栏里的「实习选择示例」和「学习日程示例」在本地运行，不调用模型。
 
 手机上点输入框左侧的 **＋** 可以直接选相机、相册或文件，也可以添加网页和文字。点材料名查看识别结果。数字或姓名有误时，选择「校正文字」另存一份校正版。原识别内容保留，本轮默认只引用这份材料的新版本。以后发现其他错字，打开校正版点「再次校正」即可接着修改。确认回答之前还能检查勾选范围。
 
 圆桌会根据最终回答提供时间安排、同单位数值对比、连续时段趋势图或方案对照。日程可以切换「时段」「任务」「原文」。需要纯文字时，在提问里说明即可。复制回答和引用段落仍使用文字原文。
 
-在登录页点「免登录看一场讨论」，选择「学习日程」可切换每次的休息时间，看预计结束时间如何变化。这个示例在页面内计算，无需账号或模型调用。
+在输入框粘贴截图，或把文件拖到对话区，也可以添加材料。登录后添加会将材料上传到当前对话。新选图片的缩略图只在本页当前对话中显示。材料入库后可以先点「提炼重点」「核对数字」，选了多份时还可以点「对比差异」。写好问题后再确认发送。
+
+侧栏里的「…」可以置顶、重命名或移动对话。第一条消息发出前，输入框仍在首页中央。要整理当前对话，也可打开右上角的会话菜单。按 Ctrl K 搜索标题或消息，选择带原文的结果可跳到对应发言。
 
 创建邮箱账号时，密码需要输入两次。眼睛按钮只切换对应输入框。密码不一致时在浏览器中提示，确认密码不会再上传一份。
 
@@ -27,7 +31,9 @@
 | High · 多方讨论 | 比较选择、核对资料、权衡不同条件 | 两至三位成员独立判断并互审，本轮最多 14 次调用 |
 | Max · 深度审查 | 怀疑几位成员可能一起漏掉了什么 | 同一上限，在独立分析和互审中增加共同前提、替代解释和验证办法的检查 |
 
-自动推荐能识别部分日常表达和明确的盲区问题。其他问题通常建议多方讨论。只选一个模型时，Auto 会使用 Low。恢复草稿时若只剩一个模型可用，原先的 High 或 Max 会显示为 Auto，确认时也按 Auto 处理。
+自动推荐能识别部分日常表达和明确的盲区问题。连续改写或解释选项时，Auto 会尽量沿用上次单独回答的型号。明确要求换人，或上一次连接意外中断时，圆桌可以建议另一位已选成员，等你确认后再调用。只选一个模型时，Auto 会使用 Low。恢复草稿时若只剩一个模型可用，原先的 High 或 Max 会显示为 Auto，确认时也按 Auto 处理。
+
+长对话中使用 Low 时，确认页可选最近一至三组完整问答，也可以只带当前问题。缩小范围后，本轮不带更早历史或待处理补充，暂停读取和学习个人记忆，也不联网检索。**勾选的材料仍会带上**，不想使用时可先取消勾选。
 
 在 Auto 或 Low 下发送消息时，如果点名的模型还没勾选，输入框旁会打开模型列表。例如，只选了 DeepSeek 却在开头写了「@Kimi」，可用的 Kimi 会临时排在最前面。勾选它或按空格即可回到原稿。也可以点「返回编辑」或按 Esc 修改点名。再次发送并确认后才会调用模型。连接不可用时可以从列表底部进入「管理模型与密钥」。
 
@@ -169,7 +175,8 @@ node --test "tests/*.test.cjs"
 ```powershell
 npm.cmd install --prefix .\work\picker-test --no-save --package-lock=false --ignore-scripts playwright-core@1.66.0
 $env:NODE_PATH = (Resolve-Path -LiteralPath .\work\picker-test\node_modules).Path
-node --test --test-concurrency=1 tests/browser/model_picker.cjs tests/browser/new_conversation.cjs tests/browser/attachments.cjs tests/browser/registration.cjs tests/browser/answer_charts.cjs
+node operations/check_auto_routing.cjs --all
+node --test --test-concurrency=1 tests/browser/model_picker.cjs tests/browser/new_conversation.cjs tests/browser/guest_home.cjs tests/browser/attachments.cjs tests/browser/registration.cjs tests/browser/answer_charts.cjs
 node --test tests/browser/connected.cjs
 ```
 

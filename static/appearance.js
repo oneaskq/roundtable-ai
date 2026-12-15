@@ -2,6 +2,7 @@
 (() => {
   const key = "roundtable:appearance";
   const system = window.matchMedia("(prefers-color-scheme: dark)");
+  const selectors = () => ["appearance", "guest-appearance"].map(id => document.getElementById(id)).filter(Boolean);
   let choice = "system";
 
   function apply(value) {
@@ -9,8 +10,7 @@
     const dark = choice === "dark" || (choice === "system" && system.matches);
     document.documentElement.dataset.theme = dark ? "dark" : "light";
     document.querySelector('meta[name="theme-color"]').content = dark ? "#212121" : "#ffffff";
-    const selector = document.getElementById("appearance");
-    if (selector) selector.value = choice;
+    for (const selector of selectors()) selector.value = choice;
   }
 
   try { choice = localStorage.getItem(key); } catch {}
@@ -20,11 +20,12 @@
     if (event.key === key || event.key === null) apply(event.newValue);
   });
   document.addEventListener("DOMContentLoaded", () => {
-    const selector = document.getElementById("appearance");
-    selector.value = choice;
-    selector.addEventListener("change", () => {
-      apply(selector.value);
-      try { localStorage.setItem(key, choice); } catch {}
-    });
+    for (const selector of selectors()) {
+      selector.value = choice;
+      selector.addEventListener("change", () => {
+        apply(selector.value);
+        try { localStorage.setItem(key, choice); } catch {}
+      });
+    }
   });
 })();

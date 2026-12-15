@@ -459,6 +459,12 @@ def _member_turns(run, steps, discussion, goal, user_notes):
             from .answer_charts import answer_view, selection
             choice = selection(output['visual']) if 'visual' in output else None
             view = answer_view(content, goal, choice)
+            if view.get('answer_chart'):
+                for key in ('schedule_warning', 'number_warning'):
+                    if caution := output_format.get(key):
+                        view = {key: caution}
+                        break
+        format_notes = {k:v for k, v in output_format.items() if k not in ('role', 'schedule_warning', 'number_warning')}
         discussion.append({'id': str(step.id), 'kind': 'assistant', 'provider': step.provider,
             **view,
             'role': role, 'label': label, 'model': step.model, 'content': content,
@@ -467,8 +473,8 @@ def _member_turns(run, steps, discussion, goal, user_notes):
             **({'later_user_notes': missed} if missed else {}),
             **({'review_passage': passage} if passage else {}),
             **({'draft_change':output_format['draft_change']} if draft and output_format.get('draft_change') else {}),
-            **({'output_format': {k:v for k, v in output_format.items() if k != 'role'}}
-               if output_format and not output_format.get('draft_change')
+            **({'output_format': format_notes}
+               if format_notes and not output_format.get('draft_change')
                and (not missed or output_format.get('calculation_warning')) and not draft else {}),
             **({'source_quotes': references['quotes']} if references.get('quotes') else {}),
             **({'source_warning': references['warning']} if references.get('warning') else {}),

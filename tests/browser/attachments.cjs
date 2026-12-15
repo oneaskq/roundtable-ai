@@ -2,7 +2,7 @@ const {test} = require("node:test");
 const assert = require("node:assert/strict");
 const {isolatedPage, launch} = require("./isolated.cjs");
 
-test("attachment sheet opens camera, multi-photo and document inputs separately, without sending on cancel",async t => {
+test("attachment picker opens camera, multi-photo and document inputs separately, without sending on cancel",async t => {
   const browser=await launch(); t.after(()=>browser.close());
   const errors=[], posts=[];
   const page=await isolatedPage(browser,errors,true);
@@ -14,6 +14,14 @@ test("attachment sheet opens camera, multi-photo and document inputs separately,
   await dlg.waitFor();
   await page.waitForFunction(()=>document.querySelector("#sources-dialog").getBoundingClientRect().bottom<=innerHeight+.5);
   assert.ok((await dlg.boundingBox()).height<360);
+  const box = await dlg.boundingBox();
+  assert.ok(box.x===0 && box.width===390 && Math.abs(box.y+box.height-844)<1);
+  const actions = await dlg.locator(".source-action").evaluateAll(nodes=>nodes.map(n=>n.getBoundingClientRect().toJSON()));
+  assert.equal(actions.length,3);
+  assert.ok(actions.every((item,i)=>item.y===actions[0].y && item.height>=76 && (!i || item.x>actions[i-1].right)));
+  await dlg.locator("#source-camera").focus();
+  await page.keyboard.press("ArrowRight");
+  assert.equal(await page.evaluate(()=>document.activeElement.id),"source-album");
   assert.equal(await page.locator("#sources-done").isVisible(),false);
   for (const [label,id,multiple,camera] of [["相机","source-camera-input",false,true],
       ["相册","source-album-input",true,false],["文件","source-file",true,false]]) {
@@ -45,9 +53,40 @@ test("attachment sheet opens camera, multi-photo and document inputs separately,
   await page.keyboard.press("Escape");
   assert.equal(await page.evaluate(()=>document.activeElement.id),"sources-open");
   await open.click(); await dlg.waitFor();
-  await page.mouse.click(12,160);
+  const reopened = await dlg.boundingBox();
+  await page.mouse.click(reopened.x + 24, reopened.y - 30);
   assert.equal(await dlg.isVisible(),false);
   assert.deepEqual(posts,[]);
+  assert.deepEqual(errors,[]);
+});
+
+test("attachment sheet adapts to rotation, keeps small screens scrollable and returns to the desktop anchor",async t=>{
+  const browser=await launch(); t.after(()=>browser.close());
+  const errors=[], page=await isolatedPage(browser,errors,true);
+  const dlg=page.locator("#sources-dialog"), open=page.locator("#sources-open");
+  await page.emulateMedia({reducedMotion:"reduce"});
+  await page.setViewportSize({width:320,height:568});
+  await open.click();
+  await dlg.waitFor();
+  for (const [width,height] of [[320,568],[568,205],[390,844],[1280,812],[320,650]]) {
+    await page.setViewportSize({width,height});
+    await page.waitForFunction(w=>{
+      const menu=document.getElementById("sources-dialog").getBoundingClientRect();
+      if (w<=760) return Math.abs(menu.bottom-innerHeight)<1 && menu.top>=0 && menu.width<=w;
+      const input=document.getElementById("composer").getBoundingClientRect();
+      return menu.width<=240 && Math.abs(menu.x-input.x)<1 && Math.abs(menu.bottom+6-input.y)<1;
+    },width);
+    assert.ok(await dlg.evaluate(n=>n.scrollWidth<=n.clientWidth+1));
+    if (height===205) {
+      await dlg.locator("summary").scrollIntoViewIfNeeded();
+      assert.ok(await dlg.evaluate(n=>n.scrollTop>0));
+      await dlg.evaluate(n=>{n.scrollTop=0;});
+    }
+    assert.equal(await dlg.locator(".picker-grip").isVisible(),width<=760);
+  }
+  await dlg.locator(".picker-grip").click();
+  assert.ok(await dlg.isHidden());
+  assert.equal(await page.evaluate(()=>document.activeElement.id),"sources-open");
   assert.deepEqual(errors,[]);
 });
 

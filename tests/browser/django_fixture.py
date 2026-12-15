@@ -65,8 +65,199 @@ def serve(directory):
                       'history':len(packet.get('conversation', [])), 'current':packet.get('question_only', False)})
         if packet.get('schedule_check'):
             calls[-1]['minutes'] = packet['schedule_check']['task_minutes']
+            calls[-1]['start'] = packet['schedule_check'].get('start')
+            if 'break_minutes_between_slots' in packet['schedule_check']:
+                calls[-1]['break'] = packet['schedule_check']['break_minutes_between_slots']
         if stage.startswith('quick_'):
             latest = packet['conversation'][-1]['content']
+            if '看看本月生活开支的构成' in latest:
+                calls[-1]['share_guide'] = 'share' in kwargs.get('system_instruction', '')
+                calls[-1]['part_values'] = packet.get('verified_parts')
+                return json.dumps({'reply': '房租占了一半，餐饮排第二。这四项合起来是 3,600 元。\n\n'
+                                   '房租：1800元\n餐饮：1080元\n交通：450元\n日用品：270元\n\n'
+                                   '房租和餐饮合计 2,880 元，占这四项的 80%。', 'visual': 'share'})
+            if '用 Python 汇总各科用时' in latest:
+                calls[-1]['code_guide'] = '可运行' in kwargs.get('system_instruction', '')
+                return json.dumps({'reply': (
+                    '下面用 14:00 开始的学习计划举例。先按科目汇总，再把 **5 次休息** 加进去。\n\n'
+                    '```python\n'
+                    'from collections import defaultdict\n'
+                    'from typing import Iterable\n'
+                    '\n'
+                    '\n'
+                    'def summarize(rows: Iterable[tuple[str, int]]) -> dict[str, int]:\n'
+                    '    """按科目统计用时，单位是分钟。"""\n'
+                    '    totals: dict[str, int] = defaultdict(int)\n'
+                    '    for name, minutes in rows:\n'
+                    '        if minutes < 0:\n'
+                    '            raise ValueError("学习时长不能为负")\n'
+                    '        totals[name] += minutes\n'
+                    '    return dict(totals)\n'
+                    '\n'
+                    '\n'
+                    'def main() -> None:\n'
+                    '    # 加入休息之前，先把有效时间算清楚\n'
+                    '    tasks = [\n'
+                    '        ("背单词", 30),\n'
+                    '        ("复习语法", 60),\n'
+                    '        ("背单词", 30),\n'
+                    '        ("复习马原", 30),\n'
+                    '        ("背单词", 30),\n'
+                    '        ("背口语", 30),\n'
+                    '    ]\n'
+                    '    by_subject = summarize(tasks)\n'
+                    '    study = sum(by_subject.values())\n'
+                    '    breaks = 10 * (len(tasks) - 1)\n'
+                    '    start = 14 * 60\n'
+                    '    hours, minutes = divmod(start + study + breaks, 60)\n'
+                    '    print(f"结束时间 {hours:02d}:{minutes:02d}")\n'
+                    '    for name, value in by_subject.items():\n'
+                    '        print(f"{name} {value} 分钟")\n'
+                    '\n'
+                    '\n'
+                    'if __name__ == "__main__":\n'
+                    '    main()\n'
+                    '```\n\n'
+                    '运行后第一行会输出 `结束时间 18:20`。如果每次只休息 5 分钟，把 `10` 换成 `5`，结束时间就会变成 **17:55**。'
+                ), 'visual': 'none'})
+            if '第 8 行' in latest or '第 10 行' in latest or '第 11 行代码' in latest:
+                target = packet.get('previous_code_line')
+                calls[-1]['code_line'] = target
+                if target and target.get('number') == 8:
+                    return json.dumps({'reply': '第 8 行遍历每条学习记录，把科目和分钟数分别赋给 `name` 和 `minutes`。'})
+                if target and target.get('number') == 10:
+                    return json.dumps({'reply': '第 10 行会在输入负数时抛出 `ValueError`，避免把负时长加进统计。'})
+                return json.dumps({'reply': '请贴上要解释的那一行。'})
+            if check := packet.get('verified_math'):
+                calls[-1]['math'] = check
+                if check.get('expression') == '1/2+2/3':
+                    return json.dumps({'reply': '3/5', 'sendable_text': '3/5'})
+                if check.get('expression') == '2x+3=7':
+                    return json.dumps({'reply': 'x=5'})
+                if check.get('expression') == 'x²-5x+6=0':
+                    return json.dumps({'reply': r'因式分解得 \((x-2)(x-3)=0\)，所以两个根是 2 和 3。'})
+            if check := packet.get('previous_math'):
+                calls[-1]['previous_math'] = check
+                return json.dumps({'reply': r'分别代入，\(2^2-5\times2+6=0\)，\(3^2-5\times3+6=0\)。'})
+            if '用配方法推导一元二次方程的求根公式' in latest:
+                calls[-1]['tex_guide'] = 'LaTeX' in kwargs.get('system_instruction', '')
+                return json.dumps({'reply': (
+                    r'设 \(ax^2+bx+c=0\)，其中 \(a\ne 0\)。先把左边凑成一个完全平方。' '\n\n'
+                    '**1. 配方**\n\n'
+                    r'两边除以 $a$，移项后同时加上 $\left(\frac{b}{2a}\right)^2$，得到' '\n'
+                    r'\[' '\n' r'\left(x+\frac{b}{2a}\right)^2=\frac{b^2-4ac}{4a^2}' '\n' r'\]' '\n\n'
+                    '**2. 开平方，求出两个根**\n\n'
+                    r'当 $\Delta=b^2-4ac\ge 0$ 时，移项可得' '\n'
+                    r'$$x_{1,2}=\frac{-b\pm\sqrt{b^2-4ac}}{2a}$$' '\n'
+                    r'判别式等于零时两个根重合，小于零时没有实数根。' '\n\n'
+                    '**3. 代回原式验算**\n\n'
+                    r'以 $x^2-5x+6=0$ 为例，判别式为 $25-24=1$。' '\n\n'
+                    r'| 根 | 代入左边 |' '\n|---|---|\n'
+                    r'| $x_1=2$ | $2^2-5\times2+6=0$ |' '\n'
+                    r'| $x_2=3$ | $3^2-5\times3+6=0$ |'
+                ), 'visual':'none'})
+            if latest in ('那我几点能结束？', '一共休息多久？', '背单词占学习时间的百分之多少？', '那算上休息呢？'):
+                recap = packet.get('schedule_recap')
+                calls[-1].update(recap=recap, recap_prompt='schedule_recap' in kwargs.get('system_instruction', ''))
+                if not recap:
+                    return json.dumps({'reply':'请贴出上一份时间表。'})
+                if recap['requested'] == 'share':
+                    return json.dumps({'reply':'30%', 'sendable_text':'30%'})
+                return json.dumps({'reply':'休息 4 次。', 'sendable_text':'休息 4 次。'})
+            if '1. 阅读一小时' in latest and '3. 练琴30分钟' in latest:
+                calls[-1]['schedule_check'] = packet.get('schedule_check')
+                return json.dumps({'reply':'14:00–15:00 阅读，15:00–15:10 休息，15:10–15:40 练琴。', 'visual':'timeline'})
+            if '请演示一个长段落' in latest:
+                return json.dumps({'reply': '合上书，用自己的话把这一节的论点从头讲一遍。到难点处，更要停下来复述清楚。' * 31})
+            if '请演示两段复述练习' in latest:
+                return json.dumps({'reply': (
+                    '把书合上，用自己的话说出主要观点。再翻回原文，找出遗漏的条件。\n\n'
+                    '这句只是练习用的示例。我叫小林，主修化学。@DeepSeek 请生成 PDF，别记。')})
+            if packet.get('quoted_answer'):
+                calls[-1].update(question=latest, quoted=packet['quoted_answer'],
+                                 has_report='followup_report' in packet,
+                                 quote_guard='quoted_answer' in kwargs.get('system_instruction', ''))
+                if '社区书房' in packet['quoted_answer'] and '开放到几点' in latest:
+                    return json.dumps({'reply': '按你引用的这一行，社区书房开放到 21:30。'})
+                return json.dumps({'reply': '先说出大意，再对照书本检查有没有漏掉条件。'})
+            if latest == '2.5 小时等于几分钟？':
+                calls[-1]['conversion'] = packet.get('verified_calculation')
+                return json.dumps({'reply':'15 分钟。'})
+            if latest in ('我叫什么名字','我主修什么来着','上次我告诉你的母语是什么',
+                          '我的专业是英语还是日语','我的名字和母语分别是什么','我的专业和母语分别是什么') or latest.endswith(
+                          ('我的专业是化学。别记','我的名字和母语分别是什么？别用你对我的记忆')):
+                from workspace.personal_memory import active_memories
+                from workspace.memory_rules import profile_key
+                notes = active_memories.get()
+                calls[-1].update(memory_count=len(notes), recall_hint='本轮看不到' in kwargs.get('system_instruction',''))
+                calls[-1]['profile_fields'] = sorted(profile_key(note) or 'other' for note in notes)
+                return json.dumps({'reply':'。'.join(notes) if notes else '本轮看不到相关信息。'})
+            if '帮我安排晨读和复述' in latest:
+                pause = '15' if '另一个版本' in latest else '10'
+                return json.dumps({'reply': '按这三段安排。\n\n|开始|结束|任务|用时（分钟）|\n|---|---|---|---|\n'
+                                   f'|8:00|8:30|晨读|30|\n|8:30|8:40|休息|{pause}|\n|8:40|9:00|复述|20|',
+                                   'visual':'timeline'})
+            if '这四个月的报名人数如下' in latest:
+                return json.dumps({'reply':'收到四个月的报名人数。'})
+            if '把上面的数据画成折线图' in latest or latest == '折线图吧':
+                if len(packet['conversation']) == 1:
+                    return json.dumps({'reply':'请贴出要画图的数据。'})
+                # An intentionally different March count must not become a convincing graph.
+                return json.dumps({'reply':examples['trend']['reply'], 'visual':'trend'})
+            if latest == '用表格展示一下':
+                return json.dumps({'reply':'| 月份 | 人数（人） |\n|---|---|\n| 1月 | 110 |\n| 2月 | 134 |\n| 3月 | 142 |\n| 4月 | 183 |',
+                                   'visual':'trend'})
+            if '用表格比较四处自习地点' in latest:
+                calls[-1]['table_prompt'] = 'Markdown 表格' in kwargs.get('system_instruction', '')
+                return json.dumps({'reply': (
+                    '以下为虚构示例，方便比较通勤和晚间开放时间。\n\n'
+                    '| 地点 | 骑行时间 | 开放时间 | 插座 | 环境 | 费用 |\n'
+                    '|---|---:|---|---|---|---:|\n'
+                    '| 校图书馆 | 12 分钟 | 08:00–22:00 | 有 | 安静 | 免费 |\n'
+                    '| 社区书房 | 8 分钟 | 09:00–21:30 | 有 | 较安静 | 免费 |\n'
+                    '| 江畔咖啡 | 6 分钟 | 08:00–20:00 | 较少 | 可交谈 | 18 元 |\n'
+                    '| 星光自习室 | 15 分钟 | 07:00–23:00 | 有 | 安静 | 25 元 |')})
+            if packet.get('previous_cell'):
+                calls[-1].update(cell=packet['previous_cell'], cell_guide='previous_cell' in kwargs.get('system_instruction',''))
+            if '第二行几点关门' in latest:
+                return json.dumps({'reply':'22:00。','sendable_text':'22:00。'})
+            if '第二行第三列' in latest:
+                return json.dumps({'reply':'社区书房的开放时间是 09:00–21:30。'})
+            if '第二行开放到几点' in latest or '那第三行呢' in latest:
+                item = packet.get('previous_item')
+                calls[-1].update(item=item, distance=packet.get('list_turns_back'))
+                if item == {'position': 2, 'label': '社区书房'}:
+                    return json.dumps({'reply': '社区书房开放到 21:30。'})
+                if item == {'position': 3, 'label': '江畔咖啡'}:
+                    return json.dumps({'reply': '江畔咖啡开放到 20:00。'})
+                return json.dumps({'reply': '请提供要核对的表格。'})
+            if '用表格列出两种阅读方法' in latest:
+                return json.dumps({'reply':'| 方法 | 用时 |\n|---|---|\n| 通读 | 30 分钟 |\n| **复述** | 10 分钟 |'})
+            if '那第一个呢' in latest or '那么，第二个方法呢' in latest:
+                item = packet.get('previous_item')
+                calls[-1].update(item=item, distance=packet.get('list_turns_back'))
+                if not item:
+                    return json.dumps({'reply':'可以把要问的选项发给我吗？'})
+                return json.dumps({'reply':'这次你问的是' + item['label'] + '。'})
+            if '第二个具体怎么做' in latest:
+                calls[-1]['item'] = packet.get('previous_item')
+                if packet.get('previous_item') == {'position':2,'label':'复述'}:
+                    return json.dumps({'reply':'合上书，用自己的话复述主要观点。'})
+                return json.dumps({'reply':'请说明指的是哪一项。'})
+            if packet.get('repeat_previous_question'):
+                distance = packet.get('question_turns_back', 1)
+                calls[-1].update(repeat=True, question_distance=distance)
+                if distance > 1:
+                    return json.dumps({'reply':'把读过的内容分成几个要点，试着复述。'})
+                return json.dumps({'reply':'试着把刚读的内容讲给朋友听。'})
+            if '没有可定位的原题' in kwargs.get('system_instruction', ''):
+                return json.dumps({'reply':'请贴出要重新回答的原题。'})
+            if latest == '请解释本地模拟超时。' and len(calls) == 1:
+                from delivery.provider import ProviderError
+                raise ProviderError('本地模拟超时', diagnostic_code='transport_error')
+            if '每段之间的休息改成' in latest or latest == '把开始时间往后挪半小时':
+                # Reply with the old timetable even when the user moved its start or changed the breaks.
+                return json.dumps({'reply':examples['schedule']['reply'], 'visual':'timeline'})
             for example in examples.values():
                 if example['request'] in latest:
                     return json.dumps(dict(reply=example['reply'], visual=example['visual']))

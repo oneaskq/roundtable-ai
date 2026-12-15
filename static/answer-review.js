@@ -218,7 +218,7 @@
     function action(target) {
       if (!target?.text) return null;
       const label = "审查这个回答";
-      const button = el("button", {type:"button", class:"message-action review-action", title:label,
+      const button = el("button", {type:"button", class:"message-action review-action", dataset:{hint:label},
         "aria-label":label, "aria-haspopup":"dialog", "aria-controls":"review-dialog"});
       const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
       const path = document.createElementNS(svg.namespaceURI, "path");

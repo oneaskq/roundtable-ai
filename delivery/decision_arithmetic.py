@@ -8,6 +8,20 @@ from .decision_questions import unquoted_request
 from .provider import ProviderError
 
 
+def percentage_tenths(value, total):
+    """Round half up for non-negative integers or fixed decimals with a positive sum."""
+    return int((value * 2000 + total) // (total * 2))
+
+
+def display_percentage(value, total):
+    n = percentage_tenths(value, total)
+    if n == 0 and value:
+        return '<0.1%'
+    if n == 1000 and value < total:
+        return '>99.9%'
+    return f'{n // 10}.{n % 10}%' if n % 10 else f'{n // 10}%'
+
+
 def calculate(expression, *, exact=False):
     """Evaluate bounded arithmetic only; never execute code or access a host."""
     try:
@@ -94,8 +108,42 @@ _SUM_REQUEST = re.compile(
     r'(?:(?:请(?:问)?|麻烦)?(?:帮我)?(?P<ask>计算|算算|算|求)(?:一下|下)?[：:]?|请问[：:]?)?'
     r'(?P<expr>[-+0-9().*/ \t]+?)(?P<end>(?:等于|是|=)[ \t]*(?:多少|几)|=)?[ \t]*[?？。!！]?')
 _SUM_REPLY = re.compile(
-    r'(?:(?:计算)?(?:答案|结果)(?:是|为|[:：])?|等于|=)?\s*(?:(?P<expr>[-+0-9().*/ \t]+?)=\s*)?'
+    r'(?:(?:计算)?(?:答案|结果)(?:是|为|[:：])?|等于|是|为|=)?\s*(?:(?P<expr>[-+0-9().*/ \t]+?)=\s*)?'
     r'(?P<number>[+-]?[0-9]{1,30}(?:\.[0-9]{1,30})?)[。.!！]?')
+
+_UNITS = {
+    '小时': ('time', 3600), '分钟': ('time', 60), '秒': ('time', 1), '秒钟': ('time', 1),
+    '公里': ('length', 1000000), '千米': ('length', 1000000), '米': ('length', 1000),
+    '厘米': ('length', 10), '毫米': ('length', 1),
+    '千克': ('mass', 1000), '公斤': ('mass', 1000), '克': ('mass', 1),
+}
+_UNIT_NAME = '|'.join(map(re.escape, _UNITS))
+_CONVERT_REQUEST = re.compile(
+    r'(?:(?:请问|请|麻烦)?(?:帮我)?(?:换算|计算|算)(?:一下)?[：:]?|请问)?\s*'
+    rf'(?P<number>[0-9]{{1,9}}(?:\.[0-9]{{1,6}})?)\s*(?P<source>{_UNIT_NAME})\s*'
+    rf'(?:等于|是|有|合|换算成)?\s*(?:多少|几)\s*(?P<target>{_UNIT_NAME})[?？。!！]?')
+
+
+def _exact_conversion(text):
+    """Only single, compatible metric quantities with a terminating decimal."""
+    if not (match := _CONVERT_REQUEST.fullmatch(text)):
+        return None
+    source, target = match['source'], match['target']
+    kind, factor = _UNITS[source]
+    other, divisor = _UNITS[target]
+    if kind != other or source == target:
+        return None
+    # The input bounds and unit table keep the integer part below 16 digits.
+    with localcontext() as context:
+        context.prec = 32
+        context.traps[Inexact] = True
+        try:
+            result = format(Decimal(match['number']) * factor / divisor, 'f')
+        except Inexact:
+            return None
+    if '.' in result:
+        result = result.rstrip('0').rstrip('.')
+    return {'expression': match['number'] + source, 'result': result, 'unit': target}
 
 
 def simple_calculation(request):
@@ -105,14 +153,15 @@ def simple_calculation(request):
     raw = _literal_expression(request)
     match = _SUM_REQUEST.fullmatch(raw)
     if not match:
-        return None
+        return _exact_conversion(raw)
     expression = match['expr'].strip()
     if not re.search(r'[0-9)]\s*[-+*/]', expression):
         return None
     compact = re.sub(r'\s+', '', expression)
     if re.fullmatch(r'\d{1,4}([-/.])\d{1,2}\1\d{1,4}', compact):
         return None
-    if not (match['ask'] or match['end'] or '÷' in request or _WORD_OPERATOR.search(request)) and re.fullmatch(r'\d+[-/]\d+', compact):
+    if not (match['ask'] or match['end'] or '÷' in request or _WORD_OPERATOR.search(request)) and re.fullmatch(
+            r'\d+[-/]\d+|\d+/\d+-\d+/\d+', compact):
         return None  # date, range or fraction
     try:
         result = calculate(expression, exact=True)
@@ -128,12 +177,27 @@ def checked_numeric_reply(text, check):
     if not check or not isinstance(text, str) or len(text) > 200:
         return text
     raw = _literal_expression(text)
+    unit = check.get('unit')
+    if unit:
+        # Do not compare numbers written in other units, mixed quantities,
+        # rounded statements or explanations with several candidate values.
+        raw = raw.rstrip('。.!！').strip()
+        if not raw.endswith(unit):
+            return text
+        raw = raw.removesuffix(unit).strip()
+        if '=' in raw:
+            source, _, raw = raw.partition('=')
+            if re.sub(r'\s+', '', source) != check['expression'] or '=' in raw:
+                return text
+            raw = raw.strip()
     match = _SUM_REPLY.fullmatch(raw)
     if not match or (match['expr'] and re.sub(r'\s+', '', match['expr']) != check['expression']):
         return text
     if Decimal(match['number']) == Decimal(check['result']):
         return text
     expression = check['expression'].replace('*', '×').replace('/', '÷')
+    if unit:
+        return f"系统换算得到 {expression} = {check['result']}{unit}。模型给出的 {match['number']}{unit} 与结果不符。"
     return f"系统复算得到 {expression} = {check['result']}。模型给出的 {match['number']} 与结果不符。"
 
 

@@ -86,9 +86,9 @@ def schedule_steps(run, connections, steps, *, start=0):
     ])
 
 
-def _published_messages(task):
+def _published_messages(task, *, selected=None):
     """Pass the same public answer a user saw to the next member, including on older runs."""
-    messages = list(Message.objects.filter(
+    messages = selected if selected is not None else list(Message.objects.filter(
         conversation=task.conversation, role__in=['user', 'assistant'], superseded_by__isnull=True))
     replies = {str(item.id): item for item in messages if item.role == 'assistant'}
     if replies:
@@ -96,11 +96,35 @@ def _published_messages(task):
             task__conversation=task.conversation, task__owner=task.owner,
             task__superseded_by_message__isnull=True, workflow='decision_v1', status='completed',
         ).select_related('task').prefetch_related('steps', 'interjections')
+        if selected is not None:
+            prior_runs = prior_runs.filter(decision_state__result_message_id__in=list(replies))
         for prior in prior_runs:
             reply = replies.get(prior.decision_state.get('result_message_id'))
             if reply:
                 reply.content = report_for_run(reply.content, prior)
     return [(item.created_at, str(item.id), {'role': item.role, 'content': item.content}) for item in messages]
+
+
+def recent_context(task, message_ids):
+    """Match the exact visible suffix while the caller holds the chat lock.
+
+    Never accept a caller's text as an assistant answer. Do not fill a gap
+    with older turns after a branch edit, even if they look identical.
+    """
+    if not isinstance(message_ids, list) or len(message_ids) not in (2, 4, 6):
+        return None
+    size = len(message_ids)
+    latest = list(Message.objects.filter(
+        conversation=task.conversation, conversation__owner=task.owner, superseded_by__isnull=True,
+        role__in=['user', 'assistant']).order_by('-created_at', '-id')[:size + 1])
+    if len(latest) != size + 1 or latest[0].role != 'user' or latest[0].content != task.goal:
+        return None
+    turns = latest[:0:-1]
+    if (any(message.review_target for message in latest)
+            or [str(message.pk) for message in turns] != message_ids
+            or [message.role for message in turns] != ['user', 'assistant'] * (size // 2)):
+        return None
+    return [entry for _, _, entry in _published_messages(task, selected=turns)]
 
 
 def _history(run):
@@ -159,14 +183,17 @@ def check_decision_history(context, state):
         _decision_conversation(context, direct_report=report if state.get('direct_provider') else None)
 
 
-def initialize_run(run, connections, source_inputs):
-    current_only = run.workflow == 'decision_v1' and run.decision_state.get('question_only') is True
+def initialize_run(run, connections, source_inputs, *, recent=None):
+    current_only = run.decision_state.get('question_only') is True
     # Do not consume or silently discard pending supplements from older turns.
     # They can be forwarded when a future round includes history again.
-    if run.workflow in ('adaptive', 'decision_v1') and not current_only:
+    if run.workflow in ('adaptive', 'decision_v1') and not current_only and recent is None:
         _forward_pending(run, connections)
     schedule_steps(run, connections, _initial_steps(run))
-    context = [{'role': 'user', 'content': run.task.goal}] if current_only else _history(run)
+    if current_only or recent is not None:
+        context = [*(recent or []), {'role': 'user', 'content': run.task.goal}]
+    else:
+        context = _history(run)
     format_offer = run.decision_state.get('delivery_format')
     if format_offer:
         # Update the frozen input, leaving the user's saved message intact.

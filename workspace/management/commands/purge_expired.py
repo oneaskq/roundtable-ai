@@ -33,7 +33,10 @@ class Command(BaseCommand):
         for policy in policies:
             cutoff = timezone.now() - timedelta(days=policy.retention_days)
             active = Task.objects.filter(owner=policy.user, status__in=['draft', 'waiting', 'running', 'paused']).values('conversation_id')
-            candidates = Conversation.objects.filter(owner=policy.user, updated_at__lt=cutoff).exclude(id__in=active)
+            # An edit keeps the chat active independently of its sent messages.
+            # Check again after locking, in case a draft was saved during the scan.
+            candidates = (Conversation.objects.filter(owner=policy.user, updated_at__lt=cutoff)
+                          .exclude(id__in=active).exclude(composer_drafts__updated_at__gte=cutoff))
             if not options['apply']:
                 count += candidates.count()
                 continue
@@ -51,9 +54,10 @@ class Command(BaseCommand):
                     except Http404:
                         continue
                     current_cutoff = timezone.now() - timedelta(days=current.retention_days)
-                    if conversation.updated_at >= current_cutoff or Task.objects.filter(
-                            conversation=conversation, status__in=['draft', 'waiting', 'running', 'paused']).exists() or \
-                            TeamRun.objects.filter(task__conversation=conversation, status__in=['queued', 'running']).exists():
+                    if (conversation.updated_at >= current_cutoff or
+                            conversation.composer_drafts.filter(updated_at__gte=current_cutoff).exists() or
+                            Task.objects.filter(conversation=conversation, status__in=['draft', 'waiting', 'running', 'paused']).exists() or
+                            TeamRun.objects.filter(task__conversation=conversation, status__in=['queued', 'running']).exists()):
                         continue
                     record_deletion('conversation', conversation.id)
                     conversation.delete()

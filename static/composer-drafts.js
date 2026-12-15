@@ -1,7 +1,8 @@
 (() => {
   "use strict";
 
-  function create({state, $, api, csrfToken, resizeComposer, renderModelControls, roundOptions, applyRoundOptions}) {
+  function create({state, $, api, csrfToken, resizeComposer, renderModelControls, roundOptions, applyRoundOptions,
+                   readText = () => $("#message-input").value, writeText = value => { $("#message-input").value = value; }}) {
     // Duplicated tabs inherit sessionStorage but must use distinct writer identities.
     const writer = crypto.randomUUID();
     let sequence = 0;
@@ -91,7 +92,7 @@
 
     function restore() {
       const draft = drafts.get(activeKey());
-      $("#message-input").value = draft?.text || "";
+      writeText(draft?.text || "");
       if (!state.conversation) {
         $("#composer-project").value = draft?.project || "";
         applyRoundOptions?.(draft?.text ? storedOptions() : null);
@@ -151,7 +152,7 @@
     function remember() {
       if (!state.user || !ready) return;
       const key = activeKey();
-      const draft = {text: $("#message-input").value, project: state.conversation ? "" : $("#composer-project").value};
+      const draft = {text: readText(), project: state.conversation ? "" : $("#composer-project").value};
       const prior = drafts.get(key);
       if ((!prior && !draft.text && !draft.project) || (prior?.text === draft.text && prior?.project === draft.project)) return;
       drafts.set(key, draft);

@@ -7,6 +7,7 @@ test("signup keeps passwords separate, masks on leave, and never posts a mismatc
   t.after(()=>browser.close());
   const page=await isolatedPage(browser, errors, true, members, {guest:true});
   await page.setViewportSize({width:320,height:680});
+  await page.locator("#guest-login").click();
   await page.route("**/api/auth/register", route=>{
     const payload=route.request().postDataJSON();
     sent.push(payload);

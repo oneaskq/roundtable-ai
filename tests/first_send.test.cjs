@@ -63,6 +63,24 @@ function setup({loseAck = false, beforeResponse, formatCheck = () => ({requested
 const workbookGoal = '生成一份 XLSX 工作簿';
 const csvOffer = {requested_formats:['XLSX'], replacement_formats:['CSV'], replacement_goal:'生成一份 CSV 表格'};
 
+test('first consent describes only existing inputs, with optional materials and the billing source', async () => {
+  for (const count of [0, 2]) {
+    const f = setup();
+    f.$('#message-input').value = '@Kimi 帮我提取日期';
+    if (count) f.state.conversation = {id:'materials', included_sources_count:count};
+    f.state.capabilities.key_source = 'personal';
+    await f.submit();
+    assert.equal(f.$('#consent-scope').textContent, count ? '将发送当前问题和所选 2 份材料的文字与出处。' : '将发送当前问题。');
+    assert.match(f.$('#consent-privacy').textContent, /不联网检索.*个人 API 密钥.*计费/);
+    assert.equal(f.posts.length, 0);
+    f.$('#ai-consent-cancel').listeners.click();
+    f.state.conversation = {id:'continued'};
+    f.state.messages = [{id:'q1', role:'user', content:'上课'}];
+    await f.submit();
+    assert.match(f.$('#consent-scope').textContent, /本次对话/);
+  }
+});
+
 test('automatic mode makes a local suggestion without posting, with explicit overrides before confirmation', async () => {
   for (const [question, suggestion, mode] of [
     ['你好！', 'a', 'quick'], ['今天晚上吃什么？', 'a', 'quick'],
@@ -81,7 +99,8 @@ test('automatic mode makes a local suggestion without posting, with explicit ove
     assert.deepEqual(f.posts, []);
     assert.equal(f.$('#consent-audience').value, suggestion, question);
     if (mode === 'quick') {
-      assert.match(f.$('#ai-consent-text').textContent, /只调用该成员 1 次/);
+      assert.equal(f.$('#consent-limit').hidden, false);
+      assert.equal(f.$('#consent-limit').textContent, '调用 1 次');
       assert.doesNotMatch(f.$('#ai-consent-text').textContent, /14 次/);
     }
     await f.confirm();
@@ -145,7 +164,8 @@ test('a team mode keeps its scope and names the recipients even when a different
     assert.equal(f.$('#consent-recipients').hidden, false);
     assert.match(f.$('#consent-recipients').textContent, /deepseek 未参与.*kimi、qwen/);
     assert.equal(f.$('#ai-consent-confirm').textContent, '发给 2 个模型');
-    assert.match(f.$('#ai-consent-text').textContent, /^全队讨论最多调用 14 次/);
+    assert.equal(f.$('#consent-limit').hidden, false);
+    assert.equal(f.$('#consent-limit').textContent, '最多调用 14 次');
     assert.deepEqual(f.posts, []);
     await f.confirm();
     assert.equal(f.choices[0].mode, mode);
@@ -201,7 +221,7 @@ test('Auto and Low wait for a specific model when two selected ones match a dire
     picker.value = 'c';
     picker.listeners.change();
     assert.equal(confirm.disabled, false);
-    assert.match(f.$('#ai-consent-text').textContent, /1 次/);
+    assert.equal(f.$('#consent-limit').textContent, '调用 1 次');
     assert.deepEqual(f.$('#consent-models').children.map(row => row.text), ['kimi · K2']);
     assert.equal(f.$('#consent-recipients').hidden, true);
     await f.confirm();
@@ -454,9 +474,10 @@ test('choosing one model authorizes one call and shows only comparable past usag
   f.state.capabilities.recent_round_usage[0].seconds = 0;
   select.listeners.change();
   assert.match(f.$('#consent-usage').textContent, /用时 不到 1 秒/);
-  assert.match(f.$('#ai-consent-text').textContent, /只调用该成员 1 次/);
+  assert.equal(f.$('#consent-limit').textContent, '调用 1 次');
   assert.doesNotMatch(f.$('#ai-consent-text').textContent, /14 次|K1/);
-  assert.deepEqual(f.$('#consent-models').children.map(row => row.text), ['qwen · Q1']);
+  assert.equal(f.$('#consent-audience').value, 'b');
+  assert.deepEqual(f.$('#consent-models').children.map(row => row.text), ['型号 Q1']);
   assert.match(f.$('#consent-privacy').textContent, /不联网检索/);
   assert.equal(f.$('#consent-title').textContent, '本轮回答');
   await f.confirm();
@@ -510,7 +531,7 @@ test('a saved request keeps its original message, and checking an input file all
   f.$('#message-input').value = '分析上传的 PDF';
   await f.submit();
   assert.equal(f.state.deliveryMode, 'text');
-  assert.match(f.$('#ai-consent-text').textContent, /14 次/);
+  assert.equal(f.$('#consent-limit').textContent, '最多调用 14 次');
 });
 
 test('a late format check cannot act on a changed question or an unrelated conversation', async () => {
@@ -596,7 +617,7 @@ test('asking for a downloadable file in chat uses file collaboration and its cos
   f.$('#message-input').value = '解释一下刚刚这个 CSV 里的两列是什么意思';
   await f.submit();
   assert.equal(f.state.deliveryMode, 'text');
-  assert.match(f.$('#ai-consent-text').textContent, /14 次/);
+  assert.equal(f.$('#consent-limit').textContent, '最多调用 14 次');
   assert.equal(f.posts.length, 1);
 });
 test('an exhausted hour saves the question once and a later explicit start uses that same question', async () => {
@@ -670,6 +691,64 @@ test('changing text, materials, or conversation invalidates the confirmation', a
     assert.deepEqual(f.runs, [], change);
   }
 });
+test('a follow-up can skip reloading only after a fresh acknowledgement of its exact predecessor', async () => {
+  for (const kind of ["matched","stale","legacy","replay","other","changed"]) {
+    const f = setup(), initial = f.context.api;
+    f.state.conversation = {id:"chat",updated_at:"before",sources_revision:"sources",acceptance_revision:"cases"};
+    f.state.messages = [{role:"assistant",id:"visible"}];
+    f.state.tasks = [{id:"previous",updated_at:"earlier",status:"completed",
+      runs:[{decision:{response_kind:"direct_member",result_message_id:"visible"}}]}];
+    const draft = "能给个例子吗";
+    f.$("#message-input").value = draft;
+    let reloads = 0;
+    f.context.reloadConversation = async () => {
+      reloads++;
+      if (kind === "changed") f.state.tasks[0] = {...f.state.tasks[0],updated_at:"newer"};
+    };
+    f.context.api = async (url,options) => {
+      const saved = await initial(url,options);
+      if (kind === "stale") throw Object.assign(new Error("重新确认"),{code:"previous_answer_changed",status:409});
+      options.onStatus?.(kind === "replay" ? 200 : 201);
+      if (kind !== "legacy" && kind !== "changed") saved.appended_after = kind === "other" ? "unseen" : "visible";
+      saved.conversation.acceptance_revision = "cases";
+      saved.task.conversation_id = "chat";
+      saved.message.content = draft; saved.message.role = "user";
+      return saved;
+    };
+    await f.submit();
+    await f.confirm();
+    assert.equal(f.posts.length,1,kind);
+    assert.deepEqual({...f.posts[0].body.after_answer},{message:"visible",updated_at:"before",task:"previous",
+      task_updated_at:"earlier",sources:"sources",acceptance:"cases"});
+    assert.equal(reloads,kind==="matched"?0:1,kind);
+    assert.equal(f.runs.length,["stale","changed"].includes(kind)?0:1,kind);
+    if (kind === "stale") assert.equal(f.$("#message-input").value,draft);
+  }
+});
+
+test('only a complete new 201 response skips the detail request, never a replay or another tab edit', async () => {
+  for (const mode of ['created','replayed','incomplete','edited','sources','cases']) {
+    const f = setup(), original = f.context.api;
+    let reloads = 0;
+    f.context.api = async (url,options) => {
+      const saved = await original(url,options);
+      options.onStatus?.(mode === 'created' || mode === 'incomplete' ? 201 : 200);
+      if (mode !== 'incomplete') saved.task.conversation_id = saved.conversation.id;
+      return saved;
+    };
+    f.context.reloadConversation = async () => {
+      ++reloads;
+      if (mode === 'edited') f.state.tasks = [{...f.state.tasks[0],updated_at:'elsewhere'}];
+      if (mode === 'sources') f.state.conversation = {...f.state.conversation,sources_revision:'elsewhere'};
+      if (mode === 'cases') f.state.conversation = {...f.state.conversation,acceptance_revision:'elsewhere'};
+    };
+    await f.submit();
+    await f.confirm();
+    assert.equal(reloads, mode === 'created' ? 0 : 1, mode);
+    assert.equal(f.runs.length, ['edited','sources','cases'].includes(mode) ? 0 : 1, mode);
+  }
+});
+
 test('one confirmation directly submits once; a lost save uses the same message id on retry', async () => {
   const f = setup({loseAck:true});
   await f.submit();
@@ -780,7 +859,7 @@ test('homepage examples go into an editable new draft and never replace existing
   assert.deepEqual([posts, runs], [[], []]);
 });
 
-test('current question scope is opt-in per confirmation and binds both the saved message and the model call', async () => {
+test('narrow scope stays with the same draft after cancel, and binds both save and model call after re-confirming', async () => {
   for (const mode of ['quick','roundtable','deep']) {
     const f = setup(), c = f.context;
     f.state.conversation = {id:'chat-123', sources_revision:'only', included_sources_count:1};
@@ -797,6 +876,11 @@ test('current question scope is opt-in per confirmation and binds both the saved
     assert.match(f.$('#consent-privacy').textContent, /不联网检索。暂停读取和学习个人记忆/);
     assert.deepEqual(f.posts, []);
     f.$('#ai-consent-cancel').listeners.click();
+    await f.submit();
+    assert.equal(scope.checked, true);
+    assert.deepEqual([f.posts,f.runs],[[],[]]);
+    f.$('#ai-consent-cancel').listeners.click();
+    f.$('#message-input').value = '我在整理另一门课的材料，怎样做笔记？';
     await f.submit();
     assert.equal(scope.checked, false);
     scope.checked = true;

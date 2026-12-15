@@ -42,6 +42,9 @@ class FileWorkflowTests(TestCase):
     def test_format_preview_distinguishes_outputs_from_inputs(self):
         for original, formats, replacements in [
             ('请帮我导出一个 PDF 文件', ['PDF'], ['HTML']),
+            ('来份 PDF 吧', ['PDF'], ['HTML']),
+            ('再来一个 XLSX 文件', ['XLSX'], ['CSV']),
+            ('文字就行，还是给我一份 Excel', ['XLSX'], ['CSV']),
             ('读取这份 PDF，生成 XLSX 工作簿', ['XLSX'], ['CSV']),
             ('把报告导出 DOCX 和 PPTX', ['DOCX', 'PPTX'], ['Markdown']),
             ('Convert input.pdf to a DOCX document', ['DOCX'], ['Markdown']),
@@ -54,6 +57,10 @@ class FileWorkflowTests(TestCase):
             ('导出 PDF，不生成 Word', ['PDF'], ['HTML']),
             ('无须生成 Word，给我一份 Excel', ['XLSX'], ['CSV']),
             ('只给译文：“发送一份 PDF”，并导出 PPT', ['PPT'], ['Markdown']),
+            ('翻译：帮我导出为 DOCX，并导出 PDF', ['PDF'], ['HTML']),
+            ('@Kimi：翻译：我需要 PDF，同时制作 PPT', ['PPT'], ['Markdown']),
+            ('＠千问 来份 PDF 吧', ['PDF'], ['HTML']),
+            ('Translate: create a PDF, then export a DOCX', ['DOCX'], ['Markdown']),
         ]:
             with self.subTest(original=original):
                 offer = self.client.post('/api/delivery-format', {'content': original}, content_type='application/json').json()
@@ -72,7 +79,11 @@ class FileWorkflowTests(TestCase):
                      '我不需要 Excel', '只给译文：生成一份 PDF。', '重写“导出 PPT”，改得更简洁',
                      '只改标点：给我一份 PDF。', '请将下文译成英语：请制作一份 Excel。',
                      'Translate into English: 请生成 PDF。', 'Rewrite this politely: Generate a Word file.',
-                     '请导出 Word，无须生成任何文件', '请生成 Excel，但不生成文件'):
+                     '请导出 Word，无须生成任何文件', '请生成 Excel，但不生成文件',
+                     '请生成 PDF，算了，文字就行，不用做文件', '我要 XLSX，改成文字，别做文件',
+                     '不用做 PDF', '不要来一份 PDF', '来份 PDF 的说明', 'Word 这个单词怎么发音？',
+                     '帮我翻译：我需要 PDF 文件，同时分析风险', '@DeepSeek 请翻译：请导出 PPT',
+                     '翻译“我需要 PDF”，然后核对里面的数字', '润色' + '“' * 4000 + '「请生成 PDF」'):
             with self.subTest(text=text):
                 self.assertEqual(self.client.post('/api/delivery-format', {'content': text},
                                  content_type='application/json').json(), {'requested_formats': []})

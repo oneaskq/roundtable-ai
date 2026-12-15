@@ -79,6 +79,43 @@ class QuickChatTests(TestCase):
         self.assertEqual(self.conversation.messages.filter(content__startswith='旧条件').count(), 3)
 
     @patch('delivery.decision_team_engine.generate_reply')
+    def test_saved_instruction_omits_old_messages_and_style_without_client_flags(self, generate):
+        from workspace.reply_style import active_style
+        Message.objects.create(conversation=self.conversation, role='system', content='更换语言',
+                               reply_style={'language':'en'})
+        question = '@Kimi 别参考之前的对话，解释一下光合作用。'
+        self.message = Message.objects.create(conversation=self.conversation, role='user', content=question)
+
+        seen = []
+
+        def answer(messages, **kwargs):
+            seen.append(active_style.get())
+            return '{"reply":"植物利用光能合成有机物。"}'
+
+        generate.side_effect = answer
+        self.start(question, calls=1)
+        run = TeamRun.objects.get()
+        for key in ('question_only', 'pause_memory', 'round_sources_only'):
+            self.assertTrue(run.decision_state[key])
+        self.assertEqual(run.input_context, [{'role':'user','content':question}])
+        process_next_run()
+        run.refresh_from_db()
+        self.assertEqual((run.status, run.calls_used, generate.call_count), ('completed', 1, 1), run.error)
+        self.assertEqual(seen, [{}])
+        packet = json.loads(generate.call_args.args[0][0]['content'])
+        self.assertTrue(packet['question_only'])
+        self.assertEqual([row['content'] for row in packet['conversation']], [question])
+        self.assertTrue(self.conversation.messages.filter(content='hello').exists())
+
+    def test_current_only_file_instruction_skips_previous_conversation(self):
+        question = '只看这条消息，生成一个 hello.txt。'
+        self.message = Message.objects.create(conversation=self.conversation, role='user', content=question)
+        self.start(question, delivery_mode='files', workflow='adaptive', calls=10)
+        run = TeamRun.objects.get()
+        self.assertEqual(run.input_context, [{'role':'user','content':question}])
+        self.assertTrue(run.decision_state['pause_memory'])
+
+    @patch('delivery.decision_team_engine.generate_reply')
     def test_scoped_panel_uses_only_the_frozen_question_at_all_stages(self, generate):
         self.message.content = '旧问题不应进入请求。'
         self.message.save(update_fields=['content'])

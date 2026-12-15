@@ -40,6 +40,8 @@
       const openedFor = new WeakMap();
       // Unsaved corrections live only in this conversation and this page.
       const corrections = new Map();
+      const thumbnails = new Map();
+      const badge = item => window.RoundtableAttachments.badge(item,thumbnails.get(item.id));
       let editingRevision = "";
       const current = (token) => token === generation && (context.conversationId || context.allowDraft) && !context.blocked;
       const getState = () => ({ revision, sources: sources.map((item) => ({ ...item })), loaded, loading, busy });
@@ -48,6 +50,7 @@
         if (signature !== busySignature) { busySignature = signature; onBusyChange({ busy, loading }); }
       };
       const showError = (text = "") => {
+        if (text) ui["sources-dialog"].classList.remove("source-quick");
         ui["sources-error"].textContent = text;
         ui["sources-error"].hidden = !text;
       };
@@ -67,10 +70,12 @@
       };
 
       function render() {
+        if (busy || context.running || sources.length || previewId) ui["sources-dialog"].classList.remove("source-quick");
         const selected = sources.filter((item) => item.included);
         ui["sources-open"].disabled = (!context.conversationId && !context.allowDraft) || context.blocked;
         ui["sources-open"].title = "添加或查看参考材料";
         ui["sources-open"].setAttribute("aria-label", selected.length ? `参考材料，已选 ${selected.length} 份` : "添加材料");
+        ui["sources-open"].setAttribute("data-selected-count", String(selected.length));
         ui["source-chips"].replaceChildren();
         if (busy || backgroundError) {
           const label = backgroundError ? "材料处理有问题，点此查看" : (progress || "正在处理材料…");
@@ -80,9 +85,23 @@
           ui["source-chips"].append(activity);
         }
         for (const item of selected) {
-          const chip = make("button", "source-chip", item.name || "参考材料");
+          const chip = make("button", "source-chip");
+          const title = item.name || "参考材料";
+          const suffix = /^(.+)(\.(?:png|jpe?g|webp|avif|txt|md|csv|json|docx|pdf))$/iu.exec(title);
+          const label = make("span","source-chip-title",suffix ? suffix[1] : title);
+          if (suffix) label.append(make("span","source-extension",suffix[2]));
+          label.dir = "auto";
+          chip.append(badge(item),label);
+          chip.setAttribute("aria-label",title);
           chip.type = "button"; chip.title = sourceLabel(item); chip.disabled = context.blocked;
           chip.addEventListener("click", () => open(item.id)); ui["source-chips"].append(chip);
+        }
+        if (selected.length > 3 && !busy && !backgroundError) {
+          const remaining = make("button","source-more","+" + (selected.length - 2));
+          remaining.type = "button";
+          remaining.setAttribute("aria-label","查看已选的 " + selected.length + " 份材料");
+          remaining.addEventListener("click",() => open());
+          ui["source-chips"].append(remaining);
         }
         ui["source-chips"].hidden = !selected.length && !busy && !backgroundError;
         ui["sources-count"].textContent = sources.length ? `${selected.length} / ${sources.length} 份已选 · ${number(selected.reduce((sum, item) => sum + (Number(item.char_count) || 0), 0))} 字符` : "已添加 0 份";
@@ -133,7 +152,7 @@
           if (item.metadata?.incomplete_ocr_pages?.length) {
             body.append(make("span", "source-row-meta", `第 ${item.metadata.incomplete_ocr_pages.join("、")} 页图片文字未识别，请核对原件。`));
           }
-          row.append(selectedBox, body);
+          row.append(selectedBox, badge(item), body);
           if (deletingId === item.id) {
             const confirm = make("div", "source-delete-confirm");
             confirm.append(make("span", "source-delete-note", "删除后，历史协作中的来源记录和已生成内容仍保留。"));
@@ -167,6 +186,9 @@
         for (const id of corrections.keys()) {
           if (!sources.some(source => source.id === id)) corrections.delete(id);
         }
+        for (const id of thumbnails.keys()) {
+          if (!sources.some(source => source.id === id)) thumbnails.delete(id);
+        }
         render(); onChange({ ...data, ...getState(), conversationId: context.conversationId });
       }
 
@@ -188,12 +210,12 @@
       }
 
       function cancelWaiting(message = true) {
+        const saved = busy && batchSaved ? "已添加 " + batchSaved + " 份。" : "";
         listSequence++; mutationSequence++; listController?.abort(); mutationController?.abort();
         listController = null; mutationController = null;
         if (busy && !processingPhoto || loading) loaded = false;
         busy = false; loading = false;
         if (message) {
-          const saved = busy && batchSaved ? "已添加 " + batchSaved + " 份。" : "";
           showError(saved + (processingPhoto ? "已取消处理这张照片，未上传。" : "已停止等待。重新载入可确认材料是否已保存。"));
         }
         batchSaved = 0;
@@ -203,6 +225,7 @@
 
       function close() {
         if (!busy) cancelWaiting(false);
+        help.open = false;
         resetPreview(); ui["sources-dialog"].close();
         if (!ui["sources-open"].disabled) ui["sources-open"].focus();
       }
@@ -214,10 +237,19 @@
         showError(notice); resetPreview();
         if (!busy && !notice) photoNote = "";
         render();
-        ui["sources-dialog"].showModal();
-        ui["sources-dialog"].scrollTop = 0;
+        const quick = !sourceId && editable() && !sources.length && !notice && !help.open &&
+          ui["source-link-form"].hidden && ui["source-paste-form"].hidden;
+        dialog.classList.toggle("source-quick", quick);
+        dialog.showModal();
+        dialog.scrollTop = 0;
+        positionPicker();
+        if (quick && document.activeElement?.classList.contains("picker-grip")) {
+          ui["source-camera"].focus({preventScroll:true});
+        }
         const token = generation;
-        await refresh();
+        // setContext already loads the current revision. For a known empty
+        // list avoid a second request and a momentarily disabled menu.
+        if (!quick || !loaded || !revision || context.revision !== revision) await refresh();
         if (!current(token) || !ui["sources-dialog"].open) return;
         if (notice && !busy) showError(notice);
         else if (sourceId && sources.some((item) => item.id === sourceId)) await preview(sourceId);
@@ -287,7 +319,7 @@
           }
           const data = Array.isArray(result.sources) ? result : await api(`/api/conversations/${encodeURIComponent(conversationId)}/sources`, { signal: controller.signal });
           if (!current(token) || sequence !== mutationSequence) return;
-          apply(data); afterSave?.(); return true;
+          apply(data); afterSave?.(result.source); return true;
         } catch (error) {
           if (current(token) && sequence === mutationSequence && error.name !== "AbortError") {
             if (!processingPhoto) loaded = false;
@@ -328,7 +360,7 @@
           showError(); resetPreview(); ui["sources-dialog"].close();
           for (const [,id] of pickers) ui[id].value = "";
           progress = ""; photoNote = ""; processingPhoto = false;
-          batchSaved = 0; backgroundError = ""; corrections.clear();
+          batchSaved = 0; backgroundError = ""; corrections.clear(); thumbnails.clear();
           ui["source-url"].value = "";
           ui["source-link-form"].hidden = true; ui["source-link-toggle"].setAttribute("aria-expanded", "false");
           ui["source-paste-form"].hidden = true; ui["source-paste-toggle"].setAttribute("aria-expanded", "false");
@@ -341,40 +373,57 @@
 
       ui["sources-open"].addEventListener("click", () => open());
       ui["sources-close"].addEventListener("click", close); ui["sources-done"].addEventListener("click", close);
-      ui["sources-dialog"].addEventListener("cancel", (event) => { event.preventDefault(); close(); });
       ui["sources-refresh"].addEventListener("click", () => refresh());
       ui["sources-cancel-request"].addEventListener("click", () => cancelWaiting());
       const dialog = ui["sources-dialog"];
-      const grip = dialog.querySelector(".dialog-heading");
-      let press = null;
-      dialog.addEventListener("pointerdown",event => {
-        const box = dialog.getBoundingClientRect();
-        const outside = event.target === dialog && (event.clientX < box.left || event.clientX > box.right ||
-          event.clientY < box.top || event.clientY > box.bottom);
-        if (outside || (event.pointerType === "touch" && !dialog.scrollTop &&
-            grip.contains(event.target) && !event.target.closest("button")))
-          press = {id:event.pointerId,x:event.clientX,y:event.clientY,outside};
-      });
-      dialog.addEventListener("pointercancel",() => { press = null; });
-      dialog.addEventListener("pointerup",event => {
-        const start = press; press = null;
-        if (start?.id !== event.pointerId) return;
-        const dx = Math.abs(event.clientX - start.x), dy = event.clientY - start.y;
-        if (start.outside ? (event.target === dialog && dx < 10 && Math.abs(dy) < 10) : (dy >= 60 && dy > dx)) close();
+      window.RoundtableAttachments.bindPickerDismiss(dialog, close);
+      const help = dialog.querySelector(".source-help");
+      function positionPicker() {
+        if (dialog.open && dialog.classList.contains("source-quick")) {
+          window.RoundtableAttachments.placeMenu(dialog, byId("composer"));
+        }
+      }
+      window.addEventListener("resize", positionPicker);
+      window.visualViewport?.addEventListener("resize", positionPicker);
+      window.visualViewport?.addEventListener("scroll", positionPicker);
+      help.addEventListener("toggle", () => { if (help.open) dialog.classList.remove("source-quick"); });
+      dialog.addEventListener("keydown", event => {
+        if (!dialog.classList.contains("source-quick") || !["ArrowDown","ArrowUp","ArrowLeft","ArrowRight"].includes(event.key)) return;
+        const sideways = event.key === "ArrowLeft" || event.key === "ArrowRight";
+        if (sideways && !event.target.closest(".source-add-actions")) return;
+        const targets = sideways ? ".source-action:enabled" : "button:enabled:not(.picker-grip), summary";
+        const choices = [...dialog.querySelectorAll(targets)].filter(item => item.offsetWidth);
+        if (!choices.length) return;
+        event.preventDefault();
+        const next = choices.indexOf(document.activeElement) + (event.key === "ArrowDown" || event.key === "ArrowRight" ? 1 : -1);
+        choices[(next + choices.length) % choices.length].focus();
       });
 
       async function addFiles(input) {
-        const attachments = window.RoundtableAttachments;
         const files = Array.from(input.files || []);
         const requested = openedFor.get(input); openedFor.delete(input);
         input.value = "";
         if (!files.length || !editable() || !dialog.open || requested !== undefined && requested !== generation) return;
+        return uploadFiles(files, input !== ui["source-file"]);
+      }
+      // A confirmed visitor draft may only enter the still-current new chat.
+      // Paste and drop can also name the active chat. Recheck after refreshing
+      // its source list, and never continue on an unknown or changed list.
+      async function importFiles(files, conversationId = null) {
+        if (!files.length || !editable() || context.conversationId !== conversationId || !context.allowDraft) return;
+        const token = generation;
+        await open();
+        if (current(token) && editable() && dialog.open && context.conversationId === conversationId &&
+            (!conversationId || loaded)) return uploadFiles(files, false);
+      }
+      async function uploadFiles(files, photosOnly) {
+        const attachments = window.RoundtableAttachments;
         showError(); photoNote = "";
         if (sources.length + files.length > 8) {
           showError("每个对话最多 8 份材料，这次还可以添加 " + (8 - sources.length) + " 份。"); return;
         }
         for (const file of files) {
-          const problem = attachments.validate(file,input !== ui["source-file"]);
+          const problem = attachments.validate(file,photosOnly);
           if (problem) { showError(file.name + " · " + problem); return; }
         }
         const token = generation;
@@ -383,6 +432,7 @@
           if (!current(token) || !editable()) return;
           const prefix = files.length > 1 ? (index + 1) + " / " + files.length + "  " : "";
           const image = attachments.isImage(file);
+          let photo;
           const reading = prefix + (image ? "正在识别图片文字…" : "正在提取文件文字…");
           batchSaved = index;
           processingPhoto = image;
@@ -390,11 +440,13 @@
           const saved = await mutate(addPath(),async signal => {
             const prepared = await attachments.prepare(file,signal);
             if (signal.aborted || !current(token)) return;
+            if (image) photo = prepared;
             resized ||= prepared !== file;
             processingPhoto = false; progress = reading; render();
             const body = new FormData(); body.append("file",prepared);
             return body;
-          }, () => {
+          }, source => {
+            if (photo && source?.id) thumbnails.set(source.id,attachments.thumbnail(photo));
             if (image) photoNote = (resized ? "已在本机处理照片。" : "") + "已提取图片文字，点击材料名称核对数字和姓名。";
           }, "POST", (index ? "已添加 " + index + " 份。" : "") + file.name + " · ");
           if (!saved || !current(token)) return;
@@ -413,6 +465,7 @@
       }
       function toggleExtra(kind) {
         if (!editable()) return;
+        dialog.classList.remove("source-quick");
         const other = kind === "paste" ? "link" : "paste";
         ui["source-" + other + "-form"].hidden = true;
         ui["source-" + other + "-toggle"].setAttribute("aria-expanded","false");
@@ -503,7 +556,7 @@
         resetPreview(); showError(); render(); ui["sources-refresh"].focus();
       });
       render();
-      return { setContext, refresh, reset: () => setContext(null), getState };
+      return { setContext, refresh, reset: () => setContext(null), getState, importFiles };
     },
   };
 })();

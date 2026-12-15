@@ -1,11 +1,15 @@
 import json
 import uuid
+from io import StringIO
+from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
+from django.core.management import call_command
 from django.test import TestCase
 from django.utils import timezone
 
-from .models import ComposerDraft, Conversation, Project
+from .conversation_lock import lock_conversation
+from .models import ComposerDraft, Conversation, DataPolicy, Project
 from .views import export_data
 
 
@@ -94,9 +98,31 @@ class ComposerDraftTests(TestCase):
         self.user.delete()
         self.assertFalse(ComposerDraft.objects.exists())
 
-    def test_recent_draft_edit_updates_conversation_retention_timestamp(self):
+    def test_recent_draft_extends_retention_without_changing_the_reviewed_conversation(self):
         past = timezone.now() - timezone.timedelta(days=40)
+        DataPolicy.objects.create(user=self.user, retention_days=30, auto_cleanup=True)
         Conversation.objects.filter(id=self.conversation.id).update(updated_at=past)
         self.assertEqual(self.save('正在编辑', conversation=self.conversation).status_code, 200)
         self.conversation.refresh_from_db()
-        self.assertGreater(self.conversation.updated_at, past)
+        self.assertEqual(self.conversation.updated_at, past)
+        preview = StringIO()
+        call_command('purge_expired', dry_run=True, stdout=preview)
+        self.assertIn('0 个对话', preview.getvalue())
+        call_command('purge_expired', apply=True, automatic_only=True, stdout=StringIO())
+        drafts = ComposerDraft.objects.filter(conversation=self.conversation)
+        self.assertEqual(drafts.get().content, '正在编辑')
+        drafts.update(updated_at=past)
+        call_command('purge_expired', apply=True, automatic_only=True, stdout=StringIO())
+        self.assertFalse(Conversation.objects.filter(pk=self.conversation.pk).exists())
+
+    def test_draft_arriving_between_cleanup_scan_and_lock_keeps_the_chat(self):
+        DataPolicy.objects.create(user=self.user, retention_days=30)
+        Conversation.objects.filter(pk=self.conversation.pk).update(updated_at=timezone.now() - timezone.timedelta(days=60))
+
+        def after_scan(owner, chat_id):
+            ComposerDraft.objects.create(owner=self.user, conversation_id=chat_id, content='刚写下的追问')
+            return lock_conversation(owner, chat_id)
+
+        with patch('workspace.management.commands.purge_expired.lock_conversation', side_effect=after_scan):
+            call_command('purge_expired', apply=True, stdout=StringIO())
+        self.assertEqual(self.conversation.composer_drafts.get().content, '刚写下的追问')

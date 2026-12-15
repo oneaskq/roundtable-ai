@@ -18,6 +18,10 @@ _CORRECTION = re.compile(
 _NEGATED = re.compile(r'(?:不(?:用|要|必|需要)?|别|无需|无须)\s*(?:再|去)?\s*'
                       r'(?:核对|更正|修正|纠正|检查|翻译|改写|重写|润色|转换|照抄|抄写)')
 _LIMIT = re.compile(r'(?:\d+|[一二两三四五六七八九十百千万]{1,6})\s*(?:个)?(?:汉?字(?:符)?|条|项|行|段|句|点)|字数|篇幅')
+_EXTRA_TASK = re.compile(
+    r'[，,；;。！？!?\n]\s*(?:(?:但(?:是)?(?:需要|要|请)?|再|并且?|还(?:要|请)|同时|然后|之后)(?:请|帮我|需要)?'
+    r'(?:核[对验查实]|查证|验[算证]|审查|检查|分析|评估|比较|对比|联网|搜索|指出|找出|给出|导出|生成|制作|创建)'
+    r'|(?:and(?: also)?|then)\s+(?:verify|explain|check|review|export|make|create)\b)', re.I)
 
 
 def text_transformation(request):
@@ -27,7 +31,7 @@ def text_transformation(request):
     outer = _NEGATED.sub(' ', outer)
     # In a standalone “翻译：...” everything after the colon is quoted data.
     # Explicit mixed tasks still need independent checks.
-    if not _TRANSFORM.search(outer):
+    if not _TRANSFORM.search(outer) or _EXTRA_TASK.search(outer):
         return False
     heading = re.split(r'[:：]\s*', outer, maxsplit=1)[0]
     if (_TRANSFORM.search(heading) and len(heading) <= 50 and heading != outer

@@ -144,12 +144,33 @@ def requested_reply_question(request, draft):
     return checked if checked == draft else ''
 
 
+_CHANGE_SUBJECT = re.compile(
+    r'^(?:先?换(?:一?个|个新)?(?:话题|问题)|说点别的|另(?:外|一个)(?:问|想问|的问题|问题)|'
+    r'这次(?:只|先)?(?:回答|解释|介绍|计算)|new (?:topic|question)\b|unrelated\b)', re.I)
+_OTHER_TASK = re.compile(
+    r'^(?:(?:请你?|麻烦你?|帮我|能不能|给我|顺便|简单|详细|用一句话|用中文|用英文)\s*){0,4}'
+    r'(?:什么是|为什么|如何|怎样|怎么|你知道|介绍|解释|讲讲|算一下|算算|计算|比较|对比|评估|'
+    r'检查|分析|查一下|查询|搜索|推荐|安排|规划|写[^。！？]{0,32}(?:代码|程序|脚本|函数|诗|文章)|'
+    r'做.{0,8}(?:计划|时间表)|\d+(?:\.\d+)?\s*[+＋×*÷/-]|(?:what is|explain|calculate|compare|recommend)\b)', re.I)
+_DRAFT_REFERENCE = re.compile(r'上[一面次文]|刚[才刚]|前面|这[封段句条份篇个]|那[封段句条份篇个]|其中|原文|语气|措辞|通知|公告|邮件|草稿|文案|话术')
+
+
+def _leaves_draft(turn):
+    from .decision_questions import unquoted_request
+    task = re.sub(r'^[@＠]\S+\s+', '', unquoted_request(turn).strip())
+    return _CHANGE_SUBJECT.match(task) or (_OTHER_TASK.match(task) and not _DRAFT_REFERENCE.search(task))
+
+
 def _draft_context(words):
     # A new drafting task cannot inherit a concession made to a previous
     # recipient. Keep subsequent clarifications for the current draft.
     start, intent = 0, ''
     for index, turn in enumerate(words):
         current = _draft_intent(turn)
+        if intent == 'request' and not current and _leaves_draft(turn):
+            # An old request must not promote a stale model field or a
+            # labelled example in the answer to a new, unrelated question.
+            current = 'cancel'
         if _NEW_RECIPIENT.search(turn) or (intent and current):
             start = index
             intent = ''

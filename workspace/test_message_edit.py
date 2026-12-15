@@ -31,6 +31,22 @@ class MessageEditTests(TestCase):
     def post(self, body=None):
         return self.client.post(self.url, json.dumps(body or self.body), content_type='application/json')
 
+    def test_edit_of_the_first_question_refreshes_the_generated_title(self):
+        self.first.content = "@Kimi 第一个问题"
+        self.first.save(update_fields=["content"])
+        self.conversation.title = "第一个问题"
+        self.conversation.save(update_fields=["title"])
+        result = self.post({**self.body, "expected_content":self.first.content, "content":"@千问 新的问题"}).json()
+        self.assertEqual(result["conversation"]["title"], "新的问题")
+        self.assertEqual(result["message"]["content"], "@千问 新的问题")
+
+    def test_edit_of_a_followup_never_replaces_a_handpicked_title_matching_that_followup(self):
+        self.conversation.title = self.next_message.content
+        self.conversation.save(update_fields=["title"])
+        self.url = f"/api/messages/{self.next_message.id}/edit"
+        result = self.post({**self.body, "expected_content":self.next_message.content}).json()
+        self.assertEqual(result["conversation"]["title"], self.next_message.content)
+
     def test_edit_branches_without_destroying_original_or_later_replies_and_is_idempotent(self):
         response = self.post()
         self.assertEqual(response.status_code, 201, response.content)

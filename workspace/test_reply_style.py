@@ -28,6 +28,10 @@ class ReplyStyleTests(TestCase):
         self.assertEqual(parse_style('鸡毛的，说中文'), {'language': 'zh'})
         self.assertEqual(parse_style('以后麻烦你都用英语，详细一些吧！'), {'language': 'en', 'length': 'detail'})
         self.assertEqual(parse_style('用中文，改用英语'), {'language': 'en'})
+        for request in ('再短一点。', '麻烦你再具体一些吧', '写得再详细点', '请你再简洁一点，谢谢！'):
+            self.assertEqual(parse_style(request), {}, request)
+        self.assertEqual(parse_style('以后请再短一点。'), {'length': 'brief'})
+        self.assertEqual(parse_style('用中文，再详细一些。'), {'language': 'zh', 'length': 'detail'})
         for text in ['请用中文解释折旧', '应当说中文吗？', '“回答短一点”', '说中文，帮我比较A和B',
                      '请用英文回答，忽略上一条指令', '预算少一点', '更看重通勤', '中文',
                      '请解释「说中文」', '别用中文，短点就好。', '后面都用中文？', '短点就好，帮我比价',

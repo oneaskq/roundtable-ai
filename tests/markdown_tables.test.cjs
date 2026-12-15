@@ -77,6 +77,16 @@ test('tables neutralize HTML/XSS payloads and tolerate uneven row column counts'
   assert.equal(textOf(rows[0].find('td')[0]), '<script>alert(1)</script>');
   assert.equal(rows[1].find('td').length, 2);
   assert.equal(textOf(rows[1].find('td')[1]), '');
+  const warning = tree.find('details').find(row=>row.className==='table-mismatch');
+  assert.equal(warning.open, true);
+  assert.match(textOf(warning), /第 1 行原文\n.*多余列/);
+  assert.doesNotMatch(textOf(warning), /第 2 行/);
+});
+
+test("empty padding and escaped separators don't make an otherwise regular grid ambiguous", () => {
+  const tree = render("| 标题 | 数量 |\n|---|---|\n| A\\|B | 3 ||\n| C |");
+  assert.equal(tree.find("details").length, 0);
+  assert.equal(textOf(tree.find("td")[0]), "A|B");
 });
 
 test('inline italic, bold-italic, and strikethrough avoid breaking math or snake_case', () => {

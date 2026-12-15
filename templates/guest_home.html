@@ -1,0 +1,75 @@
+<div id="guest-home" class="guest-home" hidden>
+  <button type="button" class="guest-shade" aria-label="关闭导航" tabindex="-1" hidden></button>
+  <aside id="guest-nav" aria-label="圆桌导航">
+    <div class="guest-nav-head">
+      <strong>圆桌 AI</strong>
+      <button id="guest-collapse" type="button" aria-label="收起侧边栏" title="收起侧边栏">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg>
+      </button>
+    </div>
+    <nav aria-label="访客导航">
+      <button id="guest-new" type="button">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4H7a4 4 0 0 0-4 4v9a4 4 0 0 0 4 4h9a4 4 0 0 0 4-4v-5m1.7-12.7-8.2 8.2-.9 3.9 3.9-.9 8.2-8.2a2.12 2.12 0 0 0-3-3Z"/></svg><span>新对话</span>
+      </button>
+      <button type="button" class="example-trigger" aria-haspopup="dialog" aria-controls="discussion-example">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="7" width="18" height="13" rx="3"/><path d="M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M3 12a20 20 0 0 0 18 0m-9 1v2"/></svg>实习选择示例
+      </button>
+      <button type="button" class="example-trigger" data-example="study" aria-haspopup="dialog" aria-controls="discussion-example">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M3 10h18m-13 4h3m2 3h3"/></svg>学习日程示例
+      </button>
+      <label class="guest-appearance">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18Z" fill="currentColor"/></svg>外观
+        <select id="guest-appearance"><option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option></select>
+      </label>
+    </nav>
+    <div class="guest-account">
+      <strong>登录后继续对话</strong>
+      <p>保存讨论和材料，回来接着问。</p>
+      <button type="button" class="guest-pill" data-auth="login">登录</button>
+    </div>
+  </aside>
+  <div class="guest-body">
+    <header>
+      <button id="guest-expand" type="button" aria-label="打开导航" aria-controls="guest-nav" aria-expanded="false">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h16M4 16h10"/></svg>
+      </button>
+      <strong>圆桌 AI</strong>
+      <button type="button" id="guest-login" class="guest-pill" data-auth="login">登录</button>
+      <button type="button" id="guest-register" class="guest-pill" data-auth="register">免费注册</button>
+    </header>
+    <div class="guest-stage">
+      <div class="guest-main">
+        <h1>我们先从哪里开始？</h1>
+        <form id="guest-form" autocomplete="off">
+          <div id="guest-files" aria-label="待添加的材料" hidden></div>
+          <div class="guest-row">
+            <button type="button" id="guest-more" aria-expanded="false" aria-haspopup="dialog" aria-controls="guest-pickers" aria-label="添加照片或文件" title="添加照片或文件">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16M4 12h16"/></svg>
+            </button>
+            <textarea id="guest-question" aria-label="询问圆桌" aria-describedby="guest-notice" placeholder="询问圆桌" rows="1" dir="auto"></textarea>
+            <button type="submit" id="guest-continue" aria-label="登录后继续" title="登录后继续" disabled>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20V4m-7 7 7-7 7 7"/></svg>
+            </button>
+          </div>
+        </form>
+        <dialog id="guest-pickers" aria-label="添加材料">
+          <button type="button" class="picker-grip" aria-label="收起附件菜单"></button>
+          <button type="button" data-picker="guest-camera">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9a2 2 0 0 1 2-2h2l1.4-2.1A2 2 0 0 1 10 4h4a2 2 0 0 1 1.6.9L17 7h2a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/><circle cx="12" cy="13" r="3.5"/></svg>相机
+          </button>
+          <button type="button" data-picker="guest-album">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="4"/><circle cx="8.5" cy="8.5" r="1.6"/><path d="m4 18 4.5-4 3 2.5 5-6 4.5 5"/></svg>相册
+          </button>
+          <button type="button" data-picker="guest-file">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/><path d="M3 10h18"/></svg>文件
+          </button>
+        </dialog>
+        <input id="guest-camera" type="file" accept="image/*" capture="environment" hidden>
+        <input id="guest-album" type="file" accept="image/*" multiple hidden>
+        <input id="guest-file" type="file" accept=".txt,.md,.csv,.json,.docx,.pdf,.png,.jpg,.jpeg" multiple hidden>
+        <div id="guest-notice" role="status" hidden></div>
+      </div>
+    </div>
+    <footer>圆桌 AI 也可能出错，请核实重要信息。</footer>
+  </div>
+</div>

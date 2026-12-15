@@ -29,6 +29,7 @@ class Project(OwnedRecord):
 class Conversation(OwnedRecord):
     project = models.ForeignKey(Project, null=True, blank=True, on_delete=models.SET_NULL, related_name="conversations")
     title = models.CharField(max_length=120, default="新的任务")
+    pinned_at = models.DateTimeField(null=True, blank=True)
     acceptance_cases = models.JSONField(default=list)
 
     def clean(self):

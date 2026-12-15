@@ -5,7 +5,7 @@ from django.views.decorators.csrf import ensure_csrf_cookie
 from django.views.generic import TemplateView
 from operations.version import APP_VERSION
 from workspace.reply_style import COMMAND_PATTERN
-from workspace.memory_rules import NO_MEMORY_PATTERN, QUOTED_PATTERN
+from workspace.memory_rules import NO_HISTORY_PATTERN, NO_MEMORY_PATTERN, QUOTED_PATTERN
 from delivery.public_research import NO_SEARCH_PATTERN
 
 urlpatterns = [
@@ -14,6 +14,7 @@ urlpatterns = [
         'reply_style_pattern': COMMAND_PATTERN,
         'no_search_pattern': NO_SEARCH_PATTERN,
         'no_memory_pattern': NO_MEMORY_PATTERN,
+        'no_history_pattern': NO_HISTORY_PATTERN,
         'quote_pattern': QUOTED_PATTERN,
         'local_preview': lambda: settings.ENVIRONMENT == 'development',
         'open_trial': lambda: (settings.ENVIRONMENT == 'production' and settings.REGISTRATION_MODE == 'open'

@@ -1,4 +1,5 @@
 import uuid
+from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.test import TestCase
@@ -53,7 +54,27 @@ class RunStatusTests(TestCase):
     def test_other_owner_and_unknown_run_cannot_read_status(self):
         self.client.force_login(self.other)
         self.assertEqual(self.client.get(self.url).status_code, 404)
+        self.assertEqual(self.client.get(self.url, {'include': 'conversation'}).status_code, 404)
         self.client.force_login(self.user)
         self.assertEqual(self.client.get(f'/api/conversations/{self.conversation.id}/runs/{uuid.uuid4()}/status').status_code, 404)
         self.client.logout()
         self.assertEqual(self.client.get(self.url).status_code, 401)
+
+    def test_changed_progress_can_include_the_same_public_snapshot_without_a_second_request(self):
+        detail = f'/api/conversations/{self.conversation.pk}'
+        options = {'include':'conversation'}
+        first = self.client.get(self.url, options)
+        self.assertEqual(first['Cache-Control'], 'no-store')
+        self.assertEqual(first.json()['snapshot'], self.client.get(detail).json())
+        options['since'] = first.json()['version']
+        with patch('workspace.views.conversation_snapshot', side_effect=AssertionError('unchanged history')):
+            same = self.client.get(self.url, options)
+        self.assertLess(len(same.content), 250)
+        self.assertNotIn('snapshot', same.json())
+        AgentStep.objects.filter(pk=self.step.pk).update(status='completed', output='核对完成', public_order=1)
+        TeamRun.objects.filter(pk=self.run.pk).update(status='completed')
+        Task.objects.filter(pk=self.task.pk).update(status='completed')
+        updated = self.client.get(self.url, options).json()
+        self.assertNotEqual(updated['version'], options['since'])
+        self.assertEqual(updated['snapshot'], self.client.get(detail).json())
+        self.assertNotIn('snapshot', self.client.get(self.url).json())

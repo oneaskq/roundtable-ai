@@ -42,7 +42,8 @@
       if (kind === "note") message.has_note = Boolean(record);
       else message.feedback = record?.kind || "";
       const actions = $("#messages [data-answer='" + CSS.escape(messageId) + "']");
-      if (actions) actions.replaceWith(controls(message));
+      if (actions && message.superseded_by && !message.has_note && !message.feedback) actions.remove();
+      else if (actions) updateMarker(actions,message);
     }
     async function save(id, kind, old, fields) {
       const data = await api(path(id, kind), {method: fields ? "PUT" : "DELETE",
@@ -77,12 +78,31 @@
       $("#dialog-fields").append(el("div", {role:"radiogroup", "aria-label":"回答反馈"}, choices));
     }
 
-    function controls(message) {
+    function updateMarker(host, message) {
+      host.toggleAttribute("data-saved",Boolean(message.has_note));
+      host.toggleAttribute("data-rated",Boolean(message.feedback));
+      const trigger = host.querySelector(".answer-menu-trigger");
+      const markers = [message.has_note && "已保存复盘",message.feedback && "已评价"].filter(Boolean);
+      if (markers.length) trigger.setAttribute("aria-description",markers.join("，"));
+      else trigger.removeAttribute("aria-description");
+    }
+    function controls(message, context) {
+      const host = el("span",{class:"answer-actions",dataset:{answer:message.id}});
+      const trigger = window.RoundtableAnswerTools.trigger(context,()=>{
+        const live = state.messages.find(m=>m.id===message.id) || message;
+        return actions(live,host);
+      });
+      host.append(trigger);
+      updateMarker(host,message);
+      return host;
+    }
+    function actions(message,host) {
       const action = (kind, label, glyph, on, handler) => {
         const node = button("", async () => {
           const before = stamp();
           const result = await api(path(message.id, kind));
-          if (before === stamp() && !document.querySelector("dialog[open]")) handler(message.id, result.record);
+          if (host.isConnected && before === stamp() && !document.querySelector("dialog[open]"))
+            handler(message.id, result.record);
         }, "message-action answer-" + kind);
         node.title = label;
         node.setAttribute("aria-label", label);
@@ -97,13 +117,13 @@
         node.append(icon);
         return node;
       };
-      return el("span", {class:"answer-actions", dataset:{answer:message.id}}, [
+      return [
         message.superseded_by && !message.has_note ? null : action("note", message.has_note ? "修改复盘记录" : "保存到决策复盘",
           "M6 5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v16l-6-4-6 4Z", message.has_note, edit),
         message.superseded_by && !message.feedback ? null : action("feedback", reactions[message.feedback] ? "修改反馈 · " + reactions[message.feedback] : "评价这个回答",
           "M20 14a3 3 0 0 1-3 3h-6l-6 4v-4a3 3 0 0 1-2-3V7a3 3 0 0 1 3-3h11a3 3 0 0 1 3 3ZM8 9v.2m7-.2v.2m-6 3q2.5 2 5 0",
           message.feedback, rate),
-      ]);
+      ].filter(Boolean);
     }
 
     async function revisit(note, prepare = false) {

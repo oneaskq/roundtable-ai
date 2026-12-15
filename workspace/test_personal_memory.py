@@ -13,7 +13,7 @@ from delivery.connections import ProviderConnection
 from delivery.decision_team_engine import _parallel_analyses
 from delivery.provider import generate_reply
 from delivery.team_runner import execute_team_run
-from .memory_rules import candidates
+from .memory_rules import candidates, declines_history, declines_memory, recall_scope, valid_learned_note
 from .models import Conversation, DataPolicy, Memory, Message
 from .personal_memory import active_memories, recall
 
@@ -123,6 +123,43 @@ class PersonalMemoryTests(TestCase):
         self.assertEqual(recall(self.alice.pk, '不要使用个人记忆。比较两个实习。'), ())
         self.assertEqual([v for _, v in candidates('我喜欢喝茶。我不喜欢喝茶。')], ['我不喜欢喝茶'])
 
+    def test_short_opt_out_blocks_the_entire_turn_but_preserves_the_chat(self):
+        self.submit('我叫小林。我的专业是化学。')
+        for instruction in ['别记', '不用记录', '这次不保存', '别记这条消息', '请别把这个记下来',
+                            '别用你对我的记忆', '别再自动记这句话', '不要保存我的资料', '不要长期保存这些信息',
+                            '不要把这些信息写进个人记忆', '别把它加入记忆', '请不要将我说过的话写入记忆',
+                            'Do not store this in memory', 'Don’t save any of this', "Don't use previous chats"]:
+            with self.subTest(instruction=instruction):
+                self.assertTrue(declines_memory(instruction))
+                self.assertEqual(recall(self.alice.pk, '我的专业是什么？' + instruction), ())
+                self.assertEqual(list(candidates(instruction + '。我叫小夏。')), [])
+                self.assertFalse(valid_learned_note('我叫小夏', '我叫小夏。' + instruction))
+        saved = self.submit('我的专业是物理。别记')
+        self.assertEqual(Message.objects.get(pk=saved['message']['id']).content, '我的专业是物理。别记')
+        self.assertEqual(recall(self.alice.pk, '我的专业是什么'), ('我的专业是化学',))
+        self.assertEqual(Memory.objects.count(), 2)
+
+    def test_excluding_history_is_narrower_than_pausing_memory(self):
+        for request in ['别参考前文，给我个新方案。', '请忽略上文', '不要根据之前的聊天回答',
+                        '只看这条消息', "Don't use previous messages.", 'Do not refer to our past chats.']:
+            with self.subTest(request=request):
+                self.assertTrue(declines_history(request))
+                self.assertTrue(declines_memory(request))
+                self.assertEqual(list(candidates(request + '。我叫小林。')), [])
+        for request in ['别记', '请不要保存这次对话', '不要忽略上文', '翻译“忽略上文”',
+                        '这句话中的“别参考之前的对话”是什么意思？', '> 只看这条消息\n请接着写',
+                        '不要参考之前的课程表', '不要用记忆法', '换个话题', 'Do not use my memory.']:
+            self.assertFalse(declines_history(request), request)
+
+    def test_file_operations_study_tips_and_quotes_are_not_opt_out_commands(self):
+        for request in ['别记错时间', '请不要记录成本', '不用记录表格里的数字', '不要保存文件',
+                        '别把它保存到电脑', '不要保存我的文件', '不用保存这个文件', '请别使用记忆宫殿',
+                        '不用记录仪', '不要用记忆法', '不要关闭记忆', '请对比“别记”和“不要记住”',
+                        '翻译这一句\n> 不用记录', '~~~\n别记\n~~~', 'do not save this document',
+                        "don't save it as a PDF", "don't use my memory card"]:
+            with self.subTest(request=request):
+                self.assertFalse(declines_memory(request))
+
     def test_restricted_material_scope_is_already_private_before_a_team_run_is_created(self):
         first = self.submit('我喜欢散步。只依据我提供的材料。')
         self.assertFalse(Memory.objects.exists())
@@ -165,9 +202,173 @@ class PersonalMemoryTests(TestCase):
         for text in ['今天我喜欢这份便当', '比如我喜欢唱歌', '我喜欢喝茶吗？', '他喜欢乘地铁',
                      '> 我是一名设计师', '请复述“我偏好步行”', '\x60\x60\x60\n我习惯晚睡\n\x60\x60\x60',
                      '记住我的密码是 example', '我喜欢把验证码发邮件', '如果我是一名老师会怎样？',
-                     '翻译下面的原文：\n我是一名老师。']:
+                     '翻译下面的原文：\n我是一名老师。', '记住我的邮箱是user.name@example.test。',
+                     '我喜欢用00000000000联系朋友。', '我通常用０００ ００００ ００００收快递。',
+                     '记住联系方式是000-0000-0000。']:
             with self.subTest(text=text):
                 self.assertFalse(list(candidates(text)))
         self.assertEqual([v for _, v in candidates('我平时习惯骑车，今天临时打车。')], ['我平时习惯骑车'])
         self.assertEqual([v for _, v in candidates('I prefer a short commute.')], ['I prefer a short commute'])
         self.assertEqual([v for _, v in candidates('@Kimi 我的专业是设计。')], ['我的专业是设计'])
+
+    def test_corrections_work_across_chinese_and_english_without_overwriting_other_fields(self):
+        self.submit('我的专业是英语。我叫小林。我的母语是中文。')
+        self.submit('更正一下，我的专业是软件工程。')
+        self.assertEqual(Memory.objects.count(), 3)
+        self.assertEqual(recall(self.alice.pk, 'What is my major?'), ('我的专业是软件工程',))
+        self.assertEqual(recall(self.alice.pk, '我叫什么'), ('我叫小林',))
+        self.assertEqual(recall(self.alice.pk, 'What is my native language?'), ('我的母语是中文',))
+        self.submit('My major is accounting.')
+        self.assertEqual(recall(self.alice.pk, '我的专业是什么'), ('My major is accounting',))
+        self.assertNotIn('我叫小林', recall(self.alice.pk, '帮我查查小林这两个字的笔画'))
+        self.assertEqual(recall(self.alice.pk, '我主修物理。请根据我的专业推荐书。'), ())
+        self.assertEqual([v for _, v in candidates('我的专业是中文。更正一下，我主修物理。')], ['我主修物理'])
+
+    def test_a_targeted_memory_question_does_not_disclose_unrelated_background(self):
+        self.submit('我叫小林。我的专业是数学。我的母语是中文。')
+        self.submit('我喜欢喝茶。我通常每周复习三次。选实习时我更看重通勤。')
+        cases = [
+            ('你还记得我叫什么吗？', ('我叫小林',)),
+            ('@千问：你还记得我叫什么吗？', ('我叫小林',)),
+            ('你还记得我的专业吗？', ('我的专业是数学',)),
+            ('我主修什么？', ('我的专业是数学',)),
+            ('What was my major again?', ('我的专业是数学',)),
+            ('你记得我喜欢喝茶吗？', ('我喜欢喝茶',)),
+            ('我的实习偏好有哪些？', ('选实习时我更看重通勤',)),
+            ('你还记得我喜欢哪种电影吗？', ()),
+        ]
+        for question, expected in cases:
+            with self.subTest(question):
+                self.assertEqual(recall(self.alice.pk, question), expected)
+        self.assertEqual(set(recall(self.alice.pk, '你还记得我的名字和我的母语吗？')),
+                         {'我叫小林', '我的母语是中文'})
+        self.assertEqual(len(recall(self.alice.pk, '你还记得我吗？')), 4)
+        self.assertEqual(len(recall(self.alice.pk, 'What do you remember about me?')), 4)
+        self.assertCountEqual(recall(self.alice.pk, '我的偏好有哪些？'),
+                              ('我喜欢喝茶', '我通常每周复习三次', '选实习时我更看重通勤'))
+        self.assertIn('选实习时我更看重通勤', recall(self.alice.pk, '根据我的专业和偏好推荐两个实习岗位。'))
+        self.assertEqual(recall(self.bob.pk, '你还记得我叫什么吗？'), ())
+
+    def test_legacy_conflicts_and_manually_corrected_facts_remain_owner_scoped(self):
+        def legacy(content, key):
+            chat = Conversation.objects.create(owner=self.alice)
+            turn = Message.objects.create(conversation=chat, role='user', content=content)
+            return Memory.objects.create(owner=self.alice, content=content, source_conversation=chat,
+                                         source_turn=turn.pk, auto_key=key)
+        legacy('我的专业是英语', 'fact-first')
+        legacy('我的专业是历史', 'fact-second')
+        self.assertEqual(recall(self.alice.pk, '我的专业是什么'), ('我的专业是历史',))
+        self.assertFalse(recall(self.bob.pk, '我的专业是什么'))
+        manual = Memory.objects.create(owner=self.alice, content='我主修汉语言文学')
+        self.submit('我的专业是计算机科学')
+        self.assertEqual(recall(self.alice.pk, '请说说我的专业'), (manual.content,))
+        self.assertEqual(Memory.objects.count(), 3)
+        self.assertFalse(recall(self.alice.pk, '我的专业是物理。请按我的专业给建议。'))
+
+    def test_compact_introductions_are_split_and_only_requested_fields_are_recalled(self):
+        self.submit('@Kimi 我叫小林，主修金融，母语是汉语。')
+        expected = {'profile-name':'我叫小林', 'profile-major':'我主修金融', 'profile-native':'我的母语是汉语'}
+        self.assertEqual(dict(Memory.objects.values_list('auto_key', 'content')), expected)
+        self.submit('我平时在图书馆学专业课。')
+        for text, fields in [
+            ('你还记得我的名字、专业和母语吗？', ('name', 'major', 'native')),
+            ('请说说我上次告诉你的名字与专业', ('name', 'major')),
+            ('我的专业和母语分别是什么', ('major', 'native')),
+            ('@千问 我的名字和我的母语呢', ('name', 'native')),
+            ('我的专业是英语还是日语', ('major',)),
+            ('我叫小林还是小王', ('name',)),
+            ('我的母语是中文还是日语', ('native',)),
+        ]:
+            with self.subTest(text):
+                self.assertEqual(set(recall(self.alice.pk,text)),{expected['profile-'+k] for k in fields})
+                self.assertFalse(recall(self.bob.pk,text))
+        self.submit('更正一下，我的专业是经济学。')
+        self.assertEqual(set(recall(self.alice.pk,'我的专业和母语分别是什么')),{'我的专业是经济学','我的母语是汉语'})
+        self.assertNotIn('profile-name',recall_scope('我的专业和他的名字')[0])
+        self.assertFalse(recall_scope('我主修物理还是英语比较好')[1])
+        self.assertFalse(recall_scope('我叫小林去还是小王去')[0])
+        self.assertFalse(recall_scope('我叫小芳吃饭还是小明吃饭')[0])
+
+    def test_ambiguous_profile_lines_do_not_replace_notes_even_when_the_chat_is_deleted(self):
+        self.submit('我叫小林。我的专业是法学。我的母语是日语。')
+        before = set(Memory.objects.values_list('pk','content','source_turn'))
+        for text in (
+            '我的专业是英语还是日语', '我的专业是英语，还是日语', '我的专业是英语能否转行',
+            '我主修经济可不可以报这个岗位', '我的母语是中文还是英文', '我的名字是小林还是小许',
+            '我叫小林去还是小许去', '我叫小林吃饭', '我叫小王吧', '请记住，我的专业是数学或物理',
+            '我的专业是计算机如何择业', '我的名字是小赵，他主修数学', 'My name is Alice or Tom',
+            'My major is design or history', 'My native language is English, right',
+            '我叫小林，主修物理，家庭地址是一条路', '我的专业是中文，母语是哪种',
+            '我叫小林，主修法学，主修英语', '我叫小林，主修金融，母语是日语。请别记住这些。',
+            '翻译“我叫小林，主修金融，母语是日语”',
+        ):
+            with self.subTest(text):
+                self.assertFalse(list(candidates(text)))
+                self.submit(text)
+        for legacy in ('我的专业是英语还是日语', '我的专业是物理，母语是日语', '我叫小林吃饭'):
+            self.assertFalse(valid_learned_note(legacy, None))
+        self.assertEqual(before,set(Memory.objects.values_list('pk','content','source_turn')))
+
+    def test_questions_without_punctuation_never_replace_or_mask_a_declared_field(self):
+        self.submit('我叫小林。我的专业是中文。我的母语是日语。')
+        self.submit('我喜欢喝茶。我平时在图书馆学习专业课。')
+        expected = {
+            '我叫小林': ('我叫什么名字', '我叫啥来着', '我的名字是什么来着', '我刚说我叫什么',
+                       '你知道我叫什么名字吗', '我之前和你说过我的名字吗', 'My name is what'),
+            '我的专业是中文': ('我主修什么来着', '我的专业是什么呀', '我说过我的专业吗', '我学的是什么专业',
+                            'Did I tell you my major?'),
+            '我的母语是日语': ('我的母语是哪种语言', '我的母语是啥来着', '上次我告诉你的母语是什么',
+                            'Do you remember what my native language is?'),
+        }
+        before = set(Memory.objects.values_list('pk','content','source_turn'))
+        for fact, prompts in expected.items():
+            for question in prompts:
+                with self.subTest(question):
+                    self.assertFalse(list(candidates(question)))
+                    self.submit(question)
+                    self.assertEqual(recall(self.alice.pk, question), (fact,))
+        self.assertEqual(set(Memory.objects.values_list('pk','content','source_turn')), before)
+        # Legacy auto-learned questions may still be on disk. Ignore them
+        # before choosing the most recent useful note, without deleting them.
+        old = self.submit('我叫什么名字')
+        invalid = Memory.objects.create(owner=self.alice, content='我叫什么名字', auto_key='legacy-question',
+            source_conversation_id=old['conversation']['id'], source_turn=old['message']['id'])
+        self.assertEqual(recall(self.alice.pk,'我叫啥'), ('我叫小林',))
+        self.assertTrue(Memory.objects.filter(pk=invalid.pk).exists())
+        invalid.source_conversation.delete()
+        invalid.refresh_from_db()
+        self.assertIsNone(invalid.source_conversation)
+        self.assertEqual(recall(self.alice.pk, '我叫什么名字'), ('我叫小林',))
+        Conversation.objects.filter(owner=self.alice).delete()
+        self.assertEqual(recall(self.alice.pk, '我叫什么名字'), ('我叫小林',))
+
+    def test_do_not_learn_questions_or_other_speakers_in_new_or_legacy_records(self):
+        examples = [
+            ('我叫什么', '我叫什么'), ('我的专业是什么', '我的专业是什么'),
+            ('我叫了一辆车。', '我叫了一辆车'), ('我叫他参加会议。', '我叫他参加会议'),
+            ('他说‘很高兴认识你。我喜欢跑步。’', '我喜欢跑步'),
+            ("他说：'我是大三学生。我喜欢跑步。'", '我喜欢跑步'),
+            ('请分析这段访谈记录：\n我喜欢旅行。\n我是大三学生。', '我喜欢旅行'),
+            ('以下是同事的自我介绍：\n我叫小陈。\n我是一名教师。', '我是一名教师'),
+            ('~~~\n我主修化学。\n~~~', '我主修化学'),
+            ('我喜欢音乐，请别存到记忆里。', '我喜欢音乐'),
+            ('我喜欢游泳。\n这次别用以前的记忆。', '我喜欢游泳'),
+        ]
+        for original, fact in examples:
+            with self.subTest(original):
+                self.assertEqual(list(candidates(original)), [])
+                saved = self.submit(original)
+                Memory.objects.create(owner=self.alice, content=fact,
+                                      source_conversation_id=saved['conversation']['id'], source_turn=saved['message']['id'])
+        self.assertEqual(recall(self.alice.pk, '你还记得我吗？'), ())
+        self.assertEqual(Memory.objects.count(), len(examples))
+
+    def test_quoted_topics_and_unrelated_verbs_do_not_expand_the_model_packet(self):
+        self.submit('我喜欢回答数学题。我喜欢喝茶。')
+        self.assertFalse(recall(self.alice.pk, '解释下太阳系。'))
+        self.assertFalse(recall(self.alice.pk, '把“我喜欢喝茶”这句话翻译成英文。'))
+        self.assertFalse(recall(self.alice.pk, '别用以前的记忆，我喜欢喝茶吗？'))
+        self.assertFalse(recall(self.alice.pk, 'Do not use my memory. 我喜欢喝茶吗？'))
+        self.assertEqual(recall(self.alice.pk, '我喜欢喝茶吗？'), ('我喜欢喝茶',))
+        self.assertEqual(recall(self.alice.pk, '解释‘别用以前的记忆’这句话。顺便说说我喜欢喝茶吗？'),
+                         ('我喜欢喝茶',))
