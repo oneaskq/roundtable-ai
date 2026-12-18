@@ -69,6 +69,19 @@ function csrfToken() {
   return cookie ? decodeURIComponent(cookie.slice(10)) : $("[name=csrfmiddlewaretoken]")?.value || "";
 }
 
+// A reverse proxy can reject the upload before the API returns its usual JSON.
+function nonJsonError(status, body) {
+  const file = body instanceof FormData && body.get("file");
+  if (file && status === 413) {
+    return window.RoundtableAttachments?.isImage(file)
+      ? "图片超过网站接收上限，请裁剪需要的部分后再上传。"
+      : "文件超过网站接收上限，请拆分后再上传。";
+  }
+  if (file && status === 403) return "上传未通过验证，请先保留草稿，刷新页面后重试。";
+  if (file && [502, 503, 504].includes(status)) return "暂时无法确认上传结果，请先查看材料列表，缺少这份材料时再重试。";
+  return "服务暂时无法响应，请稍后重试。";
+}
+
 async function api(path, options = {}) {
   const method = options.method || "GET"; const authVersion = state.authVersion;
   const multipart = options.body instanceof FormData;
@@ -81,8 +94,9 @@ async function api(path, options = {}) {
   });
   let data = {};
   if (response.status !== 204) {
-    try { data = await response.json(); } catch {
-      const error = new Error("服务暂时无法响应，请稍后重试。"); error.status = response.status; throw error;
+    try { data = await response.json(); } catch (cause) {
+      if (cause.name === "AbortError") throw cause;
+      const error = new Error(nonJsonError(response.status, options.body)); error.status = response.status; throw error;
     }
   }
   if (authVersion !== state.authVersion) throw new Error("登录状态已更新，请重试。");

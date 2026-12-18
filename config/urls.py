@@ -10,6 +10,7 @@ from delivery.public_research import NO_SEARCH_PATTERN
 
 urlpatterns = [
     path('health/', lambda request: JsonResponse({'application': 'roundtable-internal', 'version': APP_VERSION})),
+    path('about/', TemplateView.as_view(template_name='about.html'), name='about'),
     path('', ensure_csrf_cookie(TemplateView.as_view(template_name='app.html', extra_context={
         'reply_style_pattern': COMMAND_PATTERN,
         'no_search_pattern': NO_SEARCH_PATTERN,

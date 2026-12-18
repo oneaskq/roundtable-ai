@@ -23,6 +23,25 @@ function checkMenu(menu) {
   return issues;
 }
 
+test("a newly available provider can be selected without a built-in label or logo", async t => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  const errors = [];
+  const extra = {id:"extra", provider:"ExampleLab", model:"Example-1", ready:true};
+  const page = await isolatedPage(browser, errors, true, [...members, extra]);
+  await page.locator("#discussion-mode").click();
+  await page.locator("#mode-menu .mode-models").click();
+  const list = page.locator("#participant-options label");
+  const option = list.filter({hasText:extra.model});
+  assert.equal(await list.count(), members.length + 1);
+  assert.equal(await option.locator("strong").innerText(),extra.provider);
+  assert.ok(await option.locator(".team-chat-avatar-fallback").isVisible());
+  await list.first().click();
+  await option.click();
+  assert.ok(await option.locator("input").isChecked());
+  assert.deepEqual(errors, []);
+});
+
 test("actual layout keeps all four answer styles readable and the focused row visible", async t => {
   const browser = await launch();
   t.after(() => browser.close());

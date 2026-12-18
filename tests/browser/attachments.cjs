@@ -60,6 +60,39 @@ test("attachment picker opens camera, multi-photo and document inputs separately
   assert.deepEqual(errors,[]);
 });
 
+test("mobile uploads explain proxy errors, keep the draft and preserve API guidance",async t=>{
+  const browser=await launch(); t.after(()=>browser.close());
+  const errors=[], page=await isolatedPage(browser,errors,true);
+  const draft=page.locator("#message-input");
+  await draft.fill("请核对图片中的数字");
+  await page.locator("#sources-open").click();
+  const photo={name:"IMG_test.jpg",mimeType:"image/jpeg",buffer:Buffer.alloc(1199437)};
+  const doc={name:"notes.pdf",mimeType:"application/pdf",buffer:Buffer.from("test")};
+  let response, posts=0;
+  await page.route("**/api/draft-sources/**",route=>{
+    posts++;
+    return route.fulfill(response);
+  });
+  const cases=[
+    [413,photo,/IMG_test\.jpg.*图片超过.*裁剪/],
+    [413,doc,/notes\.pdf.*文件超过.*拆分/],
+    [403,photo,/未通过验证.*刷新/],
+    [504,photo,/确认上传结果.*材料列表/],
+    [413,photo,/服务端文件限制说明/,"服务端文件限制说明"],
+  ];
+  for(const [status,file,expected,detail] of cases){
+    response=detail ? {status,json:{error:detail}} : {status,contentType:"text/html",body:"<h1>proxy error</h1>"};
+    const input=page.locator(file===photo?"#source-album-input":"#source-file");
+    await input.setInputFiles(file);
+    const message=page.locator("#sources-error").filter({hasText:expected});
+    await message.waitFor();
+    assert.doesNotMatch(await message.innerText(),/proxy error|服务暂时无法响应/);
+    assert.equal(await draft.inputValue(),"请核对图片中的数字");
+  }
+  assert.equal(posts,cases.length);
+  assert.deepEqual(errors,[]);
+});
+
 test("attachment sheet adapts to rotation, keeps small screens scrollable and returns to the desktop anchor",async t=>{
   const browser=await launch(); t.after(()=>browser.close());
   const errors=[], page=await isolatedPage(browser,errors,true);

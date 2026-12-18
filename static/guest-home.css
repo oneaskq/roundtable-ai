@@ -72,6 +72,8 @@
   gap: 9px;
 }
 #guest-nav nav svg { width: 19px; height: 19px; }
+#guest-nav .guest-about { text-decoration: none; }
+#guest-nav .guest-about:hover { background: var(--surface-hover); }
 #guest-nav nav svg path { fill: none; stroke-width: 1.65; }
 #guest-nav .guest-appearance path { fill: currentColor; }
 .guest-appearance select {

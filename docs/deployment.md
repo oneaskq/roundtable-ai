@@ -102,7 +102,17 @@ docker compose --env-file .env.production up -d --build
 docker compose --env-file .env.production ps
 ```
 
-等约 10～30 秒 Caddy 自动拿到 HTTPS 证书后，在浏览器打开 `https://你的域名`，就能看到圆桌登录页了！
+等 Caddy 拿到 HTTPS 证书后，打开 `https://你的域名/` 检查访客首页，打开 `https://你的域名/about/` 检查产品介绍页、主图和联系邮箱。介绍页无需登录，也不依赖模型名单。新增模型时，用户可以在圆桌的「选择模型」里查看当前可用成员。
+
+### 检查图片上传和文字识别
+
+默认镜像已安装中英文 OCR，Caddy 允许最大 4 MB 的请求体。若使用其他部署方式，请核对以下设置。
+
+- 在运行 Web 的环境中，以应用账号执行 `tesseract --list-langs`，确认有 `chi_sim` 和 `eng`。Ubuntu 可安装 `tesseract-ocr tesseract-ocr-chi-sim tesseract-ocr-eng`。
+- 应用按文件内容限制每份 2 MiB。手机可先选择不超过 24 MiB 的图片，浏览器在需要时处理后再上传。代理还需要容纳 multipart 表单边界和文件名。请检查每一层公网 HTTPS 代理，包括 CDN 和独立的 Nginx 站点配置。
+- 如果 Nginx 默认限制为 1 MiB，可仅为 `/api/draft-sources/<uuid>` 和 `/api/conversations/<uuid>/sources` 两条路径设置 `client_max_body_size 2112k;` 和 `client_body_buffer_size 2112k;`，用内存容纳正常请求。沿用原来的转发目标、请求头、访问控制和超时设置。先用实际运行的配置执行 `nginx -t`，成功后再重载。
+
+通过公网域名，用测试账号在新对话和已有对话中各上传一张 1 至 2 MiB、含有清晰文字的 JPG。点开材料核对识别结果，无需发起讨论。遇到 413 时，先看响应类型。HTML 通常来自代理，应用返回的 JSON 会说明具体限制。若小图也无法识别，检查 Web 进程能否找到 OCR 程序和语言包。
 
 ---
 

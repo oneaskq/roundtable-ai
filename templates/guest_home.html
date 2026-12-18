@@ -17,6 +17,9 @@
       <button type="button" class="example-trigger" data-example="study" aria-haspopup="dialog" aria-controls="discussion-example">
         <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M3 10h18m-13 4h3m2 3h3"/></svg>学习日程示例
       </button>
+      <a class="guest-about" href="{% url 'about' %}" target="_blank" rel="noopener">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-9v.5"/></svg>关于圆桌
+      </a>
       <label class="guest-appearance">
         <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18Z" fill="currentColor"/></svg>外观
         <select id="guest-appearance"><option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option></select>

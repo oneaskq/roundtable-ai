@@ -1,0 +1,195 @@
+{% load static %}
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta name="description" content="圆桌让多个 AI 独立分析同一个问题，再互相核对依据。比较不同建议，追问分歧，补充条件，做出自己的判断。">
+  <title>圆桌 Roundtable · 多模型 AI 决策助手</title>
+  <link rel="icon" href="{% static 'favicon.svg' %}" type="image/svg+xml">
+  <link rel="stylesheet" href="{% static 'about/about.css' %}?v=2">
+  <script src="{% static 'about/about.js' %}?v=1" defer></script>
+</head>
+<body>
+  <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="mark" viewBox="0 0 44 40">
+      <g fill="none" stroke="currentColor" stroke-width="2.6" transform="rotate(-22 22 20)">
+        <ellipse cx="22" cy="14" rx="19.5" ry="8.8"/>
+        <ellipse cx="22" cy="20" rx="19.5" ry="8.8"/>
+        <ellipse cx="22" cy="26" rx="19.5" ry="8.8"/>
+      </g>
+    </symbol>
+    <symbol id="arrow" viewBox="0 0 24 24">
+      <path d="M5 19 19 5M5.5 5H19v13.5"/>
+    </symbol>
+    <symbol id="mail" viewBox="0 0 24 24">
+      <rect x="2" y="4.5" width="20" height="15" rx="3"/>
+      <path d="m3.4 6.5 7.3 5.8q1.3 1.1 2.6 0l7.3-5.8"/>
+    </symbol>
+  </svg>
+  <header class="masthead">
+    <div class="wrap header-inner">
+      <a href="#overview" class="brand" aria-label="圆桌 Roundtable，返回顶部">
+        <svg aria-hidden="true"><use href="#mark"/></svg>圆桌<span lang="en">Roundtable</span>
+      </a>
+      <nav aria-label="介绍页导航" id="navigation">
+        <a href="#overview" aria-current="location">产品概览</a>
+        <a href="#principles">工作原理</a>
+        <a href="#example">讨论示例</a>
+        <a href="#faq">常见问题</a>
+      </nav>
+      <a class="header-contact" href="mailto:oneaskq@gmail.com">
+        <svg class="icon" aria-hidden="true"><use href="#mail"/></svg><span>oneaskq@gmail.com</span>
+      </a>
+      <button type="button" id="nav-button" aria-controls="navigation" aria-label="导航菜单" aria-expanded="false" hidden>
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 8h20M2 16h20"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero wrap" id="overview" aria-labelledby="headline">
+      <div class="hero-copy">
+        <h1 id="headline">不同的 <span lang="en">AI</span>，<br>同一张圆桌。</h1>
+        <p>让多个 AI 独立分析，互相核对依据。<br>看清分歧和盲点，再做自己的决定。</p>
+        <div class="actions">
+          <a class="action primary" href="{% url 'home' %}">进入圆桌<svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
+          <a class="action secondary" href="#example">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11.5a9 9 0 0 1-9.3 9 10 10 0 0 1-4.1-.95L3 21l1.25-4.5A9.15 9.15 0 0 1 12 2.6c5 0 9 4 9 8.9Z"/><path d="M8 10h8m-8 4h5"/></svg>
+            查看讨论示例
+          </a>
+        </div>
+      </div>
+      <figure class="scene">
+        <img class="table" src="{% static 'about/roundtable.webp' %}" width="1402" height="1122" alt="黑色圆桌前留着一个空位，邀请你参与讨论。" fetchpriority="high">
+        <figcaption>
+          <span class="seat left">依据是什么？</span>
+          <span class="seat center">还有别的可能吗？</span>
+          <span class="seat right">条件变了呢？</span>
+        </figcaption>
+      </figure>
+    </section>
+
+    <section id="principles" class="principles wrap" aria-label="工作原理">
+      <article>
+        <svg class="diagram" viewBox="0 0 64 56" aria-hidden="true">
+          <g transform="rotate(30 32 28)">
+            <ellipse cx="17" cy="28" rx="10" ry="21"/><ellipse cx="27" cy="28" rx="10" ry="21"/>
+            <ellipse cx="37" cy="28" rx="10" ry="21"/><ellipse cx="47" cy="28" rx="10" ry="21"/>
+          </g>
+        </svg>
+        <h2>独立思考</h2>
+        <p>邀请不同的 AI 参与讨论。读完同一份材料，每位成员先独立给出判断。</p>
+      </article>
+      <article>
+        <svg class="diagram" viewBox="0 0 64 56" aria-hidden="true">
+          <ellipse cx="32" cy="28" rx="25" ry="10"/>
+          <ellipse cx="32" cy="28" rx="25" ry="10" transform="rotate(45 32 28)"/>
+          <ellipse cx="32" cy="28" rx="25" ry="10" transform="rotate(90 32 28)"/>
+          <ellipse cx="32" cy="28" rx="25" ry="10" transform="rotate(135 32 28)"/>
+        </svg>
+        <h2>交叉核验</h2>
+        <p>成员互相检查对方的理由。你也可以点开原话，追问一个数字的出处。</p>
+      </article>
+      <article>
+        <svg class="diagram" viewBox="0 0 64 56" aria-hidden="true">
+          <circle cx="32" cy="28" r="24"/><circle cx="32" cy="28" r="18"/>
+          <circle cx="32" cy="28" r="12"/><circle cx="32" cy="28" r="5.7" fill="currentColor"/>
+        </svg>
+        <h2>由你决定</h2>
+        <p>对照每条建议成立的条件。补充新情况，看看哪些判断变了，为什么。</p>
+      </article>
+    </section>
+
+    <section class="example" id="example" aria-labelledby="example-title">
+      <div class="wrap split">
+        <div class="case-copy">
+          <p class="kicker">讨论示例</p>
+          <h2 id="example-title">两份实习，<br>先和哪家谈？</h2>
+          <p class="question">第一次实习，我希望有人带。A 有固定导师，每周复盘，单程要 70 分钟。B 步行只要 15 分钟，工作内容还不明确。</p>
+          <fieldset>
+            <legend>切换条件，看看建议怎么变</legend>
+            <label><input type="radio" name="case" value="original" checked>只看目前的信息</label>
+            <label><input type="radio" name="case" value="classes">我每周有两天必须返校</label>
+            <label><input type="radio" name="case" value="schedule">返校两天，A 要到岗四天，B 接受三天</label>
+          </fieldset>
+        </div>
+        <div class="discussion">
+          <div class="discussion-heading"><svg aria-hidden="true"><use href="#mark"/></svg>圆桌讨论<span>虚构示例 · 不调用模型</span></div>
+          <div role="status" aria-atomic="true">
+            <div class="case original">
+              <div class="verdict">
+                <h3>先和 A 的导师谈</h3>
+                <p>问清第一个月能得到哪些指导。同时请 B 说明第一项任务和负责给你反馈的人。</p>
+              </div>
+              <h3>成长机会</h3>
+              <p>A 有明确的指导安排，符合你想有人带的期待。可以先看看导师怎么点评实习生的工作。</p>
+              <h3>时间成本</h3>
+              <p>去 A 每天往返要多花 110 分钟。两家每周各要去几天？还得算算每周的通勤时间。</p>
+            </div>
+            <div class="case classes">
+              <div class="verdict">
+                <h3>先问两家能否每周到岗三天</h3>
+                <p>排班决定你能否接受这份实习。确认两家都能配合后，再比较指导和通勤。</p>
+              </div>
+              <h3>时间成本</h3>
+              <p>你每周只有三个工作日可以到岗。如果 A 和 B 都接受三天，去 A 每周要多花 5 个半小时通勤。</p>
+              <h3>成长机会</h3>
+              <p>即使 A 接受三天到岗，也得确认每周的复盘会不会刚好在你返校的那两天。</p>
+            </div>
+            <div class="case schedule">
+              <div class="verdict">
+                <h3>改为先和 B 谈</h3>
+                <p>跟 B 确认首月任务、指导人和反馈频率。如果 A 能调整到岗要求，再把它放回备选。</p>
+              </div>
+              <h3>时间成本</h3>
+              <p>A 每周要求到岗四天，和你固定返校的安排冲突。B 接受三天，时间上可行。</p>
+              <h3>成长机会</h3>
+              <p>B 离家近，但谁来带你还没说清。可以请对方举个例子，讲讲上一位实习生的第一个月。</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="faq wrap split" id="faq" aria-labelledby="faq-title">
+      <h2 id="faq-title">常见问题</h2>
+      <div>
+        <details>
+          <summary>和单独问一个 AI 有什么区别？</summary>
+          <p>在多方讨论中，各个 AI 先独立回答，再核对彼此的理由。即使结论一致，你也可以用深度审查，让它们检查有没有共同忽略的前提。简单问题也可以只问一位。</p>
+        </details>
+        <details>
+          <summary>我可以自己选择参与讨论的 AI 吗？</summary>
+          <p>可以。在提问框里打开模式菜单，点「选择模型」，就能看到当前可用的 AI。勾选你想邀请的成员，发送前还可以核对参与者和本轮调用上限。</p>
+        </details>
+        <details>
+          <summary>哪些材料会发给模型？</summary>
+          <p>登录后添加的材料会上传到圆桌服务器做文字提取。参与的模型会收到本轮问题、选中的材料和相关对话内容。开启个人记忆后，也可能带上相关偏好。确认发送前，你可以调整范围。</p>
+        </details>
+        <details>
+          <summary>还没有账号，可以先试试吗？</summary>
+          <p>可以先在这里切换示例条件，也可以<a href="{% url 'home' %}">进入圆桌</a>写下问题、选择文件。访客草稿只留在当前页面，刷新后会丢失。登录后再确认带入草稿，发起真实讨论。</p>
+        </details>
+      </div>
+    </section>
+  </main>
+  <footer id="contact">
+    <div class="wrap">
+      <p class="kicker">联系我</p>
+      <div class="contact-row">
+        <a id="email" href="mailto:oneaskq@gmail.com">oneaskq@gmail.com<svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
+        <button id="copy" type="button" aria-label="复制邮箱地址" title="复制邮箱地址" hidden>
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="13" rx="2.5"/><path d="M15.5 5V4a1.5 1.5 0 0 0-1.5-1.5H5A2 2 0 0 0 3 4.5V14a2 2 0 0 0 2 2h.5"/></svg>
+        </button>
+        <span id="copy-status" role="status"></span>
+      </div>
+      <div class="footer-bar">
+        <a class="brand" href="#overview"><svg aria-hidden="true"><use href="#mark"/></svg>圆桌<span lang="en">Roundtable</span></a>
+        <a href="#overview">返回顶部<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21V3m-8 8 8-8 8 8"/></svg></a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>
