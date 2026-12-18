@@ -874,7 +874,11 @@ body.sidebar-motion .sidebar { transition: width .18s ease, transform .2s ease; 
   color: var(--muted);
   overflow-wrap: anywhere;
 }
-.account-settings nav button {
+@media (display-mode: standalone), (display-mode: fullscreen) {
+  .mobile-link { display: none !important; }
+}
+.account-settings nav :is(button, .mobile-link) {
+  text-decoration: none;
   display: flex;
   align-items: center;
   gap: 9px;
@@ -889,12 +893,12 @@ body.sidebar-motion .sidebar { transition: width .18s ease, transform .2s ease; 
   font-weight: 450;
   text-align: left;
 }
-.account-settings nav button svg { width: 15px; height: 15px; color: var(--muted); }
-.account-settings nav button:hover {
+.account-settings nav :is(button, .mobile-link) svg { width: 15px; height: 15px; color: var(--muted); }
+.account-settings nav :is(button, .mobile-link):hover {
   background: var(--surface-muted);
   color: var(--ink);
 }
-.account-settings nav button:hover svg { color: var(--ink); }
+.account-settings nav :is(button, .mobile-link):hover svg { color: var(--ink); }
 .account-settings nav button.active {
   background: var(--surface-hover);
   color: var(--ink);

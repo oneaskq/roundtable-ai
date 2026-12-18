@@ -1,0 +1,55 @@
+from pathlib import PurePosixPath
+
+from django.conf import settings
+from django.contrib.staticfiles import finders
+from django.test import SimpleTestCase
+from django.urls import reverse
+from PIL import Image
+
+
+class HomeScreenAppTests(SimpleTestCase):
+    def test_installation_and_launch_pages_share_an_identity(self):
+        for path in ('/', '/download/'):
+            with self.subTest(path=path):
+                page = self.client.get(path)
+                self.assertTemplateUsed(page, 'mobile_head.html')
+                self.assertContains(page, 'rel="manifest" href="/manifest.webmanifest"', count=1)
+                self.assertContains(page, 'rel="apple-touch-icon" sizes="180x180" '
+                                          'href="/static/icons/roundtable-180.png"')
+                self.assertContains(page, 'name="apple-mobile-web-app-capable" content="yes"')
+                self.assertContains(page, 'data-worker="/sw.js"')
+
+    def test_manifest_launches_at_home_and_icons_are_deployable(self):
+        response = self.client.get(reverse('mobile_manifest'), {'next': '/api/'})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response['Content-Type'], 'application/manifest+json')
+        manifest = response.json()
+        self.assertEqual(manifest['short_name'], '圆桌')
+        self.assertEqual(manifest['display'], 'standalone')
+        for field in ('id', 'scope', 'start_url'):
+            self.assertEqual(manifest[field], '/')
+
+        icons = manifest['icons']
+        self.assertTrue({('192x192', 'any'), ('512x512', 'any'), ('512x512', 'maskable')}
+                        <= {(i['sizes'], i['purpose']) for i in icons})
+        rules = (settings.BASE_DIR / '.dockerignore').read_text('utf-8').splitlines()
+        includes = [line[1:] for line in rules if line.startswith('!static/')]
+        for icon in icons + [{'src': '/static/icons/roundtable-180.png', 'sizes': '180x180'}]:
+            with self.subTest(icon=icon):
+                path = PurePosixPath(icon['src'].lstrip('/'))
+                self.assertTrue(any(path.full_match(rule) for rule in includes))
+                with Image.open(finders.find(str(path.relative_to('static')))) as image:
+                    self.assertEqual(image.format, 'PNG')
+                    self.assertEqual('%dx%d' % image.size, icon['sizes'])
+                    self.assertEqual(image.convert('RGBA').getextrema()[3], (255, 255))
+
+    def test_root_worker_is_javascript_and_revalidates(self):
+        path = reverse('mobile_worker')
+        self.assertEqual(path, '/sw.js')
+        response = self.client.get(path)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response['Content-Type'], 'text/javascript; charset=utf-8')
+        self.assertEqual(response['Cache-Control'], 'no-cache')
+        self.assertIn(b'addEventListener("fetch"', b''.join(response.streaming_content))
+        self.assertEqual(self.client.post(path).status_code, 405)
+        self.assertEqual(self.client.post(reverse('mobile_manifest')).status_code, 405)

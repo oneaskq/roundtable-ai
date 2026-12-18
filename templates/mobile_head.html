@@ -1,0 +1,7 @@
+{% load static %}
+  <link rel="manifest" href="{% url 'mobile_manifest' %}">
+  <link rel="apple-touch-icon" sizes="180x180" href="{% static 'icons/roundtable-180.png' %}">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="圆桌">
+  <script defer src="{% static 'mobile/register.js' %}?v=1" data-worker="{% url 'mobile_worker' %}"></script>

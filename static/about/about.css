@@ -77,6 +77,20 @@ nav a::after {
 nav a[aria-current]::after { transform: scaleX(1); }
 .header-contact { gap: 9px; justify-self: end; padding-block: 12px; font-size: 15px; letter-spacing: -.015em; }
 .header-contact .icon { width: 19px; }
+.header-links, .get-mobile { display: flex; align-items: center; white-space: nowrap; }
+.header-links { justify-self: end; gap: 20px; }
+.get-mobile { gap: 6px; padding: 0 16px; min-height: 40px; font-size: 14px; font-weight: 500; border: 1px solid #ccc; border-radius: 40px; }
+.get-mobile .icon { width: 17px; }
+.get-mobile:hover { border-color: #777; }
+@media (max-width: 1360px) {
+  .header-contact span { display: none; }
+  .header-contact { padding-inline: 8px; }
+  .header-links { gap: 4px; }
+}
+@media (max-width: 760px) {
+  .header-links .header-contact { display: none; }
+  .get-mobile { font-size: 13px; min-height: 36px; padding: 0 12px; }
+}
 .header-contact:hover, .footer-bar a:last-child:hover { text-decoration: underline; text-underline-offset: 5px; }
 #nav-button { display: none; }
 

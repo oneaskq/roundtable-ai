@@ -8,7 +8,7 @@
   <meta name="description" content="圆桌让多个 AI 独立分析同一个问题，再互相核对依据。比较不同建议，追问分歧，补充条件，做出自己的判断。">
   <title>圆桌 Roundtable · 多模型 AI 决策助手</title>
   <link rel="icon" href="{% static 'favicon.svg' %}?v=4" type="image/svg+xml">
-  <link rel="stylesheet" href="{% static 'about/about.css' %}?v=3">
+  <link rel="stylesheet" href="{% static 'about/about.css' %}?v=4">
   <link rel="stylesheet" href="{% static 'discussion-example.css' %}?v=0.38.2">
   <script src="{% static 'discussion-example.js' %}?v=0.38.2" defer></script>
   <script src="{% static 'about/about.js' %}?v=1" defer></script>
@@ -34,9 +34,14 @@
         <a href="#example">讨论示例</a>
         <a href="#faq">常见问题</a>
       </nav>
-      <a class="header-contact" href="mailto:oneaskq@gmail.com">
-        <svg class="icon" aria-hidden="true"><use href="#mail"/></svg><span>oneaskq@gmail.com</span>
-      </a>
+      <div class="header-links">
+        <a class="header-contact" href="mailto:oneaskq@gmail.com" aria-label="联系我 oneaskq@gmail.com">
+          <svg class="icon" aria-hidden="true"><use href="#mail"/></svg><span>oneaskq@gmail.com</span>
+        </a>
+        <a class="get-mobile" href="{% url 'download' %}">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/></svg>下载手机版
+        </a>
+      </div>
       <button type="button" id="nav-button" aria-controls="navigation" aria-label="导航菜单" aria-expanded="false" hidden>
         <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 8h20M2 16h20"/></svg>
       </button>
