@@ -15,7 +15,9 @@
     if (isImage(file)) {
       if (file.size > photoLimit) return "图片超过 24 MB，请先裁剪需要的部分。";
     } else if (photosOnly || /^image\//i.test(file.type)) return unsupported;
-    else if (!/\.(?:txt|md|csv|json|docx|pdf)$/iu.test(file.name)) return "暂不支持这种文件，可改用粘贴文字。";
+    else if (/\.ppt$/iu.test(file.name)) return "请将旧版 PPT 另存为 PPTX 后再上传。";
+    else if (/\.xls$/iu.test(file.name)) return "请将旧版 Excel 另存为 XLSX 后再上传。";
+    else if (!/\.(?:txt|md|csv|json|docx|xlsx|pptx|pdf|py|js|css|html)$/iu.test(file.name)) return "暂不支持这种文件，可改用粘贴文字。";
     else if (file.size > limit) return "文件超过 2 MB，请拆分后再上传。";
     return "";
   }
@@ -93,7 +95,7 @@
     const mark = document.createElement("span");
     mark.className = "attachment-badge";
     mark.setAttribute("aria-hidden","true");
-    const format = /\.(pdf|md|csv|docx|txt|json)$/iu.exec(file.name || "")?.[1];
+    const format = /\.(pdf|md|csv|docx|xlsx|pptx|txt|json|py|js|css|html)$/iu.exec(file.name || "")?.[1];
     mark.dataset.format = file.kind === "web" ? "网页" : file.metadata?.user_corrected ? "校" :
       format ? format.toUpperCase() : isImage(file) || file.metadata?.ocr ? "图片" : "文本";
     preview?.then(url => {

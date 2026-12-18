@@ -2,12 +2,12 @@
 import re
 
 from django.db import transaction
-from django.http import JsonResponse
+from django.http import HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404
 
 from .models import Conversation, Project, SourceMaterial, Task
 from .source_parsers import SourceParseError, corrected_text, parse_uploaded_source
-from .sources import MAX_SOURCES, MAX_TOTAL_SOURCE_CHARS, serialize_source, source_limits, sources_revision
+from .sources import MAX_SOURCE_BYTES, MAX_SOURCES, MAX_TOTAL_SOURCE_CHARS, serialize_source, source_limits, sources_revision
 from .conversation_lock import lock_conversation
 from .views import APIError, api_required, parse_uuid, payload, serialize_conversation
 
@@ -25,6 +25,54 @@ def _result(conversation, owner):
     items = list(owned_sources(conversation, owner))
     return {'sources': [serialize_source(item) for item in items],
             'revision': sources_revision(items), 'limits': source_limits()}
+
+
+def _uploaded_file(request):
+    files = request.FILES.getlist('file')
+    if getattr(request, 'source_upload_too_large', False):
+        raise APIError('上传文件总大小超过2MiB，请拆分后上传。', 413)
+    if len(files) != 1 or set(request.FILES) != {'file'}:
+        raise APIError('每次请选择一份文件。')
+    return files[0]
+
+
+@api_required('POST')
+def revised_copy(request, source_id):
+    from .officecli import local_executable
+    from .revised_copies import revise
+
+    source = get_object_or_404(SourceMaterial, pk=source_id, owner=request.user,
+                               conversation__owner=request.user, kind='file')
+    file = _uploaded_file(request)
+    try:
+        result, tool = revise(file.read(MAX_SOURCE_BYTES + 1), source, request.POST,
+                              officecli=local_executable(request) if source.metadata.get('format') == 'pptx' else None)
+    except SourceParseError as error:
+        raise APIError(str(error)) from None
+    response = HttpResponse(result, content_type=source.media_type)
+    response['Content-Disposition'] = f'attachment; filename="revised.{source.metadata["format"]}"'
+    response['X-Roundtable-Tool'] = tool
+    response['Cache-Control'] = 'private, no-store'
+    return response
+
+
+@api_required('POST')
+def presentation_notes(request, source_id):
+    from .presentation_sources import copy_with_layout_notes
+
+    source = get_object_or_404(SourceMaterial, pk=source_id, owner=request.user,
+                               conversation__owner=request.user, kind='file')
+    if source.metadata.get('format') != 'pptx' or source.metadata.get('layout_review') != 'SlideAudit':
+        raise APIError('请选择已通过 SlideAudit 检查的 PPTX 材料。')
+    raw = _uploaded_file(request).read(MAX_SOURCE_BYTES + 1)
+    try:
+        result = copy_with_layout_notes(raw, source)
+    except SourceParseError as error:
+        raise APIError(str(error)) from None
+    response = HttpResponse(result, content_type=source.media_type)
+    response['Content-Disposition'] = 'attachment; filename="review-notes.pptx"'
+    response['Cache-Control'] = 'private, no-store'
+    return response
 
 
 @api_required('GET', 'POST')
@@ -49,15 +97,8 @@ def conversation_sources(request, conversation_id, draft=False):
     # Ownership and editable state are checked before parsing or contacting any
     # website. Slow extraction/fetching runs outside the database transaction.
     if request.content_type == 'multipart/form-data':
-        if getattr(request, 'source_upload_too_large', False):
-            raise APIError('上传文件总大小超过2MiB，请拆分后上传。', 413)
-        files = request.FILES.getlist('file')
-        if getattr(request, 'source_upload_too_large', False):
-            raise APIError('上传文件总大小超过2MiB，请拆分后上传。', 413)
-        if len(files) != 1 or set(request.FILES) != {'file'}:
-            raise APIError('每次请选择一份文件。')
         try:
-            extracted = parse_uploaded_source(files[0])
+            extracted = parse_uploaded_source(_uploaded_file(request))
         except SourceParseError as error:
             raise APIError(str(error)) from None
         kind = 'file'

@@ -12,6 +12,7 @@ import unicodedata
 import zipfile
 
 from .json_parsing import loads_strict
+from .code_checks import python_names, web_syntax
 
 
 MAX_FILES = 12
@@ -144,16 +145,17 @@ def check_bundle(bundle, *, required_formats=()):
         add(path, '路径与文本格式', 'passed', '安全相对路径，内容可编码为 UTF-8。')
         if extension == '.py':
             try:
-                tree = ast.parse(content, filename=path, mode='exec')
+                tree = ast.parse(content, filename='<roundtable>', mode='exec')
                 # Compilation checks statement placement too (e.g. a top-level
                 # return). It creates a code object but does not execute it.
-                compile(tree, path, 'exec', dont_inherit=True, optimize=0)
+                compile(tree, '<roundtable>', 'exec', dont_inherit=True, optimize=0)
             except (SyntaxError, ValueError, RecursionError, MemoryError) as error:
                 line = getattr(error, 'lineno', None)
                 add(path, 'Python 静态语法', 'failed',
                     f'第 {line} 行未通过 Python 语法检查。' if line else '未通过 Python 静态语法检查。')
             else:
                 add(path, 'Python 静态语法', 'passed', 'AST 解析与静态编译通过；本项检查未执行代码。')
+                add(path, 'Pyflakes 名称检查', *python_names(tree))
             add(path, 'Python 运行与测试', 'not_run', '本阶段未安装依赖或运行程序；如另有运行验收，以对应记录为准。')
         elif extension == '.json':
             try:
@@ -184,23 +186,39 @@ def check_bundle(bundle, *, required_formats=()):
                 add(path, 'HTML 基本解析', 'passed', f'已读取 {parser.tags} 个起始标签；此检查不验证标签闭合或页面效果。')
             add(path, '浏览器运行与渲染', 'not_run', '没有执行页面脚本、加载资源或检查视觉效果。')
         elif extension in {'.js', '.css'}:
-            add(path, '源码语法与功能', 'not_run', '目前只验证文本与路径，尚未实施此语言的语法或运行检查。')
+            language = 'JavaScript' if extension == '.js' else 'CSS'
+            add(path, f'Tree-sitter {language} 语法', *web_syntax(extension, content))
+            add(path, f'{language} 运行与渲染', 'not_run', '本阶段没有执行页面脚本、加载资源或检查视觉效果。')
     return {'passed': not any(item['status'] == 'failed' for item in checks),
             'checks': checks, 'scope': CHECK_SCOPE}
 
 
-def zip_bundle(bundle):
+def zip_bundle(bundle, *, native=()):
     """Create a reproducible ZIP entirely in memory, without extra hidden files."""
     bundle = validate_bundle(bundle)
+    entries = [(item['path'], _utf8(item['content'])) for item in bundle['files']]
+    if native:
+        from .office.exports import MIME, MAX_BYTES
+        if len(native) > len(MIME):
+            raise BundleError('导出文件数量无效。')
+        used = set()
+        for name, data in native:
+            stem, _, ext = name.rpartition('.')
+            if (not stem or '/' in stem or ext.upper() not in MIME or ext in used
+                    or not isinstance(data, bytes) or not 0 < len(data) <= MAX_BYTES):
+                raise BundleError('导出文件无效。')
+            _safe_path(stem + '.txt')
+            used.add(ext)
+            entries.append((name, data))
     output = io.BytesIO()
     with zipfile.ZipFile(output, mode='w', compression=zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
-        for item in sorted(bundle['files'], key=lambda entry: entry['path'].casefold()):
-            info = zipfile.ZipInfo(item['path'], date_time=(1980, 1, 1, 0, 0, 0))
+        for path, data in sorted(entries, key=lambda entry: entry[0].casefold()):
+            info = zipfile.ZipInfo(path, date_time=(1980, 1, 1, 0, 0, 0))
             info.compress_type = zipfile.ZIP_DEFLATED
             info.create_system = 3
             info.external_attr = 0o100644 << 16
-            archive.writestr(info, _utf8(item['content']))
+            archive.writestr(info, data)
     raw = output.getvalue()
-    if len(raw) > MAX_ZIP_BYTES:
+    if len(raw) > MAX_ZIP_BYTES + sum(len(data) + 2048 for _, data in native):
         raise BundleError('成果压缩包超过允许大小。')
     return raw

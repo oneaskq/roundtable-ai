@@ -819,7 +819,7 @@ test('a saved question opens setup directly and can start in place once its memb
   assert.equal(f.choices[0].memberId, initial.members[0].id);
 });
 
-test('a single selected model always requests Low and cannot start a file run', async () => {
+test('a single model requests Low for text and cannot start files on older servers', async () => {
   const f = setup();
   f.state.participantSelection = ['b'];
   f.state.discussionMode = 'deep';
@@ -838,6 +838,21 @@ test('a single selected model always requests Low and cannot start a file run', 
   assert.equal(files.posts.length, 1);
   assert.equal(files.state.pendingConsent, null);
   assert.deepEqual(files.runs, []);
+});
+
+test("one selected writer requires a one-call consent with no claim of team review", async () => {
+  const f = setup();
+  f.state.capabilities.team.solo_files = true;
+  f.state.participantSelection = ["b"];
+  f.$("#message-input").value = "生成一份可下载的 CSV 文件";
+  await f.submit();
+  assert.equal(f.posts.length, 0);
+  assert.match(f.$("#ai-consent-text").textContent, /单模型制作.*1 次.*不含其他模型复核/);
+  await f.confirm();
+  assert.equal(f.runs.length, 1);
+  f.state.conversation.acceptance_cases = [{stdin:"",expected_stdout:"42"}];
+  assert.equal(f.context.selectedTeamReady("files"),false);
+  assert.equal(f.context.selectedTeamReady("review"),false);
 });
 
 test('homepage examples go into an editable new draft and never replace existing text', () => {

@@ -40,7 +40,9 @@ def subcapability_status(key, name, records, connection, *, verified_override=No
     reason = '待接入与验收'
     available = False
     if key == 'understanding.document':
-        reason = '已接通文字与 Word 正文提取；PDF、扫描件与模型理解效果仍待接入或验收'
+        reason = '支持提取 PPTX、DOCX、XLSX 和 PDF 文字并导出新文件。扫描件依赖 OCR，模型理解质量待验收'
+    elif key == 'coding.edit':
+        reason = '支持上传与交付源码，已接入 Pyflakes 和 Tree-sitter 静态检查。模型编程质量待验收'
     elif key == 'research.sources':
         reason = '已接通指定公开网页正文读取；通用搜索与来源事实核验仍待接入或验收'
     if key in IMPLEMENTED:

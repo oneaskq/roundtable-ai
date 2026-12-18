@@ -76,7 +76,7 @@ def _sources(context, state):
 
 
 def _model_sources(source_map):
-    return [{key: source[key] for key in ('reference', 'name', 'content', 'retrieved_at', 'extraction_note') if key in source}
+    return [{key: source[key] for key in ('reference', 'name', 'content', 'retrieved_at', 'extraction_note', 'presentation') if key in source}
             for source in source_map.values()]
 
 

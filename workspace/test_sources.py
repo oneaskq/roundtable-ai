@@ -53,6 +53,22 @@ class SourceParserTests(SimpleTestCase):
                 self.parse(name, raw)
         self.assertEqual(len(self.parse('maximum.txt', b'x' * 12000)['content']), 12000)
 
+    def test_source_code_stays_plain_and_diagnostics_are_separate(self):
+        for name, code, issue in [
+            ('grade.py', 'value = 42\nprint(vlaue)', '第 2 行'),
+            ('app.js', 'function message( {', 'Tree-sitter'),
+            ('app.css', '.test { color: red;', 'CSS'),
+            ('demo.html', '<script>throw Error("not run")</script>', ''),
+            ('read.py', 'raise ValueError("not run")', ''),
+        ]:
+            with self.subTest(name=name):
+                data = self.parse(name, code.encode())
+                self.assertEqual(data['content'], code)
+                self.assertEqual(data['media_type'], 'text/plain')
+                self.assertEqual(data['metadata']['code_issues'], bool(issue))
+                self.assertIn(issue, data['metadata']['scope'])
+                self.assertIn('未运行', data['metadata']['scope'])
+
     def test_json_and_csv_are_checked_without_reformatting_source(self):
         text = '{ "name": "圆桌", "lines": [1, 2] }\n'
         self.assertEqual(self.parse('source.json', text.encode())['content'], text)
@@ -131,6 +147,35 @@ class SourceAPITests(TestCase):
 
     def upload(self, text='资料正文', name='材料.txt'):
         return self.client.post(self.url, {'file': SimpleUploadedFile(name, text.encode())})
+
+    def test_slideaudit_notes_download_requires_same_original_and_owner_and_keeps_existing_notes(self):
+        from pptx import Presentation
+        from .test_presentation_sources import layout_fixture
+        raw = layout_fixture()
+        upload = self.client.post(self.url, {'file': SimpleUploadedFile('测试.pptx', raw)})
+        item = upload.json()['source']
+        url = f"/api/sources/{item['id']}/presentation-notes"
+
+        def export(data):
+            return self.client.post(url, {'file': SimpleUploadedFile('测试.pptx', data)})
+
+        self.assertEqual(export(raw + b'changed').status_code, 400)
+        self.assertEqual(self.client.get(url).status_code, 405)
+        with patch('delivery.provider.generate_reply', side_effect=AssertionError('no model')):
+            response = export(raw)
+        self.assertEqual(response.status_code, 200, response.content[:180])
+        self.assertIn('no-store', response['Cache-Control'])
+        self.assertEqual(response['Content-Type'], item['media_type'])
+        deck = Presentation(io.BytesIO(response.content))
+        notes = deck.slides[0].notes_slide.notes_text_frame.text
+        self.assertIn('原有备注', notes)
+        self.assertIn('SlideAudit', notes)
+        self.assertIn('11 磅', notes)
+        self.assertEqual(deck.slides[1].notes_slide.notes_text_frame.text, '原有备注')
+        self.assertEqual(self.client.get(self.url).json()['revision'], upload.json()['revision'])
+        self.assertEqual(SourceMaterial.objects.count(), 1)
+        self.client.force_login(self.other)
+        self.assertEqual(export(raw).status_code, 404)
 
     def create_source(self, text='已有材料', included=True, conversation=None, owner=None):
         return SourceMaterial.objects.create(owner=owner or self.owner, conversation=conversation or self.conversation,

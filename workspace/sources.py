@@ -7,7 +7,9 @@ MAX_SOURCE_BYTES = 2 * 1024 * 1024
 MAX_SOURCE_CHARS = 12000
 MAX_TOTAL_SOURCE_CHARS = 16000
 MAX_SOURCES = 8
-SUPPORTED_EXTENSIONS = ('.txt', '.md', '.csv', '.json', '.docx', '.pdf', '.png', '.jpg', '.jpeg')
+CODE_EXTENSIONS = ('.py', '.js', '.css', '.html')
+SUPPORTED_EXTENSIONS = ('.txt', '.md', '.csv', '.json', '.docx', '.xlsx', '.pptx', '.pdf', '.png', '.jpg', '.jpeg',
+                        *CODE_EXTENSIONS)
 
 
 def source_limits():

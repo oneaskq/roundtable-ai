@@ -11,7 +11,7 @@ from django.http import Http404, JsonResponse
 from django.utils import timezone
 from django.utils.crypto import constant_time_compare
 
-from workspace.models import Conversation, SourceMaterial, Task, TaskEvent
+from workspace.models import Artifact, Conversation, SourceMaterial, Task, TaskEvent
 from workspace.reply_style import parse_style, save_style
 from workspace.sources import sources_revision, serialize_source
 from workspace.conversation_lock import lock_conversation
@@ -20,7 +20,7 @@ from .budget import has_hourly_capacity
 from .catalog import connection_revision
 from .connections import ConnectionError
 from .decision_recovery import legacy_checkpoint, retry_details
-from .delivery_formats import delivery_format_offer
+from .delivery_formats import continuation_offer, delivery_format_offer
 from . import execution
 from .member_address import addressed_provider, member_connection
 from .models import AgentStep, RequestBudget, TeamRun, TeamInterjection
@@ -281,9 +281,16 @@ def collaborate(request, conversation_id):
             return JsonResponse({'error': '最近问答仅用于 Low，并需暂停联网和个人记忆。'}, status=400)
         audience = 'member'
     single = bool(member_ids and len(member_ids) == 1)
-    if single and not (one_call_only and audience == 'member' and discussion_mode == 'quick'
+    solo_files = request.payload.get('solo_files', False)
+    if type(solo_files) is not bool or (solo_files and not (
+            single and workflow == 'adaptive' and mode == 'files' and type(consented_calls) is int
+            and consented_calls == 1 and 'expected_review' not in request.payload)):
+        return JsonResponse({'error': '单模型制作文件需要单独确认一位模型和一次调用。'}, status=400)
+    if solo_files:
+        max_calls = 1
+    if single and not solo_files and not (one_call_only and audience == 'member' and discussion_mode == 'quick'
                        and direct_id == member_ids[0] and mode == 'text'):
-        return JsonResponse({'error': '只选一个模型时仅支持授权 1 次调用的 Low 快速回答。'}, status=400)
+        return JsonResponse({'error': '选一个模型时，请确认一次调用的快速回答或单模型文件制作。'}, status=400)
     if 'discussion_mode' in request.payload and (
             workflow != 'decision_v1' or discussion_mode not in ('quick', 'roundtable', 'deep')
             or not member_ids or audience != ('member' if discussion_mode == 'quick' else 'team')):
@@ -337,7 +344,17 @@ def collaborate(request, conversation_id):
         for source, item in zip(selected_sources, source_snapshot):
             entry = {'reference': item['reference'], 'kind': source.kind, 'name': source.name,
                      'url': source.source_url, 'sha256': source.sha256, 'content': source.content}
-            if source.metadata.get('incomplete_ocr_pages') or source.metadata.get('user_corrected'):
+            if source.metadata.get('format') == 'pptx':
+                # Keep local heuristics separate from the citable slide text.
+                entry['extraction_note'] = source.metadata['scope']
+                entry['presentation'] = {
+                    'slide_count': source.metadata['slide_count'],
+                    'hints': source.metadata['presentation_checks'],
+                    'hint_count': source.metadata['presentation_check_count'],
+                }
+            elif (source.metadata.get('format') == 'xlsx' or 'code_issues' in source.metadata
+                  or source.metadata.get('incomplete_ocr_pages')
+                  or source.metadata.get('user_corrected')):
                 entry['extraction_note'] = source.metadata['scope']
             source_inputs.append(entry)
         try:
@@ -363,8 +380,19 @@ def collaborate(request, conversation_id):
                     and member_ids and len(member_ids) >= 2):
                 return JsonResponse({'error': '请核对原文并重新确认独立审查范围。', 'code': 'review_changed'}, status=409)
         format_offer = delivery_format_offer(task.goal) if task and not review else {'requested_formats': []}
+        if (task and not review and mode == 'files' and not format_offer['requested_formats']
+                and 'accepted_delivery_goal' in request.payload):
+            previous = Artifact.objects.filter(owner=request.user, task__owner=request.user,
+                task__conversation=conversation, task__superseded_by_message__isnull=True,
+                kind=Artifact.Kind.BUNDLE).order_by('-revision').first()
+            format_offer = continuation_offer(task.goal, previous) or format_offer
         if format_offer['requested_formats']:
-            if mode != 'files' or request.payload.get('accepted_delivery_goal') != format_offer['replacement_goal']:
+            accepted = request.payload.get('accepted_delivery_goal')
+            if mode == 'files' and accepted == format_offer['native_goal']:
+                format_offer['native_selected'] = True
+            elif 'previous_revision' in format_offer:
+                return JsonResponse({'error': '文件版本已改变，请刷新后重新确认。', 'code': 'delivery_goal_changed'}, status=409)
+            elif mode != 'files' or accepted != format_offer['replacement_goal']:
                 return unsupported_format_response(format_offer)
         elif 'accepted_delivery_goal' in request.payload:
             return JsonResponse({'error': '文件需求已改变，请重新确认格式。', 'code': 'delivery_goal_changed'}, status=409)
@@ -372,7 +400,7 @@ def collaborate(request, conversation_id):
             if not _task_matches(task, request.payload):
                 return JsonResponse({'error': '任务已改变或尚未确认，请刷新任务并重新确认本轮输入输出验收。',
                                      'code': 'acceptance_task_changed'}, status=409)
-            if mode != 'files' or workflow != 'adaptive':
+            if mode != 'files' or workflow != 'adaptive' or solo_files:
                 return JsonResponse({'error': '独立输入输出验收仅支持按任务分工的多文件协作。',
                                      'code': 'acceptance_mode_required'}, status=400)
             if stdio_ready is None:
@@ -396,6 +424,8 @@ def collaborate(request, conversation_id):
             return JsonResponse({'error': '团队中仍有模型未通过验收，需求已保存。',
                                  'code': 'capability_pending'}, status=503)
         decision_state = {}
+        if solo_files:
+            decision_state['solo_files'] = True
         if format_offer['requested_formats']:
             decision_state['delivery_format'] = format_offer
         if workflow == 'decision_v1':
@@ -519,6 +549,7 @@ def collaborate(request, conversation_id):
             task.refresh_from_db()
             return JsonResponse({'queued': True, 'run': serialize_run(run), 'task': task_data(task)}, status=202)
         TaskEvent.objects.create(task=task, kind='team_started', content=(
+            '单模型制作文件，最多调用 1 次。仅进行系统检查，未安排其他模型复核。' if solo_files else
             f'已开始按任务分工的协作，最多 {max_calls} 次模型调用；先制定验收条件，再安排成员并检查工具可用性。'
             if workflow == 'adaptive' else (
             '已开始多文件协作，最多 7 次调用并包含最多一次修订；系统会实际检查文件结构与部分源码语法，不运行生成代码。'

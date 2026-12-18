@@ -812,7 +812,8 @@
       const quote = node("blockquote");
       quote.append(document.createTextNode(row.prefix || ""), node("mark", "", row.excerpt),
         document.createTextNode(row.suffix || ""));
-      detail.append(node("summary", "", "原文 " + row.source + " · " + row.name + " · 第 " + row.line + " 行"), quote);
+      const location = Number.isInteger(row.slide) && row.slide > 0 ? "第 " + row.slide + " 页" : "第 " + row.line + " 行";
+      detail.append(node("summary", "", "原文 " + row.source + " · " + row.name + " · " + location), quote);
       if (row.extraction_note) detail.append(node("p", "", row.extraction_note));
       detail.append(node("small", "", "已匹配原文，含义请结合上下文判断。"));
       result.append(detail);

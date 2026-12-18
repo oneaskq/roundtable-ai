@@ -1,12 +1,16 @@
 """Static and configuration verification for the production Docker deployment bundle."""
 import re
+from hashlib import sha256
+from importlib.metadata import PackageNotFoundError
 from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from cryptography.fernet import Fernet
 from django.test import SimpleTestCase
 
 from delivery.catalog import ALL_CAPABILITIES, IMPLEMENTED
+from operations.locked_dependencies import up_to_date
 from operations.production import production_values
 from operations.readiness import build_release_report
 
@@ -26,6 +30,13 @@ def _parse_env_file(path):
 
 
 class DeploymentBundleTests(SimpleTestCase):
+    def test_local_startup_detects_missing_and_outdated_pinned_packages(self):
+        with patch.object(Path, 'read_text', return_value='# list\nDjango==5.2\nreportlab==4.5 # PDF'):
+            for installed, ok in ((['5.2', '4.5'], True), (['5.2', '4.4'], False),
+                                  (['5.2', PackageNotFoundError('reportlab')], False)):
+                with patch('operations.locked_dependencies.version', side_effect=installed):
+                    self.assertIs(up_to_date(), ok)
+
     def test_public_login_label_and_local_preview_are_distinct(self):
         with self.settings(ENVIRONMENT='production'):
             page = self.client.get('/app/')
@@ -88,11 +99,26 @@ class DeploymentBundleTests(SimpleTestCase):
         self.assertIn('.env.*', gitignore)
         self.assertIn('/deployment/certs/', gitignore)
 
+    def test_server_document_assets_and_their_licenses_ship_together(self):
+        rules = (BASE_DIR / '.dockerignore').read_text('utf-8').splitlines()
+        for asset in ('delivery/office/fonts/NotoSansSC-Regular.ttf', 'delivery/office/fonts/OFL.txt',
+                      'workspace/vendor/slideaudit/LICENSE'):
+            self.assertIn('!' + asset, rules)
+            self.assertGreater((BASE_DIR / asset).stat().st_size, 0)
+        # PDF output depends on this exact CJK font. A missing font can go
+        # unnoticed until the first user requests a document in production.
+        font = BASE_DIR / 'delivery/office/fonts/NotoSansSC-Regular.ttf'
+        self.assertEqual(sha256(font.read_bytes()).hexdigest(),
+                         '450625c8d46ab3df97b7904ded955ec2746d17ec76740cb1e91d1ba63a0f89af')
+        self.assertNotIn('!.runtime/', '\n'.join(rules))
+
     def test_app_assets_are_in_the_static_build_allowlist(self):
         # Check the project's simple include globs. The image smoke test also
         # checks the resulting files after Docker applies its own ignore rules.
         patterns = [line[1:] for line in (BASE_DIR / '.dockerignore').read_text('utf-8').splitlines()
                     if line.startswith('!static/')]
+        bundled = {p.relative_to(BASE_DIR).as_posix()
+                   for pattern in patterns for p in BASE_DIR.glob(pattern, case_sensitive=True) if p.is_file()}
         page = self.client.get('/app/').content.decode()
         assets = set(re.findall(r'"(/static/[^"?]+)', page))
         self.assertIn('/static/mode-picker.js', assets)
@@ -102,7 +128,7 @@ class DeploymentBundleTests(SimpleTestCase):
             with self.subTest(asset=asset):
                 relative = PurePosixPath(asset.lstrip('/'))
                 self.assertTrue((BASE_DIR / relative).is_file())
-                self.assertTrue(any(relative.full_match(pattern) for pattern in patterns))
+                self.assertIn(relative.as_posix(), bundled)
 
     def test_entrypoint_and_caddyfile_cover_web_worker_static_and_headers(self):
         entrypoint = (BASE_DIR / 'deployment' / 'entrypoint.sh').read_text(encoding='utf-8')

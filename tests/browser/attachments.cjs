@@ -2,6 +2,164 @@ const {test} = require("node:test");
 const assert = require("node:assert/strict");
 const {isolatedPage, launch} = require("./isolated.cjs");
 
+const slides = {name:"路演初稿.PPTX",mimeType:"application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  buffer:Buffer.from("browser upload fixture")};
+
+test("visitor PPTX drafts use the document picker, stay local and enforce format and size limits", async t => {
+  const browser = await launch(); t.after(() => browser.close());
+  const errors = [], posts = [], page = await isolatedPage(browser, errors, true, undefined, {guest:true});
+  page.on("request", r => { if (r.method() === "POST") posts.push(r.url()); });
+  await page.setViewportSize({width:320,height:640});
+  const input = page.locator("#guest-file"), notice = page.locator("#guest-notice");
+  await page.locator("#guest-question").fill("只看第三页");
+  assert.match(await input.getAttribute("accept"), /\.pptx\b/);
+  await page.locator("#guest-album").setInputFiles(slides);
+  assert.match(await notice.innerText(), /图片/);
+  await input.setInputFiles({...slides,name:"旧版.ppt"});
+  assert.match(await notice.innerText(), /另存为 PPTX/);
+  await input.setInputFiles({...slides,buffer:Buffer.alloc(2097153)});
+  assert.match(await notice.innerText(), /2 MB/);
+  assert.equal(await page.locator("#guest-files button").count(),0);
+  await input.setInputFiles(slides);
+  await page.locator("#guest-files [data-format=PPTX]").waitFor();
+  assert.equal(await page.locator("#guest-question").inputValue(), "只看第三页");
+  await page.locator("#guest-files button").click();
+  assert.ok(await page.locator("#guest-files").isHidden());
+  assert.deepEqual(posts, []);
+  assert.deepEqual(errors, []);
+});
+
+test("PPTX preview keeps page hints inert, links them to slide text and only drafts a request on demand", async t => {
+  const browser = await launch(); t.after(() => browser.close());
+  for (const mobile of [true,false]) {
+    const errors = [], posts = [], page = await isolatedPage(browser, errors, mobile);
+    if (mobile) await page.setViewportSize({width:320,height:640});
+    const by = selector => page.locator(selector);
+    const text = "【第 1 页】\n项目进展\n<img src=x>\n\n【第 2 页】\n上月\t本月\n100\t120";
+    const metadata = {format:"pptx", slide_count:2, scope:"仅提取文字，未渲染原始版式。",
+      presentation_checks:[{slide:2, kind:"small_text", message:"请对照原稿检查字号。<img src=x>"}],
+      presentation_check_count:1};
+    const source = {id:"deck", kind:"file", name:slides.name, included:true, char_count:text.length, metadata};
+    const note = {id:"note", kind:"file", name:"说明.txt", included:true, char_count:4, metadata:{format:"txt"}};
+    const conversation = {id:"brief", title:"路演材料", sources_count:2, included_sources_count:2,
+      sources_revision:"initial", created_at:"2026-01-01T12:00:00Z", updated_at:"2026-01-01T12:00:00Z"};
+    const list = {revision:"initial", sources:[source,note]};
+    page.on("request", r => { if (r.method() === "POST" && !r.url().endsWith("/drafts")) posts.push(new URL(r.url()).pathname); });
+    await page.route("**/api/draft-sources/**", r => r.fulfill({json:{...list, conversation, source}}));
+    await page.route("**/api/conversations/brief/sources", r => r.fulfill({json:list}));
+    await page.route("**/api/sources/note", r => r.fulfill({json:{source:{...note,content:"其他材料"}}}));
+    await page.route("**/api/sources/deck", r => {
+      if (r.request().method() === "GET") return r.fulfill({json:{source:{...source,content:text}}});
+      source.included = r.request().postDataJSON().included;
+      list.revision = "updated";
+      return r.fulfill({json:list});
+    });
+    const input = by("#message-input"), check = by("#material-presentation");
+    await input.fill("保留这份草稿");
+    await by("#sources-open").click();
+    assert.match(await by("#source-file").getAttribute("accept"), /\.pptx\b/);
+    await by("#source-file").setInputFiles(slides);
+    await by(".source-row [data-format=PPTX]").waitFor();
+    assert.match(await by(".source-row").first().innerText(), /2 页/);
+    await by(".source-name").first().click();
+    const notes = by(".source-slide-notes");
+    await notes.waitFor();
+    assert.equal(await by("#source-notes-download").count(), 0);
+    assert.match(await by("#source-preview-meta").innerText(), /2 页.*未渲染/);
+    assert.equal(await by("#source-preview-content").textContent(), text);
+    assert.match(await notes.innerText(), /检查字号。<img src=x>/);
+    assert.equal(await by("#source-preview img").count(), 0);
+    assert.ok(await by("#sources-dialog").evaluate(n => n.scrollWidth <= n.clientWidth + 1));
+    await notes.getByRole("button",{name:"第 2 页"}).click();
+    assert.equal(await page.evaluate(() => document.activeElement.textContent), "【第 2 页】");
+    await by("#source-preview-back").click();
+    await by(".source-name").last().click();
+    await by("#source-preview-content").filter({hasText:"其他材料"}).waitFor();
+    assert.equal(await notes.count(), 0);
+    await by("#sources-done").click();
+    assert.equal(await input.inputValue(), "保留这份草稿");
+    assert.ok(await check.isHidden());
+    await input.fill("");
+    await check.waitFor();
+    assert.ok(await by("#material-compare").isVisible());
+    assert.ok(await by("#material-prompts").evaluate(n => n.scrollWidth <= n.clientWidth + 1));
+    await check.click();
+    const prompt = await input.inputValue();
+    assert.match(prompt, /逐页检查/);
+    assert.match(prompt, /页码/);
+    assert.match(prompt, /改写/);
+    assert.equal(await page.evaluate(q => window.RoundtableDelivery.requestedMode(q), prompt), "text");
+    assert.ok(await by("#ai-consent").isHidden());
+    assert.equal(posts.length, 1);
+    assert.match(posts[0], /^\/api\/draft-sources\//);
+    await input.fill("");
+    await by("#sources-open").click();
+    await by(".source-row input").first().uncheck();
+    await by("#sources-count").filter({hasText:"1 / 2"}).waitFor();
+    await by("#sources-done").click();
+    await by("#material-prompts").waitFor();
+    assert.ok(await check.isHidden());
+    assert.ok(await by("#material-compare").isHidden());
+    assert.deepEqual(errors, []);
+    await page.close();
+  }
+});
+
+test("SlideAudit downloads need the original PPTX and stay tied to the active preview", async t => {
+  const browser = await launch(); t.after(() => browser.close());
+  const errors = [], page = await isolatedPage(browser,errors,true);
+  await page.setViewportSize({width:320,height:640});
+  const by = selector => page.locator(selector);
+  const source = {id:"deck", name:slides.name, kind:"file", included:true, char_count:10,
+    metadata:{format:"pptx", slide_count:1, layout_review:"SlideAudit",
+      presentation_checks:[{slide:1, message:"核对位置", engine:"SlideAudit"}]}};
+  const conversation = {id:"brief", title:"检查", sources_count:1, included_sources_count:1,
+    sources_revision:"first", created_at:"2026-01-01T12:00:00Z", updated_at:"2026-01-01T12:00:00Z"};
+  const list = {revision:"first",sources:[source]};
+  await page.route("**/api/draft-sources/**", r => r.fulfill({json:{...list,conversation,source}}));
+  await page.route("**/api/sources/deck", r => r.fulfill({json:{source:{...source,content:"【第 1 页】\n检查"}}}));
+  const requests = [], downloads = [];
+  let finish;
+  const pause = new Promise(resolve => { finish = resolve; });
+  page.on("download", download => downloads.push(download.suggestedFilename()));
+  await page.route("**/api/sources/deck/presentation-notes", async route => {
+    requests.push(route.request());
+    if (requests.length === 1) return route.fulfill({status:400,json:{error:"原件不一致，请重选。"}});
+    if (requests.length === 3) await pause;
+    await route.fulfill({contentType:slides.mimeType, body:slides.buffer});
+  });
+  await by("#sources-open").click();
+  await by("#source-file").setInputFiles(slides);
+  await by(".source-name").click();
+  const exportButton = by("#source-notes-download"), file = by("#source-notes-file");
+  const status = by("#source-notes-status");
+  await exportButton.waitFor();
+  assert.ok(await by("#sources-dialog").evaluate(n => n.scrollWidth <= n.clientWidth + 1));
+  assert.equal(requests.length,0);
+  const [picker] = await Promise.all([page.waitForEvent("filechooser"),exportButton.click()]);
+  assert.equal(await picker.element().getAttribute("accept"), ".pptx");
+  await picker.setFiles(slides);
+  await status.filter({hasText:"原件不一致"}).waitFor();
+  assert.equal(requests[0].method(), "POST");
+  assert.match(requests[0].headers()["content-type"], /^multipart\/form-data/);
+  assert.ok(requests[0].headers()["x-csrftoken"]);
+  assert.equal(await file.inputValue(), "");
+  assert.equal(downloads.length,0);
+  await Promise.all([page.waitForEvent("download"), file.setInputFiles(slides)]);
+  assert.deepEqual(downloads, ["路演初稿-检查备注.pptx"]);
+  await file.setInputFiles(slides);
+  await by("#source-notes-download:disabled").waitFor();
+  await file.setInputFiles(slides);
+  await by("#source-preview-back").click();
+  finish();
+  await by(".source-name").click();
+  await exportButton.waitFor();
+  assert.equal(requests.length,3);
+  assert.equal(downloads.length,1);
+  assert.equal(await status.textContent(), "");
+  assert.deepEqual(errors, []);
+});
+
 test("attachment picker opens camera, multi-photo and document inputs separately, without sending on cancel",async t => {
   const browser=await launch(); t.after(()=>browser.close());
   const errors=[], posts=[];

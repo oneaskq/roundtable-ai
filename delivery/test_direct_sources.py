@@ -20,6 +20,17 @@ class DirectSourcesTests(SimpleTestCase):
         self.assertEqual(row['prefix'] + row['excerpt'] + row['suffix'], self.source['content'])
         self.assertNotIn('url', row)
 
+    def test_slide_location_comes_only_from_an_unambiguous_presentation_match(self):
+        self.source.update(content='【第 1 页】\n样本情况\n\n【第 2 页】\n样本情况\n问卷共 80 份。')
+        quote = {'source':'S1', 'quote':'问卷共 80 份', 'slide':57}
+        self.assertNotIn('slide', self.check(quote)['quotes'][0])
+        self.source['presentation'] = {'slide_count': 2}
+        self.assertEqual(self.check(quote)['quotes'][0]['slide'], 2)
+        for ambiguous in ('样本情况', '样本情况\n\n【第 2 页】', '【第 1 页】'):
+            with self.subTest(ambiguous=ambiguous):
+                result = self.check({**quote, 'quote':ambiguous})
+                self.assertNotIn('slide', result['quotes'][0])
+
     def test_explicit_requests_and_absence_are_not_conflated(self):
         for text in ('请引用原文。', '请指出文件中的原句。', '说明书的说法来自哪一行？', '资料怎么写的？',
                      '列出两条原文', '用中文回答，标注出处。', 'Please cite the source.', 'Quote the exact text.'):

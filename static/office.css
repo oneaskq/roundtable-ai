@@ -1,0 +1,70 @@
+.native-downloads {
+  display: grid;
+  gap: 8px;
+  margin: 8px 0;
+  width: min(100%, 460px);
+  min-width: 0;
+}
+.native-file {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  padding: 13px 14px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  color: var(--ink);
+  background: var(--paper);
+  text-decoration: none;
+}
+.native-file:hover, .native-file:focus-visible { border-color: var(--muted); }
+.native-file-type {
+  flex: 0 0 44px;
+  text-align: center;
+  border-radius: 8px;
+  line-height: 38px;
+  font-size: 11px;
+  font-weight: 700;
+  background: #ebf1ff;
+  color: #235798;
+}
+.native-file-type[data-format="XLSX"] { color: #136749; background: #e2f3eb; }
+.native-file-type[data-format="PPTX"] { color: #9e451a; background: #fcecdf; }
+.native-file-type[data-format="PDF"] { color: #a3303f; background: #ffe8e9; }
+.native-file-info { min-width: 0; flex: 1; display: grid; gap: 3px; }
+.native-file-info strong { overflow-wrap: anywhere; font-size: 14px; line-height: 1.4; }
+.native-file-info small, .native-archive { font-size: 12px; color: var(--muted); }
+.native-file-save { font-size: 13px; white-space: nowrap; }
+.native-file[aria-busy="true"] { opacity: .6; cursor: progress; }
+.native-checks { min-width: 0; font-size: 13px; line-height: 1.65; overflow-wrap: anywhere; }
+.native-checks summary { cursor: pointer; padding: 7px 0; font-weight: 600; }
+.native-checks[open] { padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+.native-checks p { margin: 4px 0; }
+.native-checks h4 { margin: 12px 0 6px; font-size: 13px; }
+.native-checks .native-limit { color: var(--muted); margin-top: 10px; }
+.office-copies { margin: 12px 0; }
+#source-reflow { margin-top: 8px; min-height: 40px; }
+.office-intro { margin: 0 0 16px; font-size: 14px; line-height: 1.6; }
+.office-intro p { margin: 0 0 6px; }
+.office-intro ~ label textarea { min-height: 130px; height: min(29dvh, 270px); line-height: 1.55; }
+.source-paste-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.edit-copy {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 0 12px;
+  background: var(--paper);
+}
+.edit-copy summary { padding: 12px 0; font-weight: 600; cursor: pointer; font-size: 14px; }
+.edit-copy-fields { display: grid; gap: 10px; min-width: 0; padding-bottom: 12px; }
+.edit-copy-field { display: grid; min-width: 0; gap: 5px; margin: 0; font-size: 13px; }
+.edit-copy-field input, .edit-copy-field select { width: 100%; min-width: 0; padding: 9px; font-size: 16px; }
+.copy-note { margin: 0; font-size: 12px; color: var(--muted); line-height: 1.65; overflow-wrap: anywhere; }
+.copy-note:empty { display: none; }
+.copy-note[role="status"] { color: var(--ink); }
+.copy-suggestions { display: flex; flex-wrap: wrap; gap: 4px; }
+.copy-suggestions:empty { display: none; }
+.edit-copy-fields .copy-share { white-space: normal; overflow-wrap: anywhere; text-align: left; }
+.edit-copy-fields .button { min-height: 42px; }
+@media(max-width: 420px) {
+  .native-file { padding: 10px; gap: 8px; }
+}

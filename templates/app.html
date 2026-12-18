@@ -9,11 +9,12 @@
   {% include 'mobile_head.html' %}
   <script src="{% static 'appearance.js' %}?v=0.38.0"></script>
   <meta name="referrer" content="no-referrer">
-  <title>圆桌 · 看清依据，自己判断</title>
+  <title>圆桌 · 能交叉检查的通用 AI 助手</title>
   <link rel="stylesheet" href="{% static 'app.css' %}?v=0.39.0">
   <link rel="stylesheet" href="{% static 'home.css' %}?v=0.38.2">
   <link rel="stylesheet" href="{% static 'guest-home.css' %}?v=0.39.0">
-  <link rel="stylesheet" href="{% static 'attachments.css' %}?v=0.38.0">
+  <link rel="stylesheet" href="{% static 'attachments.css' %}?v=0.40.0">
+  <link rel="stylesheet" href="{% static 'office.css' %}?v=0.40.0">
   <link rel="icon" type="image/svg+xml" href="{% static 'favicon.svg' %}?v=4">
   <link rel="stylesheet" href="{% static 'report-followup.css' %}?v=0.38.0">
   <script src="{% static 'text-limits.js' %}?v=0.38.0" defer></script>
@@ -23,13 +24,14 @@
   <script src="{% static 'answer-charts.js' %}?v=0.38.0" defer></script>
   <script src="{% static 'message-math.js' %}?v=0.38.0" defer></script>
   <script src="{% static 'message-code.js' %}?v=0.38.0" defer></script>
-  <script src="{% static 'message-format.js' %}?v=0.38.0" defer></script>
-  <script src="{% static 'attachment-files.js' %}?v=0.38.0" defer></script>
-  <script src="{% static 'sources.js' %}?v=0.38.0" defer></script>
+  <script src="{% static 'message-format.js' %}?v=0.40.0" defer></script>
+  <script src="{% static 'attachment-files.js' %}?v=0.40.0" defer></script>
+  <script src="{% static 'office-copies.js' %}?v=0.40.0" defer></script>
+  <script src="{% static 'sources.js' %}?v=0.40.0" defer></script>
   <link rel="stylesheet" href="{% static 'discussion-status.css' %}?v=0.38.0">
   <script src="{% static 'discussion-timing.js' %}?v=0.38.0" defer></script>
   <script src="{% static 'discussion-presentation.js' %}?v=0.38.0" defer></script>
-  <script src="{% static 'delivery-intent.js' %}?v=0.38.0" defer></script>
+  <script src="{% static 'delivery-intent.js' %}?v=0.40.0" defer></script>
   <script src="{% static 'conversation-outline.js' %}?v=0.38.0" defer></script>
   <script src="{% static 'model-settings.js' %}?v=0.38.0" defer></script>
   <script src="{% static 'composer-drafts.js' %}?v=0.38.0" defer></script>
@@ -43,7 +45,7 @@
   <script src="{% static 'discussion-example.js' %}?v=0.38.2" defer></script>
   <script src="{% static 'guest-home.js' %}?v=0.38.0" defer></script>
   <script src="{% static 'chat-organization.js' %}?v=0.38.0" defer></script>
-  <script src="{% static 'app.js' %}?v=0.38.1" defer></script>
+  <script src="{% static 'app.js' %}?v=0.40.0" defer></script>
   {% if request.is_secure and request.get_host == 'yuanzhuo-ai.com' %}<link rel="stylesheet" href="/__icp/footer.css?v=1">{% endif %}
 </head>
 <body>
@@ -216,7 +218,7 @@
       <section id="roundtable-view" class="view chat-view">
         <div id="chat-scroll" class="chat-scroll" role="region" tabindex="0" aria-label="对话内容"><div id="chat-content" class="chat-content">
         <div id="chat-empty" class="chat-empty">
-          <h1 id="opening-title">今天想聊什么？</h1>
+          <h1 id="opening-title">今天想完成什么？</h1>
           <button type="button" class="guest-pill" id="guest-resume" aria-haspopup="dialog" aria-controls="guest-review" hidden>继续登录前的提问</button>
         </div>
         <div id="messages" class="messages" aria-live="polite"></div>
@@ -272,7 +274,7 @@
               <button id="draft-as-answer" type="button" hidden>改为回答</button>
               <button id="member-reply-clear" type="button" aria-label="取消点名，发给全体成员">×</button>
             </div>
-            <label class="sr-only" for="message-input">给圆桌发消息</label><textarea data-reply-style="{{ reply_style_pattern }}" data-no-search="{{ no_search_pattern }}" data-no-memory="{{ no_memory_pattern }}" data-no-history="{{ no_history_pattern }}" data-quote-pattern="{{ quote_pattern }}" id="message-input" rows="1" data-limit="12000" placeholder="有问题，尽管问" aria-describedby="composer-hint composer-count composer-length-note" required></textarea>
+            <label class="sr-only" for="message-input">给圆桌发消息</label><textarea data-reply-style="{{ reply_style_pattern }}" data-no-search="{{ no_search_pattern }}" data-no-memory="{{ no_memory_pattern }}" data-no-history="{{ no_history_pattern }}" data-quote-pattern="{{ quote_pattern }}" id="message-input" rows="1" data-limit="12000" placeholder="提问、写作或检查初稿" aria-describedby="composer-hint composer-count composer-length-note" required></textarea>
             <div class="composer-bottom">
               <button id="sources-open" class="icon-button sources-open" type="button" aria-label="添加材料" aria-haspopup="dialog" aria-controls="sources-dialog" title="添加或查看参考材料" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
               <div class="discussion-mode" hidden>
@@ -368,16 +370,17 @@
               <details id="prompt-menu">
                 <summary>试着问<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></summary>
                 <div class="prompt-choices">
+                  <button type="button" data-prompt="帮我写一份课堂汇报提纲。80 份有效问卷中，60 人支持延长图书馆开放时间。请分三页介绍调查样本、主要发现和研究局限。"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="3" width="14" height="18" rx="3"/><path d="M9 8h6M9 12h4m-4 4h2"/></svg>写汇报提纲</button>
+                  <button type="button" data-prompt="课堂汇报初稿里写着“全校 75% 的同学支持延长图书馆开放时间”。已知 80 份有效问卷中有 60 人支持。老师要求说明样本、主要发现和研究局限。请交叉检查数字和结论，指出遗漏，再给出修改稿。"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 17c0-3-4-4-4-8a7 7 0 0 1 14 0c0 4-4 5-4 8ZM10 21h4"/></svg>检查初稿</button>
                   <button type="button" data-prompt="两份实习都做产品。甲每周有导师带，单程通勤 70 分钟。乙离家 15 分钟，但只有月末复盘。新人怎么选？什么条件会让建议改变？"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16m-4 0h8M4 7l8-2 8 2M5 7l-3 7h6Zm14 0-3 7h6Z"/></svg>比较选择</button>
-                  <button type="button" data-prompt="一个 8 人团队想把每周的项目例会改成书面周报，省下开会的时间。请审阅这个方案，指出最值得担心的风险，给出一项可以先试的改动。"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="3" width="14" height="18" rx="3"/><path d="M9 8h6M9 12h4m-4 4h2"/></svg>审阅方案</button>
-                  <button type="button" data-prompt="咖啡店换了招牌，周末客流就涨了 30%。店长认为是新招牌的功劳，打算给所有分店换招牌。这个判断有哪些盲点？怎么验证？"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 17c0-3-4-4-4-8a7 7 0 0 1 14 0c0 4-4 5-4 8ZM10 21h4"/></svg>找出盲点</button>
                 </div>
               </details>
               <button type="button" id="review-starter" aria-haspopup="dialog" aria-controls="review-dialog"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="7.5"/><path d="m16 16 5 5M7.5 10.5l2 2 4-4"/></svg>审查回答</button>
             </div>
           </div>
           <div id="material-prompts" class="home-actions" role="group" aria-label="根据材料提问" hidden>
-            <button type="button" data-prompt="请用三句话概括所选材料的重点，标明各自对应的原文。">提炼重点</button>
+            <button type="button" id="material-summary" data-prompt="请用三句话概括所选材料的重点，标明各自对应的原文。">提炼重点</button>
+            <button type="button" id="material-presentation" hidden data-prompt="请逐页检查所选演示稿的文字，结合我提供的要求和其他材料，核对关键数字、结论依据和遗漏。按页码列出问题，引用原文，给出能直接替换的改写。区分确定的错误和待核实的内容，没有依据就不要猜。最后注明未检查的页码或内容。只在对话中回答。">逐页检查</button>
             <button type="button" data-prompt="帮我核对所选材料里的关键数字和单位，列出原文依据。遇到识别不清的数字请标出来，不要猜。">核对数字</button>
             <button type="button" id="material-compare" data-prompt="请对照所选材料，列出关键差异和各自的原文依据。没有写明的地方请注明。">对比差异</button>
           </div>
@@ -407,7 +410,7 @@
   <dialog id="review-dialog" class="review-dialog" aria-labelledby="review-title" aria-describedby="review-purpose">
     <form id="review-form" autocomplete="off">
       <div class="dialog-heading"><h2 id="review-title">审查这个回答</h2><button type="button" id="review-close" class="icon-button" aria-label="关闭">×</button></div>
-      <p id="review-purpose">先各自判断，再交叉核对。说清哪些结论站得住、哪些还缺依据。</p>
+      <p id="review-purpose">让多个 AI 各自检查，再互相核对，指出错漏并提出修改建议。</p>
       <aside id="review-setup" hidden>
         <p id="review-setup-note"></p>
         <button class="button" type="button" id="review-configure">管理模型与密钥</button>
@@ -417,7 +420,7 @@
           <textarea id="review-original" rows="5" placeholder="粘贴要核对的回答，请先移除敏感信息。" required dir="auto" aria-labelledby="review-source-label" aria-describedby="review-original-count review-length-note"></textarea>
         </label>
         <label><span class="review-field-title"><span id="review-focus-label">审查重点（选填）</span><span class="review-counter" id="review-focus-count"></span></span>
-          <textarea id="review-focus" rows="2" placeholder="例如，推荐这个方案的依据可靠吗？" dir="auto" aria-labelledby="review-focus-label" aria-describedby="review-focus-count review-length-note"></textarea>
+          <textarea id="review-focus" rows="2" placeholder="例如，老师要求说明样本和研究局限。有没有遗漏？数字和结论对得上吗？" dir="auto" aria-labelledby="review-focus-label" aria-describedby="review-focus-count review-length-note"></textarea>
         </label>
         <p id="review-length-note" role="status" hidden></p>
         <div id="review-model-title" class="review-model-title"><span id="review-model-label">参与模型</span><span id="review-model-note" aria-live="polite"></span></div>
@@ -479,7 +482,7 @@
       </div>
       <input id="source-camera-input" type="file" accept="image/*" capture="environment" hidden>
       <input id="source-album-input" type="file" accept="image/*" multiple hidden>
-      <input id="source-file" type="file" accept=".txt,.md,.csv,.json,.docx,.pdf,.png,.jpg,.jpeg" multiple hidden>
+      <input id="source-file" type="file" accept=".txt,.md,.csv,.json,.py,.js,.html,.css,.docx,.xlsx,.pptx,.pdf,.png,.jpg,.jpeg" multiple hidden>
       <div class="source-other-actions">
         <button type="button" id="source-link-toggle" class="source-extra" aria-expanded="false" aria-controls="source-link-form">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 15 6-6m-4-2 2-2a4.3 4.3 0 1 1 6 6l-2 2m-4 4-2 2a4.3 4.3 0 1 1-6-6l2-2"/></svg>添加网页
@@ -488,12 +491,12 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="3" width="8" height="4" rx="1.5"/><path d="M8 5H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2M8 11.5h8M8 16h5"/></svg>粘贴文字
         </button>
       </div>
-      <form id="source-paste-form" class="source-link-form" hidden><label>材料名称（可选）<input id="source-paste-name" maxlength="100" placeholder="例如：公司的实习说明"></label><label>材料文字<textarea id="source-paste-text" required aria-describedby="source-paste-limit" rows="4"></textarea><span id="source-paste-limit" class="source-paste-limit">每份最多 12,000 字符</span></label><button id="source-paste-save" type="submit" class="button primary">添加文字</button></form>
+      <form id="source-paste-form" class="source-link-form" hidden><label>材料名称（可选）<input id="source-paste-name" maxlength="100" placeholder="例如：公司的实习说明"></label><label>材料文字<textarea id="source-paste-text" required aria-describedby="source-paste-limit" rows="4"></textarea><span id="source-paste-limit" class="source-paste-limit">每份最多 12,000 字符</span></label><div class="source-paste-actions"><button id="source-paste-save" type="submit" class="button primary">添加文字</button><button type="button" class="button" id="source-paste-export">导出文件</button></div></form>
       <form id="source-link-form" class="source-link-form" hidden><label for="source-url">公开网页地址</label><div class="source-link-input"><input id="source-url" type="url" placeholder="https://example.com/article" maxlength="2048" autocomplete="off" required><button id="source-fetch" class="button primary" type="submit">读取</button></div><p>读取时会连接该网站；不会携带你的登录信息。</p></form>
       <div class="source-list-heading" id="source-list-heading" hidden><span id="sources-count"></span><button type="button" id="sources-refresh" class="text-button">重新载入</button></div>
       <p id="sources-status" class="sources-status" role="status" aria-live="polite" hidden></p>
       <div id="sources-list" class="sources-list"></div>
-      <details class="source-help"><summary>支持的格式与使用方式</summary><p>支持 PDF、Word（DOCX）、TXT、MD、CSV、JSON、PNG 和 JPG。单份上传上限 2 MB，较大的照片（最多 24 MB）会尝试在本机缩小后上传。相机和相册的打开方式由设备和浏览器决定。</p><p>仅勾选的材料会发给团队。点击材料名称可核对提取的文字，图片识别有误时可点「校正文字」另存并选用校正版。</p><p>每份最多 12,000 字符，每个对话最多 8 份材料，所选正文合计最多 16,000 字符。仅保存提取文字。</p></details>
+      <details class="source-help"><summary>支持的格式与使用方式</summary><p>支持 PowerPoint（PPTX）、PDF、Word（DOCX）、Excel（XLSX）、TXT、MD、CSV、JSON、PNG、JPG，以及 PY、JS、HTML、CSS 源码。上传代码前请移除密钥。单份上传上限 2 MB，较大的照片（最多 24 MB）会尝试在本机缩小后上传。相机和相册的打开方式由设备和浏览器决定。</p><p>PPTX 最多 60 页。点材料名可看逐页文字和检查提示。检查不含图片内容和实际放映效果。Word、PPTX、基础 Excel 和 PDF 可在预览中修改副本。仅保存提取结果，生成副本需重选原件。</p><p>仅勾选的材料会发给团队。点击材料名称可核对提取的文字，图片识别有误时可点「校正文字」另存并选用校正版。</p><p>每份最多 12,000 字符，每个对话最多 8 份材料，所选正文合计最多 16,000 字符。</p></details>
     </section>
     <section id="source-preview" class="source-preview" hidden>
       <div class="source-preview-tools">

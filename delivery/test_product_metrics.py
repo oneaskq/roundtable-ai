@@ -55,7 +55,9 @@ class ProductMetricsTests(TestCase):
         answer = self.task.conversation.messages.create(role='assistant', content='SECRET response')
         note = DecisionNote.objects.create(owner=self.user, message=answer, title='SECRET note', outcome='SECRET outcome')
         feedback = AnswerFeedback.objects.create(owner=self.user, message=answer, kind='evidence')
-        self.now = timezone.now()
+        # The end of the observation window is exclusive. The clock can
+        # still show the timestamp of the last write on Windows.
+        self.now = max(note.created_at, feedback.created_at) + timedelta(microseconds=1)
         data = product_metrics(30, now=self.now)
         self.assertEqual((data['registrations'], data['registered_and_started']), (3, 2))
         self.assertEqual((data['active_accounts'], data['accounts_with_completion']), (3, 2))

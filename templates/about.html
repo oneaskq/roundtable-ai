@@ -6,8 +6,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light">
   <meta name="referrer" content="no-referrer">
-  <meta name="description" content="圆桌让多个 AI 独立分析同一个问题，再互相核对依据。比较不同建议，追问分歧，补充条件，做出自己的判断。">
-  <title>圆桌 Roundtable · 多模型 AI 决策助手</title>
+  <meta name="description" content="圆桌是一款通用 AI 助手，能帮你写报告、整理数据、写代码。提交前，可以请多个 AI 对照要求交叉检查，找出错漏。遇到难选的方案，也可以一起讨论。">
+  <title>圆桌 Roundtable · 能交叉检查的通用 AI 助手</title>
   <script src="{% static 'about/entry.js' %}?v=1" data-app-url="{% url 'home' %}"></script>
   <link rel="icon" href="{% static 'favicon.svg' %}?v=4" type="image/svg+xml">
   <link rel="stylesheet" href="{% static 'about/about.css' %}?v=5">
@@ -52,7 +52,7 @@
     <section class="hero wrap" id="overview" aria-labelledby="headline">
       <div class="hero-copy">
         <h1 id="headline">不同的 <span lang="en">AI</span>，<br>同一张圆桌。</h1>
-        <p>让多个 AI 独立分析，互相核对依据。<br>看清分歧和盲点，再做自己的决定。</p>
+        <p>让圆桌帮你写报告、整理数据、写代码。<br>提交前，还能请多个 AI 一起查错补漏。</p>
         <div class="actions">
           <a class="action primary" href="{% url 'home' %}">进入网页版<svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
           <a class="action secondary" href="{% url 'download' %}">
@@ -64,9 +64,9 @@
       <figure class="scene">
         <img class="table" src="{% static 'about/roundtable.webp' %}" width="1402" height="1122" alt="黑色圆桌前留着一个空位，邀请你参与讨论。" fetchpriority="high">
         <figcaption>
-          <span class="seat left">依据是什么？</span>
-          <span class="seat center">还有别的可能吗？</span>
-          <span class="seat right">条件变了呢？</span>
+          <span class="seat left">数字对吗？</span>
+          <span class="seat center">要求都满足了吗？</span>
+          <span class="seat right">结论有依据吗？</span>
         </figcaption>
       </figure>
     </section>
@@ -79,8 +79,8 @@
             <ellipse cx="37" cy="28" rx="10" ry="21"/><ellipse cx="47" cy="28" rx="10" ry="21"/>
           </g>
         </svg>
-        <h2>独立思考</h2>
-        <p>邀请不同的 AI 参与讨论。读完同一份材料，每位成员先独立给出判断。</p>
+        <h2>交代任务</h2>
+        <p>图书馆该延长开放时间吗？把老师的要求和 80 份问卷的统计结果交给圆桌，先写一份课堂汇报稿。</p>
       </article>
       <article>
         <svg class="diagram" viewBox="0 0 64 56" aria-hidden="true">
@@ -89,16 +89,16 @@
           <ellipse cx="32" cy="28" rx="25" ry="10" transform="rotate(90 32 28)"/>
           <ellipse cx="32" cy="28" rx="25" ry="10" transform="rotate(135 32 28)"/>
         </svg>
-        <h2>交叉核验</h2>
-        <p>成员互相检查对方的理由。你也可以点开原话，追问一个数字的出处。</p>
+        <h2>交叉检查</h2>
+        <p>请多个 AI 各自检查，再互相核对。60 人支持，占比确实是 75%。但这 80 人能代表全校吗？</p>
       </article>
       <article>
         <svg class="diagram" viewBox="0 0 64 56" aria-hidden="true">
           <circle cx="32" cy="28" r="24"/><circle cx="32" cy="28" r="18"/>
           <circle cx="32" cy="28" r="12"/><circle cx="32" cy="28" r="5.7" fill="currentColor"/>
         </svg>
-        <h2>由你决定</h2>
-        <p>对照每条建议成立的条件。补充新情况，看看哪些判断变了，为什么。</p>
+        <h2>改好再交</h2>
+        <p>抽样方式不明时，可以让圆桌把“全校 75% 的同学支持”改成“80 名受访者中有 60 人支持”。</p>
       </article>
     </section>
 
@@ -112,8 +112,22 @@
       <h2 id="faq-title">常见问题</h2>
       <div>
         <details>
-          <summary>和单独问一个 AI 有什么区别？</summary>
-          <p>在多方讨论中，各个 AI 先独立回答，再核对彼此的理由。即使结论一致，你也可以用深度审查，让它们检查有没有共同忽略的前提。简单问题也可以只问一位。</p>
+          <summary>每次都要用多个 AI 吗？</summary>
+          <p>不用。问问题、翻译或改写一段话，可以只用一个 AI。需要复核时，点「审查这个回答」，也可以在首页点「审查回答」，粘贴其他 AI 写的内容和需要核对的要求。</p>
+        </details>
+        <details>
+          <summary>能帮我检查课堂汇报吗？</summary>
+          <p>在新对话中上传 PPTX，点文件名查看逐页提示。选择「逐页检查」，补上老师的要求，再确认参与复核的模型。比如，请它们核对调查结论有没有超出样本范围。图片和图表里的数据还要对照原稿核实。</p>
+        </details>
+        <details>
+          <summary>能直接生成 PPT、Word、Excel 或 PDF 吗？</summary>
+          <p>可以。直接说“把这份问卷做成三页 PPT，再给我一份 Excel 统计表”，确认格式和参与模型后即可开始。一个 AI 可以制作文件，选两三个 AI 可以交叉复核。已有回答也能点「导出文件」，修改文字后排版下载，不额外调用 AI。</p>
+          <p>点材料名进入预览，可替换 PPTX 指定页或 Word 正文中的一处文字，修改简单 Excel 表中的一个单元格，或提取、重排 PDF 页面。确认后重选原件，圆桌会下载修改副本。请保留原件并核对版式。含公式的工作簿暂时只能读取。</p>
+          <p>需要改 PDF 的文字？点「编辑文字并重新排版」，核对提取的文字后，另存为 Word 或新 PDF。新文件不保留原版式、图片和表格结构。</p>
+        </details>
+        <details>
+          <summary>拿不准该选哪个方案时，圆桌能帮什么忙？</summary>
+          <p>让各个 AI 先独立比较方案，再核对彼此的依据。你可以追问它们为什么意见不同，或补充一个新条件，看看建议是否改变。即使意见一致，也可以用深度审查找出共同忽略的前提。</p>
         </details>
         <details>
           <summary>我可以自己选择参与讨论的 AI 吗？</summary>

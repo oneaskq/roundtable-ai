@@ -1,6 +1,7 @@
 """Older stored runs and new runs use the same public discussion rendering."""
 import json
 import uuid
+from datetime import timedelta
 
 from django.contrib.auth import get_user_model
 from django.test import TestCase
@@ -60,6 +61,8 @@ class DiscussionPresentationTests(TestCase):
         notes = [TeamInterjection.objects.create(run=self.run, client_request_id=uuid.uuid4(), content=words,
                   public_order=order, status='included') for order, words in
                  ((1, '优先同场'), (3, '加两人'), (4, '租金改为200'), (7, '确认预算'))]
+        # Public ordering must win even if timestamps sort the other way.
+        TeamInterjection.objects.filter(pk=notes[2].pk).update(created_at=notes[1].created_at - timedelta(seconds=1))
         self.run.decision_state.update(_analysis_input_order=1, _turn_inputs={
             'review_p1': [], 'review_p2': [], 'review_p3': [str(notes[1].pk)]})
         data = serialize_run(self.run)

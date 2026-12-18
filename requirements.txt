@@ -3,4 +3,15 @@ cryptography>=44
 pyotp>=2.9,<3
 Pillow>=13,<14
 pypdfium2>=5.15.2,<6
+python-pptx==1.0.2
+python-docx>=1.2,<2
+XlsxWriter>=3.3,<4
+openpyxl>=3.1.5,<4
+defusedxml==0.7.1
+markdown-it-py>=4,<5
+reportlab>=4.4,<5
+pyflakes>=4.1,<5
+tree-sitter==0.27.0
+tree-sitter-javascript==0.25.0
+tree-sitter-css==0.25.0
 certifi>=2026.10.23

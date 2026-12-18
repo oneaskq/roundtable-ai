@@ -16,7 +16,7 @@ FORMATS = (
 _ALTERNATIVES = {name: alternative for name, alternative, _ in FORMATS}
 _TARGET = re.compile(r'(?<![a-z0-9])(?:' + '|'.join(f'(?P<{name}>{pattern})'
                      for name, _, pattern in FORMATS) + r')(?![a-z0-9])', re.I)
-_ACTION = re.compile(r'生成|制作|创建|导出|输出|交付|转为|转换为|转成|改为|改成|保存为|写成|整理成|'
+_ACTION = re.compile(r'生成|制作|创建|导出|输出|交付|转为|转换为|转成|改为|改成|保存为|写成|写入|整理成|整理为|'
                      r'做(?:成)?|写一|给我|发我|需要|想要|'
                      r'\b(?:create|make|build|generate|export|deliver|provide|convert|turn|save|write|give me|send me)\b', re.I)
 _AFTER_TARGET = re.compile(r'^\s*(?:文件|文档|表格|格式|附件|形式)?\s*(?:导出(?!为|成)|交付|输出|提供|发给我|给我下载)')
@@ -30,9 +30,40 @@ _SUBJECT = re.compile(r'^\s*(?:(?:文件|文档|表格|格式|附件)?\s*的\s*(
                       r'(?:converter|generator|reader|parser|count|cloud|formula|function)\b)', re.I)
 _INPUT_CONVERSION = re.compile(r'^\s*(?:(?:file|document|workbook|slides?)\s+)?(?:to|into|as)\s+|'
                               r'^\s*(?:文件|材料|文档|表格)?\s*(?:转(?:换)?[成为]|导出[成为]|生成|制作)', re.I)
+# A deck can be the subject of a request, e.g. "给我逐页点评这份 PPT".
+# Match this occurrence only so a later export still requires confirmation.
+_REVIEW_SLIDES = re.compile(
+    r'(?:^|我|你|要|请|先|再|进行|逐页|按页|详细|仔细|认真|简单|直接|重新|帮忙)'
+    r'(?:审查|审阅|审核|评审|复核|点评|检查|核对|核查|校对|评估|评价|解读|分析|改写|润色|重写|总结|提炼|看看?)'
+    r'(?:一下|一遍)?(?:\s*(?:(?:这|那|此|该|整|每|各)(?:份|个|套|页)?|我?上传的?|所选的?|已有的?|当前的?)){0,3}\s*$'
+    r'|\b(?:review|critique|check|feedback on)(?:\s+(?:of|the|this|my|these|attached|uploaded)){0,3}\s*$', re.I)
+_SLIDE_COMMENTARY = re.compile(
+    r'^\s*(?:(?:文件|文档|附件)\s*)?(?:(?:的|里|中)\s*)?(?:(?:逐页|按页|每页|各页|第[一二三四五六七八九十\d]+页)的?)?'
+    r'(?:进行|做(?:一次|一个|一下)?)?'
+    r'(?:审查|审阅|审核|评审|复核|点评|检查|核对|核查|校对|评估|评价|解读|反馈|问题|'
+    r'(?:分析|总结|内容)(?=\s*(?:$|报告|要点|意见|建议|反馈|结果|清单|和|并|然后|再))|'
+    r'(?:修改|改进|优化|调整)?(?:意见|建议)|文案|文字|讲稿|演讲稿|提纲|大纲|摘要)')
 _CLAUSE = re.compile(r'[^，,。！？!?；;\n]+')
+_FORMAT_NAMES = '(?:' + '|'.join(pattern for _, _, pattern in FORMATS) + ')'
+_LIST_COMMA = re.compile(rf'(?<![a-z0-9])({_FORMAT_NAMES})\s*,\s*(?=(?:和|及|以及|and\s+)?\s*'
+                         rf'{_FORMAT_NAMES}(?![a-z0-9]))', re.I)
 _QUOTE = re.compile(r'^[ \t]*`{3}[^\n]*\n[\s\S]*?(?:^[ \t]*`{3}[^\n]*|\Z)|^[ \t]*>[^\n]*', re.M)
 _SHORT_REQUEST = re.compile(r'\s*(?:请|再|给我|帮我){0,2}来一?[个份]\s*')
+_ADD_OUTPUT = re.compile(r'\s*(?:并且?|另外?|再|顺便|同时|也|请|帮我){0,3}附(?:上|带)?\s*'
+                         r'(?:一[份个张])?(?:配套的?)?\s*')
+_DIGITS = '零一二三四五六七八九'
+_SLIDE_COUNTS = {str(n): n for n in range(1, 61)}
+_SLIDE_COUNTS.update({_DIGITS[n]: n for n in range(1, 10)})
+_SLIDE_COUNTS['两'] = 2
+for _n in range(10, 61):
+    _SLIDE_COUNTS[('' if _n < 20 else _DIGITS[_n // 10]) + '十' + (_DIGITS[_n % 10] if _n % 10 else '')] = _n
+_PAGES = r'([0-9一二两三四五六七八九十]{1,3})\s*页'
+_BEFORE_SLIDES = re.compile(r'\s*(?:[一1]?[份个套])?\s*(?:共|总共|正好|严格)?\s*' + _PAGES + r'\s*的?\s*')
+_AFTER_SLIDES = re.compile(r'^\s*(?:文件|演示稿)?\s*[,，:]?\s*(?:含封面[,，]?\s*)?'
+                           r'(?:共|总共|一共|总计|总页数为?|分成|做成|正好)\s*' + _PAGES +
+                           r'(?=\s*(?:$|[,，。；;！？!?、（(]|含封面|包括封面))')
+_EXCLUDES_COVER = re.compile(r'(?:不含|不包括|不计|不算|另加|除去|加上|不包含)\s*(?:封面|目录|封底|标题页)|'
+                             r'(?:封面|目录|封底|标题页).{0,6}(?:另算|另计|不计|不算|除外)')
 _TEXT_ONLY = re.compile(r'(?:只要|只需|只用|直接用|仅需|改用|改成)(?:在对话中|在这里)?(?:文字|文本|口头)(?!文件|附件|文档)|'
                         r'(?:纯?(?:文字|文本)|原文)就(?:好|行)|'
                         r'(?:不需要|不必|不用|不要|无需|无须|别|不)\s*(?:再|专门|额外)?\s*'
@@ -112,35 +143,85 @@ def delivery_format_offer(content):
         from .member_address import addressed_body
         visible = addressed_body(visible.strip())
     visible = _outer_request(visible)
+    # NFKC maps both Chinese and Western commas to ",". Keep a list of
+    # adjacent format names within the scope of its one delivery verb.
+    visible = _LIST_COMMA.sub(r'\1、', visible)
     requested = {}
+    slide_counts = set()
     for clause in _CLAUSE.finditer(visible):
         part = clause[0]
         if _TEXT_ONLY.search(part):
             requested.clear()
+            slide_counts.clear()
             continue
         actions = list(_ACTION.finditer(part))
         for target in _TARGET.finditer(part):
             before, after = part[:target.start()], part[target.end():]
+            if target.lastgroup in ('PPT', 'PPTX') and (
+                    _REVIEW_SLIDES.search(before) or _SLIDE_COMMENTARY.match(after)):
+                continue
             action = next((item for item in reversed(actions) if item.end() <= target.start()), None)
             if (_SUBJECT.search(after) or _ABOUT.search(before) or _INPUT_CONVERSION.search(after)
                     or target[0].lower() == 'word' and re.search(r'\d[ -]$', before)):
                 continue
             if action:
                 object_text = part[action.end():target.start()]
+                if action[0] == '写入' and re.search(r'原|已有|现有|指定|这[个份张]|之前|上次', object_text):
+                    continue
                 if action[0] in ('给我', '需要', '想要') and re.match(r'\s*(?:简单|详细)?(?:解释|说明|介绍|对比|比较)', object_text):
                     continue
                 if action[0].lower() in ('convert', 'turn', 'save', 'export'):
                     object_text = re.split(r'\b(?:to|as|into)\s+', object_text, flags=re.I)[-1]
+                # In "制作年度总结 PPT" the summary names the deck's topic.
+                if target.lastgroup in ('PPT', 'PPTX'):
+                    object_text = re.sub(r'(?:分析|总结|检查)\s*$', '', object_text)
                 if _NEGATIVE.search(part[:action.start()]) or _INPUT.search(object_text):
                     continue
             else:
                 short = _SHORT_REQUEST.fullmatch(before) and re.fullmatch(r'\s*(?:文件|附件|文档)?[吧呀呗]?\s*', after)
-                if not short and (not _AFTER_TARGET.search(after) or _INPUT.search(before) or _NEGATIVE.search(before)):
+                extra = (requested and _ADD_OUTPUT.fullmatch(before) and
+                         not re.search(r'供|用作|作为|给你|参考|原件|核对|阅读|读取|检查|分析', after))
+                if not short and not extra and (
+                        not _AFTER_TARGET.search(after) or _INPUT.search(before) or _NEGATIVE.search(before)):
                     continue
             requested[target.lastgroup] = _ALTERNATIVES[target.lastgroup]
+            # Bind only unambiguous counts beside a confirmed output. Input
+            # page references, ranges and rough targets are not acceptance tests.
+            if target.lastgroup in ('PPT', 'PPTX') and not re.match(r'\s*(?:左右|上下|以内|以上|以下)', after):
+                adjacent = before[action.end():] if action else before
+                for match in (_BEFORE_SLIDES.fullmatch(adjacent),
+                              _AFTER_SLIDES.match(visible[clause.start() + target.end():])):
+                    if match:
+                        slide_counts.add(_SLIDE_COUNTS.get(match[1]))
     if not requested:
         return {'requested_formats': []}
     changes = '，'.join(f'{name} 改用 {alternative}' for name, alternative in requested.items())
     goal = f'{content}\n\n本轮交付格式已调整为：{changes}。其余内容要求沿用原需求。'
+    # Retain the old offer for older clients and already confirmed requests.
+    # Creating native files is a distinct, server-derived consent choice.
+    native = list(dict.fromkeys({'XLS': 'XLSX', 'PPT': 'PPTX', 'DOC': 'DOCX'}.get(f, f) for f in requested))
+    native_goal = (content + '\n\n本轮已确认生成新文件 ' + '、'.join(native)
+                   + '。请编写并核对完整稿件，系统将排版、导出并回读检查。保留原始资料，不覆盖原件。')
+    criteria = {}
+    if len(slide_counts) == 1 and None not in slide_counts and not _EXCLUDES_COVER.search(visible):
+        pages = slide_counts.pop()
+        criteria['required_slides'] = pages
+        native_goal += f'演示稿含封面共 {pages} 页，系统将核对最终页数。'
     return {'requested_formats': list(requested), 'replacement_formats': list(dict.fromkeys(requested.values())),
-            'format_description': changes, 'replacement_goal': goal}
+            'format_description': changes, 'replacement_goal': goal,
+            'native_formats': native, 'native_goal': native_goal, **criteria}
+
+
+def continuation_offer(content, artifact):
+    """A follow-up edit can inherit native formats only from a confirmed revision."""
+    from workspace.memory_rules import declines_history
+    from .office.exports import exported_files
+    if not artifact or declines_history(content) or _TEXT_ONLY.search(content):
+        return None
+    formats = [e['format'] for e in exported_files(artifact)]
+    if not formats:
+        return None
+    goal = (content + f'\n\n沿用此前第 {artifact.revision} 版文件的格式，重新生成 ' + '、'.join(formats)
+            + '。仅修改要求变动的部分，保留其余内容，交付完整稿件并另存为新版本。')
+    return {'requested_formats': formats, 'native_formats': formats, 'native_goal': goal,
+            'previous_revision': artifact.revision}

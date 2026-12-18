@@ -64,6 +64,8 @@ def _forward_pending(run, connections):
 
 
 def _initial_steps(run):
+    if run.decision_state.get('solo_files'):
+        return [('synthesizer', '单模型制作文件', 'synthesizer')]
     if run.workflow == 'decision_v1':
         from .decision_team_engine import planned_steps
         state = run.decision_state
@@ -197,12 +199,13 @@ def initialize_run(run, connections, source_inputs, *, recent=None):
     format_offer = run.decision_state.get('delivery_format')
     if format_offer:
         # Update the frozen input, leaving the user's saved message intact.
+        goal = format_offer['native_goal' if format_offer.get('native_selected') else 'replacement_goal']
         for entry in reversed(context):
             if entry['role'] == 'user' and entry['content'] == run.task.goal:
-                entry['content'] = format_offer['replacement_goal']
+                entry['content'] = goal
                 break
         else:
-            context.append({'role': 'user', 'content': format_offer['replacement_goal']})
+            context.append({'role': 'user', 'content': goal})
     # A direct member receives selected materials once, as structured sources.
     # Keep the legacy wrapper for workflows consuming the ordinary chat history.
     if source_inputs and not (run.workflow == 'decision_v1' and run.decision_state.get('direct_provider')):

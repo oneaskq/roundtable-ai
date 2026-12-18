@@ -28,7 +28,7 @@
     </nav>
     <div class="guest-account">
       <strong>登录后继续对话</strong>
-      <p>保存讨论和材料，回来接着问。</p>
+      <p>保存对话和材料，回来接着做。</p>
       <button type="button" class="guest-pill" data-auth="login">登录</button>
     </div>
   </aside>
@@ -43,14 +43,14 @@
     </header>
     <div class="guest-stage">
       <div class="guest-main">
-        <h1>我们先从哪里开始？</h1>
+        <h1>今天想完成什么？</h1>
         <form id="guest-form" autocomplete="off">
           <div id="guest-files" aria-label="待添加的材料" hidden></div>
           <div class="guest-row">
             <button type="button" id="guest-more" aria-expanded="false" aria-haspopup="dialog" aria-controls="guest-pickers" aria-label="添加照片或文件" title="添加照片或文件">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16M4 12h16"/></svg>
             </button>
-            <textarea id="guest-question" aria-label="询问圆桌" aria-describedby="guest-notice" placeholder="询问圆桌" rows="1" dir="auto"></textarea>
+            <textarea id="guest-question" aria-label="询问圆桌" aria-describedby="guest-notice" placeholder="提问、写作或检查初稿" rows="1" dir="auto"></textarea>
             <button type="submit" id="guest-continue" aria-label="登录后继续" title="登录后继续" disabled>
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20V4m-7 7 7-7 7 7"/></svg>
             </button>
@@ -70,7 +70,7 @@
         </dialog>
         <input id="guest-camera" type="file" accept="image/*" capture="environment" hidden>
         <input id="guest-album" type="file" accept="image/*" multiple hidden>
-        <input id="guest-file" type="file" accept=".txt,.md,.csv,.json,.docx,.pdf,.png,.jpg,.jpeg" multiple hidden>
+        <input id="guest-file" type="file" accept=".txt,.md,.csv,.json,.py,.js,.html,.css,.docx,.xlsx,.pptx,.pdf,.png,.jpg,.jpeg" multiple hidden>
         <div id="guest-notice" role="status" hidden></div>
       </div>
     </div>

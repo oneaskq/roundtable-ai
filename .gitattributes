@@ -1,1 +1,4 @@
 *.sh text eol=lf
+workspace/vendor/slideaudit/* text eol=lf
+delivery/office/fonts/*.ttf binary
+delivery/office/fonts/OFL.txt text eol=lf

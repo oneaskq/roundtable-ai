@@ -2,9 +2,46 @@
 from django.db import transaction
 from django.db.models import F, Max
 
-from workspace.models import Artifact, Conversation, Task
+from workspace.models import Artifact, ArtifactOutput, Conversation, Task
 from .bundles import check_bundle, validate_bundle
+from .office.exports import MIME, exported_files, native_check, selected_formats, selected_slides
 from .provider import ProviderError
+
+
+def _file_review(run, bundle):
+    """Attribute only completed work on the exact draft, never an AI's self-description."""
+    from .bundles import parse_bundle
+    from .team_engine import parse_review
+    steps = {s.role: s for s in run.steps.filter(status='completed',
+        role__in=['synthesizer', 'verifier', 'repair', 'recheck'])}
+    revised = 'repair' in steps
+    writer = steps.get('repair' if revised else 'synthesizer')
+    reviewer = steps.get('recheck' if revised else 'verifier')
+    if not writer:
+        return {}
+    def identity(step):
+        return {'provider': step.provider, 'model': step.model}
+    try:
+        if parse_bundle(writer.output) != bundle:
+            return {}
+        record = {'writer': identity(writer), 'revised': revised}
+        if reviewer and not run.decision_state.get('solo_files'):
+            review = parse_review(reviewer.output)
+            if review['approved'] and not review['issues']:
+                record['reviewer'] = identity(reviewer)
+    except (TypeError, ValueError, RecursionError):
+        return {}
+    if revised:
+        reasons = [c['detail'] for report in run.checks if report.get('stage') == 'synthesizer'
+                   for c in report.get('checks', []) if c.get('status') == 'failed'
+                   and not c.get('tool') and isinstance(c.get('detail'), str)]
+        if not reasons and 'verifier' in steps:
+            try:
+                reasons = parse_review(steps['verifier'].output)['issues']
+            except (TypeError, ValueError, RecursionError):
+                pass
+        record['reasons'] = [reason[:240] for reason in reasons[:3]]
+    return record
 
 
 def _case_evidence_matches(execution, run, cases):
@@ -34,15 +71,17 @@ def _case_evidence_matches(execution, run, cases):
                     for item in outcomes))
 
 
-def save_bundle_artifact(task, owner, bundle, validation, review_status='ready', *, run=None):
+def save_bundle_artifact(task, owner, bundle, validation, review_status='ready', *, run=None, rendered=()):
     """Save a new immutable conversation-level revision after independent checks.
 
     The supplied report is useful at the call site but is never authority to mark
     unsafe or malformed content ready. Recheck exactly the bytes being stored.
     """
     normalized = validate_bundle(bundle)
-    formats = run.decision_state.get('delivery_format', {}).get('replacement_formats', ()) if run else ()
-    checked = check_bundle(normalized, required_formats=formats)
+    formats = selected_formats(run.decision_state) if run else ()
+    checked = check_bundle(normalized, required_formats=[f for f in formats if f not in MIME])
+    pages = selected_slides(run.decision_state) if run else None
+    outputs = native_check(normalized, checked, formats, rendered=rendered, required_slides=pages)
     if isinstance(validation, dict) and validation.get('execution'):
         from .execution_evidence import verified_execution
         execution = verified_execution(normalized, validation['execution'])
@@ -81,6 +120,14 @@ def save_bundle_artifact(task, owner, bundle, validation, review_status='ready',
                                                  task__owner=owner, task__conversation__owner=owner).first()
             if selected_run is None:
                 raise ProviderError('验收记录不属于当前任务或用户。')
+            if (selected_formats(selected_run.decision_state) != formats
+                    or selected_slides(selected_run.decision_state) != pages):
+                raise ProviderError('本轮文件格式已改变，请重新确认。')
+            if selected_run.decision_state.get('solo_files'):
+                checked['solo_files'] = True
+                checked['scope'] += ' 单模型制作，未做交叉复核。'
+            if outputs and review_status == Artifact.ReviewStatus.READY:
+                checked['file_review'] = _file_review(selected_run, normalized)
         current_cases = normalize_cases(Conversation.objects.get(pk=conversation_id).acceptance_cases)
         run_cases = normalize_cases(selected_run.acceptance_cases) if selected_run else []
         latest_cases = normalize_cases(latest_run.acceptance_cases) if latest_run else []
@@ -122,11 +169,15 @@ def save_bundle_artifact(task, owner, bundle, validation, review_status='ready',
                                              highest=Max('revision'))['highest'] or 0
         revision = latest + 1
         prefix = '圆桌文件成果' if review_status == Artifact.ReviewStatus.READY else '待复核文件草稿'
-        return Artifact.objects.create(
+        artifact = Artifact.objects.create(
             task=task, owner=owner, kind=Artifact.Kind.BUNDLE,
             name=f'{prefix}-v{revision}.zip', content=normalized['summary'],
             files=normalized['files'], validation=checked, review_status=review_status, revision=revision,
         )
+        if outputs and review_status == Artifact.ReviewStatus.READY:
+            ArtifactOutput.objects.bulk_create(
+                [ArtifactOutput(artifact=artifact, format=item.fmt, data=item.data) for item in outputs])
+        return artifact
 
 
 def artifact_bundle(artifact):
@@ -136,6 +187,8 @@ def artifact_bundle(artifact):
 
 def artifact_metadata(artifact):
     return {
+        'exports': exported_files(artifact),
+        'file_review': artifact.validation.get('file_review') if isinstance(artifact.validation, dict) else None,
         'id': str(artifact.id), 'task_id': str(artifact.task_id), 'name': artifact.name,
         'kind': artifact.kind, 'revision': artifact.revision, 'review_status': artifact.review_status,
         'file_count': len(artifact.files) if isinstance(artifact.files, list) else 0,

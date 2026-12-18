@@ -36,10 +36,12 @@ class HomeScreenAppTests(SimpleTestCase):
                         <= {(i['sizes'], i['purpose']) for i in icons})
         rules = (settings.BASE_DIR / '.dockerignore').read_text('utf-8').splitlines()
         includes = [line[1:] for line in rules if line.startswith('!static/')]
+        bundled = {p.relative_to(settings.BASE_DIR).as_posix()
+                   for rule in includes for p in settings.BASE_DIR.glob(rule, case_sensitive=True) if p.is_file()}
         for icon in icons + [{'src': '/static/icons/roundtable-180.png', 'sizes': '180x180'}]:
             with self.subTest(icon=icon):
                 path = PurePosixPath(icon['src'].lstrip('/'))
-                self.assertTrue(any(path.full_match(rule) for rule in includes))
+                self.assertIn(path.as_posix(), bundled)
                 with Image.open(finders.find(str(path.relative_to('static')))) as image:
                     self.assertEqual(image.format, 'PNG')
                     self.assertEqual('%dx%d' % image.size, icon['sizes'])

@@ -41,6 +41,28 @@ test('discussion, source material, examples and questions stay in text', () => {
   }
 });
 
+test('ask for a slide review in chat, including after a previous download', () => {
+  const {discussionChoice} = window.RoundtableDelivery;
+  for (const message of [
+    '给我逐页审查这份PPT', '帮我做一次PPT审查', '给我逐页点评PPT', '给我检查我上传的PPTX文件',
+    '请给我幻灯片第3页的改进建议', '帮我改写这份PPT的文案', '我需要对这份演示文稿进行审阅',
+    '给我 PowerPoint 的逐页修改意见', 'Give me a review of this PPTX', '需要逐页看一下这个 PPT',
+  ]) {
+    for (const previous of [false, true]) assert.equal(requestedMode(message, previous), 'text', message);
+    assert.equal(discussionChoice(message, 'auto', {materials:true}).mode, 'roundtable', message);
+  }
+});
+
+test('an explicit deck or export remains a delivery request alongside a slide review', () => {
+  for (const message of [
+    '帮我做一份数据分析PPT', '请导出一份年度总结 PPTX', '将审查意见整理成幻灯片', '制作一份 PowerPoint',
+    '给我逐页点评PPT再导出一份PDF', '分析 PPTX，制作一份 Markdown 报告', '帮我核对这份PPT并生成修改后的PPTX',
+    '把之前的文件改成PPTX', '请制作演示文稿', '来份幻灯片',
+    '请生成幻灯片分析以下数据', '做一份 PPT 内容包括市场分析和下一步', '生成一个PPT总结本月销售情况',
+  ]) assert.equal(requestedMode(message), 'files', message);
+  assert.equal(requestedMode('修改上一版文件，按 PPT 的修改建议调整', true), 'files');
+});
+
 test('file revisions retain their workflow while unrelated follow-ups return to discussion', () => {
   assert.equal(requestedMode('把标题改成招聘计划', true), 'files');
   assert.equal(requestedMode('修订上一版', true), 'files');

@@ -212,6 +212,30 @@ class DecisionEngineTests(TestCase):
         self.state['phase'] = 'confirmed'
 
     @patch('delivery.decision_team_engine.generate_reply')
+    def test_presentation_notes_stay_separate_from_source_through_review_and_summary(self, generate):
+        instructions = {}
+        self.sources[0].update(name='报价.pptx', content='【第 1 页】\n额外费用200元；报价有效30天',
+                               extraction_note='未渲染', presentation={'slide_count': 1, 'hint_count': 1,
+                               'hints': [{'slide': 1, 'message': '投影时可能偏小', 'engine': 'SlideAudit'}]})
+        self.state = make_state(self.connections, self.sources)
+
+        def generated(messages, **kwargs):
+            instructions[self.stage] = kwargs['system_instruction']
+            return self.generator(messages, **kwargs)
+
+        generate.side_effect = generated
+        self.prepared()
+        run_decision(self.context, self.connections, self.state, self.before, self.after, lambda _: None)
+        for stage in ('analysis_p1', 'analysis_p2', 'review_p1', 'synthesizer'):
+            with self.subTest(stage=stage):
+                entry, = [s for s in self.packets[stage]['sources'] if s['reference'] == 'S1']
+                if stage == 'synthesizer':
+                    self.assertEqual(self.packets[stage]['sources'], [entry])
+                self.assertEqual(entry['content'], self.sources[0]['content'])
+                self.assertEqual(entry['presentation'], self.sources[0]['presentation'])
+                self.assertIn('hints 是程序提示', instructions[stage])
+
+    @patch('delivery.decision_team_engine.generate_reply')
     def test_independent_inputs_freeze_then_late_user_message_reaches_review(self, generate):
         generate.side_effect = self.generator
         self.prepared()

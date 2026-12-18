@@ -1,5 +1,4 @@
 import re
-from pathlib import PurePosixPath
 
 from django.conf import settings
 from django.contrib.staticfiles import finders
@@ -43,6 +42,23 @@ class AboutPageTests(SimpleTestCase):
         self.assertNotContains(page, '/static/icons/')
         self.assertNotRegex(page.content.decode(), r'(?i)deepseek|kimi|qwen|千问|两到三个 AI')
 
+    def test_public_walkthrough_checks_a_draft_and_keeps_the_decision_example_in_app(self):
+        page = self.client.get('/')
+        self.assertContains(page, '通用 AI 助手')
+        self.assertContains(page, '多个 AI 一起查错补漏')
+        self.assertContains(page, '检查汇报稿')
+        self.assertContains(page, '建议改为')
+        self.assertContains(page, '一个 AI 可以制作文件，选两三个 AI 可以交叉复核')
+        self.assertContains(page, '已有回答也能点「导出文件」')
+        self.assertContains(page, '编辑文字并重新排版')
+        self.assertContains(page, '新文件不保留原版式、图片和表格结构')
+        app = self.client.get('/app/')
+        self.assertContains(app, '通用 AI 助手')
+        self.assertContains(app, '暂缓全面上线')
+        self.assertContains(app, '今天想完成什么？', count=2)
+        for task in ('写汇报提纲', '检查初稿', '比较选择'):
+            self.assertContains(app, f'>{task}</button>')
+
     def test_product_and_public_page_share_the_walkthrough_and_circle(self):
         for url in ('/', '/app/'):
             with self.subTest(url=url):
@@ -67,8 +83,9 @@ class AboutPageTests(SimpleTestCase):
 
         rules = (settings.BASE_DIR / '.dockerignore').read_text('utf-8').splitlines()
         includes = [line[1:] for line in rules if line.startswith('!static/')]
+        bundled = {p.relative_to(settings.BASE_DIR).as_posix()
+                   for rule in includes for p in settings.BASE_DIR.glob(rule, case_sensitive=True) if p.is_file()}
         for asset in sorted(assets):
             with self.subTest(asset=asset):
                 self.assertIsNotNone(finders.find(asset))
-                path = PurePosixPath('static', asset)
-                self.assertTrue(any(path.full_match(pattern) for pattern in includes))
+                self.assertIn('static/' + asset, bundled)

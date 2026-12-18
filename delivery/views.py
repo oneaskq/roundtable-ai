@@ -14,7 +14,7 @@ from django.utils.crypto import constant_time_compare
 from workspace.models import Artifact, Conversation, Message, Task, TaskEvent
 from workspace.conversation_lock import lock_conversation
 from .catalog import capability_catalog, chat_available, connection_revision, connection_summary, current_connection
-from .delivery_formats import delivery_format_offer
+from .delivery_formats import continuation_offer, delivery_format_offer
 from .provider import ProviderError, generate_reply, usage_tracking
 from .models import AgentStep, RequestBudget, TeamRun
 
@@ -47,13 +47,24 @@ def delivery_format(request):
     content = request.payload.get('content')
     if not isinstance(content, str) or len(content) > 30000:
         return JsonResponse({'error': '请提供最多 30000 字的需求。'}, status=400)
-    return JsonResponse(delivery_format_offer(content))
+    offer = delivery_format_offer(content)
+    if not offer['requested_formats'] and 'previous_artifact' in request.payload:
+        try:
+            key = uuid.UUID(str(request.payload['previous_artifact']))
+        except (ValueError, TypeError):
+            return JsonResponse({'error': '请刷新后重新选择文件版本。'}, status=400)
+        prior = owned_artifact(request.user, key)
+        if not prior:
+            return JsonResponse({'error': '未找到原文件。'}, status=404)
+        offer = continuation_offer(content, prior)
+        if not offer:
+            return JsonResponse({'error': '无法沿用原格式，请指定所需文件类型。'}, status=409)
+    return JsonResponse(offer)
 
 
 def unsupported_format_response(offer):
-    names = '、'.join(offer['requested_formats'])
-    alternatives = '、'.join(offer['replacement_formats'])
-    return JsonResponse({'error': f'目前无法交付 {names} 文件。可以改用 {alternatives}，请先确认格式。',
+    names = '、'.join(offer['native_formats'])
+    return JsonResponse({'error': f'请先确认制作 {names} 文件和参与模型。',
                          'code': 'unsupported_delivery_format', **offer}, status=422)
 
 
@@ -64,7 +75,7 @@ def recent_round_usage(owner):
         'delivery_mode', 'workflow', 'created_at', 'finished_at', 'calls_used',
         'decision_state__direct_provider', 'decision_state__direct_participant',
         'decision_state__selected_members', 'decision_state__participants',
-        'decision_state__token_usage', 'decision_state__discussion_mode')[:40]
+        'decision_state__token_usage', 'decision_state__discussion_mode', 'decision_state__solo_files')[:40]
     examples = {}
     for row in rows:
         roster = row['decision_state__selected_members'] or row['decision_state__participants'] or []
@@ -80,6 +91,8 @@ def recent_round_usage(owner):
             models = [(p['provider'], p['model']) for p in people]
             if len(models) != 1:
                 continue
+        if row['decision_state__solo_files'] is True:
+            single = True
         if not models:
             continue
         mode = row['decision_state__discussion_mode']
@@ -231,6 +244,41 @@ def attachment_response(content, filename, content_type='text/plain; charset=utf
     return response
 
 
+@api('POST')
+def office_export(request):
+    """Format a confirmed text selection without running models or keeping a copy."""
+    from .office.exports import MIME, FormatError, render
+    fmt = request.payload.get('format')
+    content = request.payload.get('content')
+    plain = request.payload.get('plain', False)
+    if (not isinstance(fmt, str) or fmt not in MIME or not isinstance(content, str)
+            or not isinstance(plain, bool) or set(request.payload) - {'format', 'content', 'plain'}):
+        return JsonResponse({'error': '请选择文件格式，并填写要导出的正文。'}, status=400)
+    try:
+        if fmt == 'XLSX':
+            from .office.spreadsheet import pasted_table
+            content = pasted_table(content)
+        data, _ = render(fmt, content, plain=plain)
+    except FormatError as error:
+        return JsonResponse({'error': str(error)}, status=400)
+    return attachment_response(data, '圆桌导出.' + fmt.lower(), MIME[fmt])
+
+
+@api('GET')
+def artifact_export(request, artifact_id, fmt):
+    from .office.exports import MIME, FormatError, download_data
+    from .bundles import BundleError
+    artifact = owned_artifact(request.user, artifact_id)
+    fmt = fmt.upper()
+    if not artifact or fmt not in MIME:
+        return JsonResponse({'error': '成果不存在。'}, status=404)
+    try:
+        name, data = download_data(artifact, fmt)
+    except (BundleError, FormatError):
+        return JsonResponse({'error': '没有可下载的对应版本或文件校验失败。'}, status=409)
+    return attachment_response(data, name, MIME[fmt])
+
+
 @api('GET')
 def download(request, artifact_id):
     artifact = owned_artifact(request.user, artifact_id)
@@ -239,10 +287,12 @@ def download(request, artifact_id):
     if artifact.kind == Artifact.Kind.BUNDLE:
         from .artifact_bundles import artifact_bundle
         from .bundles import BundleError, zip_bundle
+        from .office.exports import FormatError, exported_files, download_data
         try:
             bundle = artifact_bundle(artifact)
-            return attachment_response(zip_bundle(bundle), artifact.name, 'application/zip')
-        except (ProviderError, BundleError):
+            native = [download_data(artifact, e['format']) for e in exported_files(artifact)]
+            return attachment_response(zip_bundle(bundle, native=native), artifact.name, 'application/zip')
+        except (ProviderError, BundleError, FormatError):
             return JsonResponse({'error': '文件成果格式无效，无法安全下载，请重新生成。'}, status=409)
     from .published_reports import artifact_report
     return attachment_response(artifact_report(artifact), artifact.name)

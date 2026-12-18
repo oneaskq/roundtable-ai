@@ -395,6 +395,35 @@
 .source-preview-tools button, .source-correction-actions button { min-height: 40px; }
 .source-preview-tools .button { font-size: 13px; padding-inline: 13px; }
 .source-preview > h3 { overflow-wrap: anywhere; }
+.source-slide-notes { margin-top: 12px; font-size: 13px; line-height: 1.6; }
+.source-slide-notes summary { cursor: pointer; font-weight: 600; padding: 9px 0; }
+.source-slide-notes ul { max-height: min(23dvh, 190px); overflow: auto; scrollbar-width: thin; margin: 0; padding: 0; }
+.source-slide-notes li {
+  display: grid;
+  grid-template-columns: 62px minmax(0, 1fr);
+  align-items: baseline;
+  gap: 8px;
+  border-top: 1px solid var(--line);
+  overflow-wrap: anywhere;
+  color: var(--ink-secondary);
+}
+.source-slide-notes li > span { padding: 8px 0; }
+.source-slide-notes button, .source-slide-notes strong {
+  padding: 10px 0;
+  background: transparent;
+  color: var(--ink);
+  border: 0;
+  font: inherit;
+  font-weight: 600;
+  text-align: left;
+}
+.source-slide-notes button { text-decoration: underline; text-underline-offset: 3px; }
+.source-notes-export { margin: 10px 0 14px; }
+.source-notes-export .button { padding: 9px 13px; min-height: 42px; font-size: 13px; text-decoration: none; border: 1px solid var(--line); }
+.source-notes-export p { margin: 5px 0 0; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.source-notes-export [role=status] { color: var(--ink); }
+.source-slide { color: var(--ink); }
+.source-slide:focus { background: var(--surface-active); outline: 2px solid var(--ink-secondary); }
 #source-correction-form { display: grid; gap: 6px; margin-top: 14px; }
 #source-correction-form label { margin: 0; }
 #source-correction { resize: vertical; width: 100%; min-height: 110px; height: min(32dvh,260px); font-size: 16px; line-height: 1.65; }

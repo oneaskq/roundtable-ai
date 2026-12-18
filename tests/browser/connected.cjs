@@ -126,7 +126,13 @@ async function session(t,{guest=false,nativeOCR=false,expectStaleAnswer=false}={
     }
     if (expected) assert.equal((await stats()).calls.length, expected);
   };
-  return {page,stats,checkpoint};
+  const presentation = async slides => Buffer.from((await django.call({op:"presentation",slides})).file, "base64");
+  const officeOriginals = async (shares=false) => {
+    const {id, ...originals} = await django.call({op:"office_originals", shares});
+    for (const input of Object.values(originals)) input.buffer = Buffer.from(input.buffer,"base64");
+    return originals;
+  };
+  return {page,stats,checkpoint,presentation,officeOriginals};
 }
 
 test("real session: math: one local renderer, intact LaTeX on copy, selection and reload",async t=>{
@@ -2153,6 +2159,262 @@ test("real session: paste and drop use the same materials, preserve text and nev
   assert.match(writes[1],/conversations\/[^/]+\/sources$/);
 });
 
+test("real session: source code uploads show line-specific checks and remain plain text", async t => {
+  const {page,checkpoint,stats} = await session(t);
+  const by = selector => page.locator(selector);
+  await by("#sources-open").click();
+  const files = [
+    {name:"grade.py",mimeType:"text/plain",buffer:Buffer.from("value=75\nprint(vlaue)")},
+    {name:"demo.html",mimeType:"text/html",buffer:Buffer.from('<div id="injected-demo">示例</div>')},
+  ];
+  const [picker] = await Promise.all([page.waitForEvent("filechooser"),by("#source-upload").click()]);
+  await picker.setFiles(files);
+  await checkpoint('.source-row [data-format=HTML]');
+  await by(".source-name").filter({hasText:"grade.py"}).click();
+  await checkpoint("#source-preview-meta:has-text('Pyflakes')");
+  assert.match(await by("#source-preview-meta").innerText(), /第 2 行.*vlaue.*未运行/);
+  await by("#source-preview-back").click();
+  await by(".source-name").filter({hasText:"demo.html"}).click();
+  await checkpoint("#source-preview-meta:has-text('HTML')");
+  assert.equal(await by("#injected-demo").count(),0);
+  assert.equal(await by("#source-preview-content").textContent(),files[1].buffer.toString());
+  assert.deepEqual((await stats()).calls, []);
+});
+
+test("real session: Office downloads turn pasted tables and single answers into files without extra requests to models", async t => {
+  const {page,checkpoint,stats} = await session(t);
+  const by = selector => page.locator(selector);
+  await page.setViewportSize({width:360,height:760});
+  await by("#sources-open").click();
+  await by("#source-paste-toggle").click();
+  const table = "| 学号 | 得分 |\n| --- | --- |\n| 0001 | 90 |";
+  await by("#source-paste-text").fill(table);
+  await by("#source-paste-export").click();
+  const download = async fmt => {
+    await by("#dialog-fields select").selectOption(fmt);
+    assert.ok(await by("#form-dialog").evaluate(el => el.scrollWidth <= el.clientWidth+1));
+    const [result] = await Promise.all([page.waitForEvent("download"),by("#dialog-submit").click()]);
+    assert.equal(result.suggestedFilename(),"圆桌导出."+fmt.toLowerCase());
+    const data = fs.readFileSync(await result.path());
+    assert.equal(data.subarray(0,2).toString("ascii"),fmt === "PDF" ? "%P" : "PK");
+    await by("#form-dialog").waitFor({state:"hidden"});
+  };
+  assert.equal(await by("#dialog-fields textarea").inputValue(),table);
+  await download("XLSX");
+  assert.equal(await by("#source-paste-text").inputValue(),table);
+  assert.equal(await by(".source-row").count(),0);
+  assert.deepEqual((await stats()).calls, []);
+  await by("#sources-close").click();
+  await by("#message-input").fill("@Kimi "+require("../fixtures/answer_charts.json").schedule.request);
+  await by("#send-message").click();
+  await by("#ai-consent-confirm").click();
+  await checkpoint(".office-export",1);
+  await by(".office-export").first().click();
+  assert.match(await by("#dialog-fields textarea").inputValue(), /14:00/);
+  await by("#dialog-fields textarea").fill("# 本周复习计划\n\n14:00 复习英语。");
+  await download("DOCX");
+  assert.equal((await stats()).calls.length,1);
+});
+
+test("real session: single writer exports a Word file for exactly one authorized call", async t => {
+  const {page,checkpoint,stats} = await session(t);
+  const by = selector => page.locator(selector);
+  await by("#team-picker > summary").click();
+  for (const index of [2,1]) await by("#participant-options label").nth(index).click();
+  await by("#team-picker > summary").click();
+  assert.equal(await by("#participant-options input:checked").count(),1);
+  await by("#message-input").fill("请根据图书馆问卷，制作一份 Word 报告。");
+  await by("#send-message").click();
+  await checkpoint("#ai-consent-confirm");
+  assert.match(await by("#ai-consent-text").innerText(), /DOCX.*单模型制作.*1 次.*不含其他模型复核/);
+  assert.deepEqual((await stats()).calls, []);
+  await by("#ai-consent-confirm").click();
+  await checkpoint('#messages .native-file[href$="/docx"]',1);
+  assert.equal(await by("#messages .native-file").count(),1);
+  assert.match(await by("#messages").innerText(), /单模型制作，未做交叉复核/);
+  assert.match(await by("#messages .native-checks summary").innerText(), /单模型制作，未做交叉复核/);
+  const result = await stats();
+  assert.equal(result.runs[0].max_calls,1);
+  assert.equal(result.calls[0].step,"synthesizer");
+  const prior = await by('#messages .native-file[href$="/docx"]').getAttribute("href");
+  await by("#message-input").fill("把标题改成图书馆调研小结");
+  await by("#send-message").click();
+  await checkpoint("#ai-consent-confirm",1);
+  assert.match(await by("#ai-consent-text").innerText(), /沿用第 1 版.*DOCX.*单模型制作/);
+  await by("#ai-consent-confirm").click();
+  await checkpoint('#messages .native-file:has-text("图书馆调研小结.docx")',2);
+  assert.equal(await by('#messages .native-file[href$="/docx"]').count(),2);
+  assert.equal(await by('#messages .native-file[href="'+prior+'"]').count(),1);
+});
+
+test("real session: Office documents and PDF from approved drafts download separately after reload", async t => {
+  const {page,checkpoint,stats} = await session(t);
+  const by = s => page.locator(s);
+  await page.setViewportSize({width:390,height:844});
+  await by("#message-input").fill("请根据图书馆问卷，生成四页 PPT、Word、Excel 和 PDF。80 份问卷中 60 人支持，请复算百分比。");
+  await by("#send-message").click();
+  await checkpoint("#ai-consent-confirm");
+  assert.match(await by("#ai-consent-text").innerText(), /PPTX、DOCX、XLSX、PDF/);
+  assert.match(await by("#ai-consent-text").innerText(), /含封面共 4 页/);
+  assert.deepEqual((await stats()).calls, []);
+  await by("#ai-consent-confirm").click();
+  await checkpoint("#messages .native-file");
+  assert.equal(await by("#messages .native-file").count(), 4);
+  const first = await stats();
+  assert.equal(first.runs[0].status,"completed");
+  assert.equal(first.calls.length,7);
+  assert.deepEqual(first.calls.slice(-2).map(c => c.step), ["repair","recheck"]);
+  await page.reload();
+  await checkpoint("#messages .native-file");
+  assert.equal(await by("#messages .native-file").count(), 4);
+  const review = by("#messages .native-checks summary");
+  assert.match(await review.innerText(), /DeepSeek 起草，Kimi 复核.*已返修 1 次/);
+  await review.click();
+  const record = await by("#messages .native-checks").innerText();
+  assert.match(record, /第 3 页.*75%.*80%/);
+  for (const detail of ["SlideAudit", "Word", "openpyxl", "PDFium", "含封面共 4 页", "复算 2 项占比"]) {
+    assert.ok(record.includes(detail),detail);
+  }
+  await review.click();
+  for (const fmt of ["pptx","docx","xlsx","pdf"]) {
+    const link = by('#messages .native-file[href$="/'+fmt+'"]');
+    await link.scrollIntoViewIfNeeded();
+    const [download] = await Promise.all([page.waitForEvent("download"), link.click()]);
+    assert.ok(download.suggestedFilename().endsWith("."+fmt));
+    const raw = fs.readFileSync(await download.path());
+    assert.equal(raw.subarray(0,2).toString("ascii"), fmt === "pdf" ? "%P" : "PK");
+  }
+  assert.equal((await stats()).calls.length,first.calls.length);
+  await page.setViewportSize({width:320,height:720});
+  assert.ok(await by("#messages .native-downloads").evaluate(n => n.scrollWidth <= n.clientWidth+1));
+  await by("#conversation-menu > summary").click();
+  await by("#artifacts-toggle").click();
+  await checkpoint("#artifacts-list .native-file");
+  assert.equal(await by("#artifacts-list .native-file").count(), 4);
+});
+
+test("real session: Office Excel share correction is opt-in and checked on reopening", async t => {
+  const {page,checkpoint,stats,officeOriginals} = await session(t);
+  const by = selector => page.locator(selector);
+  await page.setViewportSize({width:360,height:760});
+  const {xlsx} = await officeOriginals(true);
+  await by("#sources-open").click();
+  async function open(input) {
+    const [picker] = await Promise.all([page.waitForEvent("filechooser"),by("#source-upload").click()]);
+    await picker.setFiles(input);
+    await by(".source-name").filter({hasText:input.name}).click();
+    await checkpoint("#source-copy-open");
+    await by("#source-copy-open").click();
+  }
+  await open(xlsx);
+  assert.match(await by("#source-preview-meta").innerText(),/C2。按表内合计复算，60 ÷ 80 为 75%/);
+  assert.equal(await by("#source-copy-cell").inputValue(),"");
+  assert.match(await by(".copy-share").innerText(),/80% → 75%/);
+  await by(".copy-share").click();
+  assert.equal(await by("#source-copy-sheet").inputValue(),"数据");
+  assert.equal(await by("#source-copy-cell").inputValue(),"C2");
+  assert.equal(await by("#source-copy-after").inputValue(),"75%");
+  const [picker] = await Promise.all([page.waitForEvent("filechooser"),by("#source-copy-download").click()]);
+  const [result] = await Promise.all([page.waitForEvent("download"),picker.setFiles(xlsx)]);
+  assert.match(await by("#source-preview-content").textContent(),/C2 0.8（显示为 80%）/);
+  await by("#source-preview-back").click();
+  await open({...xlsx,name:result.suggestedFilename(),buffer:fs.readFileSync(await result.path())});
+  assert.match(await by("#source-preview-content").textContent(),/C2 0.75（显示为 75%）/);
+  assert.doesNotMatch(await by("#source-preview-meta").innerText(),/按表内合计复算/);
+  assert.equal(await by(".copy-share").count(),0);
+  assert.deepEqual((await stats()).calls, []);
+});
+
+test("real session: Office copies require the original and explicit edits without AI", async t => {
+  const {page,checkpoint,stats,officeOriginals} = await session(t,{nativeOCR:true});
+  const by = selector => page.locator(selector);
+  await page.setViewportSize({width:360,height:760});
+  const originals = await officeOriginals();
+  await by("#sources-open").click();
+  for (const [ext,input] of Object.entries(originals)) {
+    const [upload] = await Promise.all([page.waitForEvent("filechooser"),by("#source-upload").click()]);
+    await upload.setFiles(input);
+    await checkpoint('.source-row [data-format="'+ext.toUpperCase()+'"]');
+    await by(".source-name").filter({hasText:input.name}).click();
+    await checkpoint("#source-copy-open");
+    await by("#source-copy-open").click();
+    const originalText = await by("#source-preview-content").textContent();
+    if (ext === "pptx") {
+      assert.equal(await by("#source-copy-slide").inputValue(),"2");
+      assert.match(await by("#source-copy-before").inputValue(), /80%/);
+      assert.match(await by("#source-copy-after").inputValue(), /75%/);
+    } else if (ext === "docx") {
+      await by("#source-copy-before").fill("仍需核实");
+      await by("#source-copy-after").fill("已核实");
+    } else if (ext === "xlsx") {
+      assert.equal(await by("#source-copy-sheet option").count(),1);
+      assert.doesNotMatch(originalText, /不公开/);
+      await by("#source-copy-cell").fill("B2");
+      await by("#source-copy-after").fill("已确认");
+    } else await by("#source-copy-pages").fill("2,1");
+    assert.ok(await by(".edit-copy-fields").evaluate(el => el.scrollWidth <= el.clientWidth+1));
+    const [picker] = await Promise.all([page.waitForEvent("filechooser"), by("#source-copy-download").click()]);
+    const [download] = await Promise.all([page.waitForEvent("download"),picker.setFiles(input)]);
+    assert.equal(download.suggestedFilename(),"图书馆调查-修改副本."+ext);
+    const copy = fs.readFileSync(await download.path());
+    assert.equal(copy.subarray(0,2).toString("ascii"),ext === "pdf" ? "%P" : "PK");
+    assert.ok(!copy.equals(input.buffer));
+    assert.equal(await by("#source-preview-content").textContent(), originalText);
+    if (["pdf","docx"].includes(ext)) {
+      await by("#source-reflow").click();
+      assert.match(await by("#dialog-fields").innerText(), /不保留原版式/);
+      assert.equal(await by("#dialog-fields select").inputValue(),ext.toUpperCase());
+      assert.equal(await by("#dialog-fields select option").count(),2);
+      assert.equal(await by("#dialog-fields textarea").inputValue(),originalText.replace(/\r\n?/g,"\n"));
+      await by("#dialog-fields textarea").fill("已核对的问卷\n\n60 人支持，占 75%。");
+      const target = ext === "pdf" ? "docx" : "pdf";
+      await by("#dialog-fields select").selectOption(target.toUpperCase());
+      const [result] = await Promise.all([page.waitForEvent("download"), by("#dialog-submit").click()]);
+      assert.equal(result.suggestedFilename(),"圆桌文字重排."+target);
+      const bytes = fs.readFileSync(await result.path());
+      assert.equal(bytes.subarray(0,2).toString("ascii"),target === "pdf" ? "%P" : "PK");
+      await by("#form-dialog").waitFor({state:"hidden"});
+      assert.equal(await by("#source-preview-content").textContent(),originalText);
+      assert.ok(await by("#sources-dialog").isVisible());
+      await by("#source-reflow").click();
+      assert.equal(await by("#dialog-fields textarea").inputValue(),originalText.replace(/\r\n?/g,"\n"));
+      await by("#dialog-cancel").click();
+    }
+    await by("#source-preview-back").click();
+  }
+  assert.equal(await by(".source-row").count(),4);
+  assert.deepEqual((await stats()).calls, []);
+  assert.deepEqual((await stats()).runs, []);
+});
+
+test("real session: PPTX page notes survive reload and disclose omitted hints without starting AI", async t => {
+  const {page,checkpoint,stats,presentation} = await session(t);
+  const by = selector => page.locator(selector);
+  const buffer = await presentation(["销售简报", ...Array(21).fill("")]);
+  await by("#sources-open").click();
+  await by("#source-file").setInputFiles({name:"销售简报.pptx",buffer,
+    mimeType:"application/vnd.openxmlformats-officedocument.presentationml.presentation"});
+  await checkpoint(".source-row [data-format=PPTX]");
+  await by("#sources-done").click();
+  await checkpoint("#material-presentation");
+  await page.setViewportSize({width:320,height:640});
+  await page.reload();
+  await checkpoint("#material-presentation");
+  await by(".source-chip").click();
+  await checkpoint(".source-slide-notes");
+  assert.match(await by("#source-preview-meta").innerText(), /22 页.*未渲染/);
+  assert.match(await by(".source-slide-notes summary").innerText(), /20 \/ 21 条/);
+  assert.equal(await by(".source-slide-notes li").count(),20);
+  assert.ok((await by("#source-preview-content").textContent()).endsWith("【第 22 页】"));
+  await by(".source-slide-notes button").last().click();
+  assert.equal(await page.evaluate(() => document.activeElement.textContent), "【第 21 页】");
+  await by("#sources-done").click();
+  await by("#material-presentation").click();
+  assert.match(await by("#message-input").inputValue(), /逐页检查/);
+  assert.deepEqual((await stats()).runs, []);
+  assert.deepEqual((await stats()).calls, []);
+});
+
 test("real session: a narrow attachment draft offers editable prompts and a complete selection before sending",async t=>{
   const {page,checkpoint,stats} = await session(t);
   await page.setViewportSize({width:320,height:650});
@@ -2369,20 +2631,22 @@ test("real session: a relative change follows the writer and uses only permitted
     [["14:00",210,1,false],["14:30",210,3,false],[undefined,undefined,1,true]]);
 });
 
-test("real session: a short PDF request explains the alternative without making a call or changing the draft",async t=>{
+test("real session: a short PDF request confirms native delivery without making a call or changing the draft",async t=>{
   const {page,checkpoint,stats}=await session(t);
   const input=page.locator("#message-input");
   const text="来份 PDF 吧";
   await input.fill(text);
   await page.locator("#send-message").click();
-  await checkpoint("#ai-consent-confirm:has-text('改用')");
-  assert.match(await page.locator("#ai-consent-text").innerText(),/无法生成 PDF/);
+  await checkpoint("#ai-consent-confirm");
+  assert.match(await page.locator("#ai-consent-text").innerText(),/将制作 PDF 新文件.*回读文件/);
+  assert.doesNotMatch(await page.locator("#ai-consent-confirm").innerText(),/改用/);
+  assert.deepEqual((await stats()).calls,[]);
   await page.locator("#ai-consent-cancel").click();
   assert.equal(await input.inputValue(),text);
   await input.fill("请生成 PDF，算了，文字就行，不用做文件");
   await page.locator("#send-message").click();
   await checkpoint("#ai-consent-confirm");
-  assert.doesNotMatch(await page.locator("#ai-consent-text").innerText(),/无法生成|可下载的文件/);
+  assert.doesNotMatch(await page.locator("#ai-consent-text").innerText(),/无法生成|可下载的文件|将制作 PDF/);
   assert.equal((await stats()).calls.length,0);
 });
 

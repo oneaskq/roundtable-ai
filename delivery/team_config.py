@@ -172,7 +172,7 @@ def team_summary(connections=None, *, verified_fingerprints=None, key_source='se
         if decision_ready:
             decision_hint = ''
         elif quick_ready and ready_count == 1:
-            decision_hint = '已有 1 个模型可用。可用 Low 快速回答，选择至少 2 个模型后可讨论。'
+            decision_hint = '已有 1 个模型可用。可用 Low 快速回答或制作文件，选择至少 2 个模型后可讨论。'
         elif quick_ready:
             decision_hint = '部分模型未就绪，可选择其余已通过测试的模型。'
         elif personal:
@@ -184,6 +184,7 @@ def team_summary(connections=None, *, verified_fingerprints=None, key_source='se
             f'快速回答只调用 1 次，文字讨论最多 {DECISION_MAX_CALLS} 次，'
             f'文件任务最多 {ADAPTIVE_MODE_MAX_CALLS["files"]} 次。'))
         return {'configured': configured, 'decision_ready': decision_ready, 'quick_ready': quick_ready,
+                'solo_files': True,
                 'key_source': key_source,
                 'members': members, 'default_member_ids': [m['id'] for m in members if m['ready']][:3],
                 'ready_connections': ready_count, 'decision_hint': decision_hint,

@@ -16,7 +16,7 @@ if errorlevel 1 goto failed
 :ready
 ".venv314\Scripts\python.exe" -c "import sys, ssl; v=tuple(map(int, ssl.OPENSSL_VERSION.split()[1].split('.'))); sys.exit(not (sys.version_info[:2] == (3, 14) and sys.version_info[:3] >= (3, 14, 10) and (3, 5, 9) <= v < (3, 6)))" >nul 2>nul
 if errorlevel 1 goto runtime_missing
-".venv314\Scripts\python.exe" -c "import django, cryptography, pyotp" >nul 2>nul
+".venv314\Scripts\python.exe" -I operations\locked_dependencies.py >nul 2>nul
 if not errorlevel 1 goto launch
 ".venv314\Scripts\python.exe" -m ensurepip --upgrade
 if errorlevel 1 goto failed

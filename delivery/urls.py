@@ -6,6 +6,7 @@ from . import model_settings_views
 
 urlpatterns = [
     path('delivery-format', views.delivery_format),
+    path('office/export', views.office_export),
     path('capabilities', views.capabilities),
     path('capabilities/', views.capabilities),
     path('model-settings', model_settings_views.model_settings),
@@ -27,6 +28,7 @@ urlpatterns = [
     path('artifacts/<uuid:artifact_id>/download', views.download),
     path('artifacts/<uuid:artifact_id>/detail', views.artifact_detail),
     path('artifacts/<uuid:artifact_id>/files/<int:index>', views.artifact_file),
+    path('artifacts/<uuid:artifact_id>/exports/<str:fmt>', views.artifact_export),
     path('conversations/<uuid:conversation_id>/artifacts', views.conversation_artifacts),
     path('conversations/<uuid:conversation_id>/respond', views.respond),
     path('conversations/<uuid:conversation_id>/submissions/<uuid:request_id>', team_views.submission_receipt),

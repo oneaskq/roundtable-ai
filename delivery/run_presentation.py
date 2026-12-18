@@ -325,6 +325,13 @@ def _mark_analysis_updates(discussion, state):
             item['later_user_notes'] = later
 
 
+def _public_order(item):
+    # Legacy rows have timestamps only. For new rows, use the same public
+    # order for the conversation and for references to user corrections.
+    order = item['order']
+    return order is not None, order if order is not None else item['created_at']
+
+
 def _user_turns(run):
     origins = run.decision_state.get('_forwarded_from', {})
     return [
@@ -483,8 +490,7 @@ def _member_turns(run, steps, discussion, goal, user_notes):
             **({'sendable_text': draft} if draft else {})})
     # Historical steps can share a timestamp. Their stored position already
     # supplies the tie-breaker, whereas sorting UUIDs can put a reply first.
-    discussion.sort(key=lambda item: (item['order'] is not None,
-        item['order'] if item['order'] is not None else item['created_at']))
+    discussion.sort(key=_public_order)
     if run.workflow == 'decision_v1':
         _mark_analysis_updates(discussion, run.decision_state)
         for item in discussion:
@@ -534,6 +540,7 @@ def _reply_question(decision, discussion, latest):
 def _timeline(run, steps, decision):
     from .report_followups import split_report_quote
     discussion = _user_turns(run)
+    discussion.sort(key=_public_order)
     goal = split_report_quote(run.task.goal)[2] if run.workflow == 'decision_v1' else ''
     user_notes = [(item, split_report_quote(item['content'])[2]) for item in discussion]
     final_draft, updated_replies = _member_turns(run, steps, discussion, goal, user_notes)

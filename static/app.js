@@ -87,13 +87,15 @@ async function api(path, options = {}) {
   const multipart = options.body instanceof FormData;
   const response = await fetch(path, {
     credentials: "same-origin", method,
-    headers: { Accept: "application/json", ...(method !== "GET" ? { ...(!multipart ? { "Content-Type": "application/json" } : {}), "X-CSRFToken": csrfToken() } : {}) },
+    headers: { Accept: options.binary ? options.binary + ", application/json" : "application/json", ...(method !== "GET" ? { ...(!multipart ? { "Content-Type": "application/json" } : {}), "X-CSRFToken": csrfToken() } : {}) },
     ...(options.body !== undefined ? { body: multipart ? options.body : JSON.stringify(options.body) } : {}),
     ...(options.signal ? { signal: options.signal } : {}),
     ...(options.keepalive ? { keepalive: true } : {}),
   });
   let data = {};
-  if (response.status !== 204) {
+  if (options.binary && response.ok) {
+    data = await response.blob();
+  } else if (response.status !== 204) {
     try { data = await response.json(); } catch (cause) {
       if (cause.name === "AbortError") throw cause;
       const error = new Error(nonJsonError(response.status, options.body)); error.status = response.status; throw error;
@@ -490,9 +492,9 @@ function setAuthMode(mode) {
   }[mode];
   $("#auth-description").textContent = {
     login: state.registrationMode === "closed" ? "继续你的想法与项目。当前未开放自助注册，如需账号请联系管理员。" :
-      openTrial ? "让不同的 AI 互相核对，帮你发现盲点。\n注册后不限次数，无需个人密钥。" : "继续你的想法与项目。",
+      openTrial ? "写好初稿，再请多个 AI 检查错漏。\n注册后不限次数，无需个人密钥。" : "继续你的想法与项目。",
     register: state.registrationMode === "invite" ? "输入管理员提供的邀请码，创建你的圆桌账号。" :
-      openTrial ? "把问题交给几个模型，看看建议会在哪些条件下改变。" : "创建属于你的圆桌空间。",
+      openTrial ? "用圆桌写作、整理数据、写代码，也能请多个 AI 交叉检查。" : "创建属于你的圆桌空间。",
     recover: state.recoveryScope === "this_computer" ? "输入账号邮箱，并在这台电脑上打开收到的链接。" : "输入账号邮箱，我们会发送恢复链接。",
     reset: "设置新密码后，请重新登录。",
   }[mode];
@@ -700,12 +702,19 @@ function selectedMembers() {
 function effectiveDiscussionMode(count, preference = state.discussionMode || "auto") {
   return count === 1 && ["roundtable", "deep"].includes(preference) ? "auto" : preference;
 }
+function minimumModels(mode) {
+  if (mode === "files" && state.capabilities?.team?.solo_files && !state.conversation?.acceptance_cases?.length) return 1;
+  return mode && mode !== "text" ? 2 : 1;
+}
+function soloFiles(mode = state.deliveryMode) {
+  return mode === "files" && minimumModels(mode) === 1 && selectedMembers().length === 1;
+}
 function selectedTeamReady(mode = state.deliveryMode) {
-  return Boolean(state.capabilities?.team?.revision) && selectedMembers().length >= (mode && mode !== "text" ? 2 : 1);
+  return Boolean(state.capabilities?.team?.revision) && selectedMembers().length >= minimumModels(mode);
 }
 function needsModelSetup(mode = state.deliveryMode) {
   const team = state.capabilities?.team;
-  return !team?.revision || (team.members || []).filter(member => member.ready).length < (mode && mode !== "text" ? 2 : 1);
+  return !team?.revision || (team.members || []).filter(member => member.ready).length < minimumModels(mode);
 }
 function teamSetupHint(mode = state.deliveryMode) {
   const team = state.capabilities?.team;
@@ -871,6 +880,7 @@ function modelIdentity() {
     ...(cases.length ? [state.conversation?.id, currentTask()?.id || null, currentTask()?.goal || ""] : [])]) : "";
 }
 function deliveryLimit(mode = state.deliveryMode) {
+  if (soloFiles(mode)) return 1;
   if (mode === "text") {
     const configured = state.capabilities?.team?.decision_max_calls;
     return Number.isInteger(configured) && configured > 0 ? configured : 14;
@@ -938,7 +948,8 @@ function renderModelControls(trigger) {
   const previewMode = textRound ? "text" : "files";
   const available = chatAvailable(previewMode);
   if (state.pendingConsent && (state.pendingConsent !== modelIdentity() || running || !chatAvailable())) closeAiConsent();
-  const sourcesBusy = Boolean(sourcesUI?.getState().busy);
+  const sourceState = sourcesUI?.getState();
+  const sourcesBusy = Boolean(sourceState?.busy);
   // Consecutive edits to a nonempty draft need no roster or history
   // updates. Every other render (including poll, picker, source and
   // conversation changes) invalidates this shortcut. Never cache text.
@@ -968,7 +979,11 @@ function renderModelControls(trigger) {
   if ($("#starter-prompts").hidden && $("#prompt-menu")?.open) $("#prompt-menu").open = false;
   if (!$("#chat-empty").hidden) {
     const count = state.conversation?.included_sources_count || 0;
-    $("#opening-title").textContent = count ? (count > 1 ? "想用这些材料做什么？" : "想用这份材料做什么？") : "今天想聊什么？";
+    const slides = count && sourceState?.revision === state.conversation.sources_revision &&
+      sourceState?.sources?.some(source => source.included && source.metadata?.format === "pptx");
+    $("#material-summary").hidden = Boolean(slides);
+    $("#material-presentation").hidden = !slides;
+    $("#opening-title").textContent = count ? (count > 1 ? "想用这些材料做什么？" : "想用这份材料做什么？") : "今天想完成什么？";
     $("#material-compare").hidden = count < 2;
     $("#material-prompts").hidden = !count || Boolean($("#message-input").value || $("#message-input").disabled || state.activeSave || sourcesBusy);
   } else $("#material-prompts").hidden = true;
@@ -999,12 +1014,12 @@ function renderModelControls(trigger) {
     ? Boolean(run.decision?.pause_memory || run.decision?.round_sources_only) : pauseRoundMemory();
   renderClarificationPrompt(clarifying, run);
   $("#message-input").placeholder = budgetWait ? "需要时，可更新你的回答…" : clarifying ? "写下你的回答…" :
-    window.matchMedia("(max-width:360px)").matches ? "问问圆桌" : "有问题，尽管问";
+    window.matchMedia("(max-width:360px)").matches ? "问问圆桌" : "提问、写作或检查初稿";
   $("#connection-summary").textContent = state.capabilityError || team?.notice || (team ? "团队仍需完成模型连接与验收。" : "正在读取团队状态。");
   $("#availability-text").textContent = budgetWait ? "回答已保存，额度恢复后可以继续。" : clarifying ? "回答或跳过后，会按本轮已确认的额度继续。" : running ? "后台处理本轮任务 · 停止后可继续发送" : state.capabilityError || (available ? (hasTeamConsent() ? `本轮最多 ${deliveryLimit()} 次模型调用` : "发送前确认参与成员和调用额度") : team?.configured ? "模型待验收 · 可先保存需求" : team ? "AI 未配置 · 可先保存需求" : "读取团队状态中…");
   if (!running && !clarifying && team && !selectedTeamReady(previewMode)) {
     $("#availability-text").textContent = teamSetupHint(previewMode) + " 可先保存问题。";
-    $("#message-input").placeholder = "写下想讨论的问题，可先保存";
+    $("#message-input").placeholder = "写下问题或任务，可先保存";
   }
   const actionLabel = budgetWait ? "更新回答并继续" : clarifying ? "回答后继续" : running ? "协作中" : task?.status === "paused" ? "保存补充" : available ? "发送前确认" : "保存问题";
   $("#send-message").setAttribute("aria-label", actionLabel); $("#send-message").title = actionLabel;
@@ -1473,6 +1488,7 @@ async function requestReply(reusePending = false, acceptedGoal = null, choice = 
     expected_task: task.id, expected_task_updated_at: task.updated_at, expected_sources: state.conversation.sources_revision,
     delivery_mode: state.deliveryMode === "files" ? "files" : "text", workflow: state.deliveryMode === "text" ? "decision_v1" : "adaptive",
     expected_max_calls: choice?.audience === "member" ? 1 : deliveryLimit(),
+    ...(soloFiles() ? {solo_files:true} : {}),
     ...(choice ? {round_audience: choice.recentIds ? "recent_member" : choice.audience} : {}),
     ...(choice?.recentIds ? {recent_message_ids:choice.recentIds, pause_memory:true, round_sources_only:true} : {}),
     ...(choice?.mode ? {discussion_mode: choice.mode} : {}),
@@ -1615,6 +1631,7 @@ function messageIcon(kind) {
   path.setAttribute("d", ({
     copy: "M8 8h10a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2Zm8-3H5a2 2 0 0 0-2 2v10",
     copied: "M5 12.5 10 17.5 20 6.5",
+    download: "M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4",
     repeat: "M3.5 10A8.5 8.5 0 0 1 18 6l2 2m0-5v5h-5M20.5 14A8.5 8.5 0 0 1 6 18l-2-2m0 5v-5h5",
     quote: "M10 6 4 12l6 6M4 12h9a7 7 0 0 1 7 7",
     search: "M17.5 10a7.5 7.5 0 1 1-15 0a7.5 7.5 0 1 1 15 0Zm-2 5.5L21 21",
@@ -1737,15 +1754,75 @@ function chatMessage({message, report, sendable, chart, scheduleWarning, numberW
   const actions = message.role === "assistant" ?
     journal.controls(message,{source:message.content,content,report:Boolean(report)}) : null;
   return el("article", {class: `message ${["user", "assistant", "system"].includes(message.role) ? message.role : "system"}`, dataset: report ? {message: message.id, reportId: report.id} : {message: message.id}}, [content,
-    el("div", {class: "message-footer"}, [copy, quote, review, actions, edit, message.edited_from ? el("span", {class: "message-meta", text: "已编辑"}) : null,
+    el("div", {class: "message-footer"}, [copy, quote, review, message.role === "assistant" ? fileExportButton(message.content) : null, actions, edit, message.edited_from ? el("span", {class: "message-meta", text: "已编辑"}) : null,
       el("time", {class: "message-meta", datetime: message.created_at || "", text: dateText(message.created_at)})])]);
 }
 
+function nativeChecks(bundle, items) {
+  const record = bundle.file_review || {};
+  const {writer, reviewer} = record;
+  const label = m => providerName(m.provider) + " · " + m.model;
+  const same = writer && reviewer && writer.provider === reviewer.provider && writer.model === reviewer.model;
+  const about = !writer ? "文件检查记录" : !reviewer ? "单模型制作，未做交叉复核" :
+    same ? "同一模型起草与复核" : providerName(writer.provider) + " 起草，" + providerName(reviewer.provider) + " 复核";
+  const reasons = Array.isArray(record.reasons) ? record.reasons : [];
+  return el("details", {class:"native-checks"}, [
+    el("summary", {text: about + (record.revised ? " · 已返修 1 次" : "")}),
+    writer ? el("p", {text: "制作模型　" + label(writer)}) : null,
+    reviewer ? el("p", {text: "复核模型　" + label(reviewer)}) : null,
+    record.revised ? el("h4", {text: "初稿问题"}) : null,
+    ...reasons.map(text => el("p", {text})),
+    record.revised && !reasons.length ? el("p", {text:"初稿未通过，详见协作记录。"}) : null,
+    el("h4", {text:"最终文件检查"}),
+    ...items.filter(file => file.detail).map(file => el("p", {}, [
+      el("strong",{text:file.format + "　"}),file.detail])),
+    el("p", {class:"native-limit",text:(reviewer ? "模型复核的是稿件与检查记录。" : "") +
+      "回读只核对文件内容能否按稿件取回，数据来源和实际显示效果仍需确认。"}),
+  ]);
+}
+function nativeLinks(bundle) {
+  if (bundle.review_status !== "ready" || !Array.isArray(bundle.exports)) return null;
+  const items = bundle.exports.filter(file => /^(?:PPTX|DOCX|XLSX|PDF)$/.test(file.format));
+  if (!items.length) return null;
+  const links = items.map(file => {
+    const url = "/api/artifacts/" + encodeURIComponent(bundle.id) + "/exports/" + file.format.toLowerCase();
+    const link = el("a", {href:url, class:"native-file", download:file.name, "aria-label":"下载 " + file.name}, [
+      el("span", {class:"native-file-type",dataset:{format:file.format}, text:file.format}),
+      el("span", {class:"native-file-info"}, [
+        el("strong", {dir:"auto",text:file.name}),
+        el("small", {text:"第 " + bundle.revision + " 版 · " + Math.ceil(file.size/1024) + " KB"}),
+      ]),
+      el("span", {class:"native-file-save",text:"下载 ↓"}),
+    ]);
+    link.addEventListener("click", async event => {
+      if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      if (link.getAttribute("aria-busy") === "true") return;
+      link.setAttribute("aria-busy","true");
+      try {
+        const blob = await api(url, {binary:"application/octet-stream"});
+        if (!link.isConnected) return;
+        if (blob.size !== file.size || !/^(application\/pdf|application\/vnd\.openxmlformats-officedocument\.)/i.test(blob.type))
+          throw new Error("未收到完整文件，请重新下载。");
+        const objectUrl = URL.createObjectURL(blob);
+        const save = el("a", {href:objectUrl, download:file.name});
+        try { save.click(); }
+        finally { setTimeout(() => URL.revokeObjectURL(objectUrl), 30000); }
+      } catch (error) {
+        if (link.isConnected) showToast(error.message || "下载失败，请稍后重试。", true);
+      } finally { link.removeAttribute("aria-busy"); }
+    });
+    return link;
+  });
+  return el("div", {class:"native-downloads"}, [...links, nativeChecks(bundle, items)]);
+}
 function bundleMessage(bundle) {
   const label = bundle.review_status === "draft" ? "下载待复核草稿" : "下载文件成果";
+  const exports = nativeLinks(bundle);
   const link = exportLink("/api/artifacts/" + encodeURIComponent(bundle.id) + "/download",
-    label + " · 第 " + bundle.revision + " 版（ZIP）");
-  return el("div", {class: "message assistant"}, [link]);
+    exports ? "全部文件和源稿（ZIP）" : label + " · 第 " + bundle.revision + " 版（ZIP）");
+  if (exports) link.className = "native-archive";
+  return el("div", {class: "message assistant"}, [exports, link]);
 }
 
 function jumpToChatSection(node, focus) {
@@ -1916,7 +1993,7 @@ function renderChat(preserveArtifacts = false) {
   const signature = JSON.stringify([
     state.messages.map(item => [item.id, item.role, item.content, item.created_at, item.superseded_by, item.edited_from, item.has_note, item.feedback]),
     state.messageEdit?.id, task?.status,
-    bundles.map(file => [file.id, file.revision, file.review_status]),
+    bundles.map(file => [file.id, file.revision, file.review_status, file.exports]),
     runsForChat.map(run => [run.id, run.status, run.decision?.response_kind, run.decision?.result_message_id,
       run.decision?.sendable_text, run.decision?.concise_reply, run.decision?.answer_chart, run.decision?.option_comparison,
       run.decision?.schedule_warning, run.decision?.number_warning, run.decision?.question_turns_back, run.discussion]),
@@ -2150,8 +2227,15 @@ function teamChatMessage(item, run, stage = null, members = [item], answer = nul
   return el("article", { class: `team-chat-message${isUser ? " is-user" : ""}`, dataset: isUser ? {userTurn: item.id} : answer ? {message: answer.id} : {} }, [
     carried ? null : teamChatAvatar(item.provider, isUser),
     el("div", { class: "team-chat-message-body" }, [el("div", { class: "team-chat-meta" }, [el("strong", { text: name, title: metadata }), !isUser && subtitle ? el("span", {text:subtitle}) : null]), text, copy, quote, repeat, review,
+      answer && !item.draft_withheld && copy ? fileExportButton(copyText) : null,
       answer ? journal.controls(answer,{source:item.draft_withheld ? null : copyText,content:text}) : null, ...speakers.flatMap(({member}) => memberReplyActions(member, run)), status && !reassessment ? el("small", { class: "team-chat-status", text: status }) : null, reassessment]),
   ]);
+}
+function fileExportButton(text) {
+  if (!text || !window.RoundtableCopies) return null;
+  return el("button", {type:"button", class:"message-action office-export", "aria-label":"导出文件",
+    dataset:{hint:"导出文件"}, onclick:() => window.RoundtableCopies.exportText(text, {openForm, api, el})},
+    [messageIcon("download")]);
 }
 function copyButton(label, text, className = "message-action") {
   const copy = el("button", {type: "button", class: className, "aria-label": label, dataset:{hint:label}}, [messageIcon("copy")]);
@@ -2756,6 +2840,7 @@ function artifactCard(artifact, context) {
       el("div", {}, [el("h3", { text: artifact.name || "成果文件" }), el("p", { class: "artifact-meta", text: [bundle ? `版本 ${artifact.revision || 1}` : "文字文件", bundle ? draft ? "待复核草稿" : "已交付" : "", dateText(artifact.created_at)].filter(Boolean).join(" · ") })]),
       exportLink(`/api/artifacts/${encodeURIComponent(artifact.id)}/download`, bundle ? "下载 ZIP" : "下载"),
     ]),
+    bundle ? nativeLinks(artifact) : null,
     bundle && draft ? notice("这是待复核版本，尚未通过全部检查或团队核验。可以在对话中补充修改要求。") : null,
     detail,
   ]);
@@ -3118,7 +3203,7 @@ function reviewBlocked(saved, allowSetup = false) {
   if (!saved && ["draft", "waiting", "running", "paused"].includes(task?.status)) return "请先结束当前任务，或在新对话粘贴回答。";
   if (saved && window.RoundtableReview.pending(state.messages, task)?.id !== saved.id) return "问题已变化，请刷新对话。";
   if (state.conversation?.acceptance_cases?.length) return "这里已设置程序验收用例。请在新对话粘贴回答。";
-  if (needsModelSetup("files")) return allowSetup ? "" : "独立审查需要至少两个可用模型。请先在模型设置里完成配置。";
+  if (needsModelSetup("review")) return allowSetup ? "" : "独立审查需要至少两个可用模型。请先在模型设置里完成配置。";
   if (!selectedTeamReady("text")) return "请先在左上角选择模型。";
   if (!allowSetup && activeHourlyBudget()?.remaining === 0) return "额度恢复后即可审查。";
   return "";
@@ -3701,7 +3786,9 @@ function renderConsentCost() {
     ...(questionOnly ? {questionOnly:true} : recentIds ? {recentIds} : {})};
   const count = state.conversation?.included_sources_count || 0;
   const materials = count ? `和所选 ${count} 份材料的文字与出处` : "";
-  const cost = choosing ? "" : (state.deliveryMode === "files" ?
+  const native = format?.native_goal ? format.native_formats : null;
+  const cost = choosing ? "" : soloFiles() ? "单模型制作，只调用 1 次。圆桌会做文件检查，不含其他模型复核、自动返修或运行测试。" :
+    (native ? "模型核对内容，圆桌排版并回读文件。" : state.deliveryMode === "files" ?
     "本轮将制作可下载的文件，支持 Markdown、纯文本、CSV、JSON、网页和源码。" : "") + `每轮最多调用 ${deliveryLimit()} 次。`;
   $("#consent-current-label").textContent = $("#consent-current-option").textContent =
     "仅带当前问题" + (draft.hasQuote ? "（含引用）" : "") + (count ? "和所选材料" : "");
@@ -3746,7 +3833,7 @@ function renderConsentCost() {
   const selectedKey = modelsKey(selected.map(person => [person.provider, person.model]));
   const history = state.capabilities?.recent_round_usage?.find(item =>
     item.workflow === (state.deliveryMode === "text" ? "decision_v1" : "adaptive") &&
-    item.mode === (state.deliveryMode === "files" ? "files" : "text") && item.single === Boolean(member) &&
+    item.mode === (state.deliveryMode === "files" ? "files" : "text") && item.single === Boolean(member || soloFiles()) &&
     (member || (item.discussion_mode || "") === (choosing ? mode || "" : "")) &&
     modelsKey(item.models) === selectedKey);
   usage.hidden = chooseFormat || !history;
@@ -3759,14 +3846,20 @@ function renderConsentCost() {
   } else {
     usage.textContent = "";
   }
-  if (chooseFormat) {
+  if (native) {
+    const note = native.includes("XLSX") ? "Excel 按数据表导出，公式样式的输入保留为文字。" : "";
+    const revision = format.previous_revision ? "沿用第 " + format.previous_revision + " 版的格式，另存新版本。" : "";
+    const pages = format.required_slides ? "演示稿含封面共 " + format.required_slides + " 页，交付前会核对页数。" : "";
+    $("#ai-consent-text").textContent = revision + "将制作 " + native.join("、") + " 新文件。"
+      + pages + (count ? "根据材料文字重新排版，不覆盖原件。" : "") + note + cost;
+  } else if (chooseFormat) {
     const mapping = format.format_description || `可按 ${format.replacement_formats.join("、")} 交付`;
     $("#ai-consent-text").textContent = `目前无法生成 ${format.requested_formats.join("、")} 文件。\n${mapping}。其余要求沿用原文。`;
   } else if (format) {
     $("#ai-consent-text").textContent = `已选择交付 ${format.replacement_formats.join("、")}，其余要求沿用原文。\n` + $("#ai-consent-text").textContent;
   }
   const sendTo = member ? providerName(member.provider) : selected.length + " 个模型";
-  confirm.textContent = chooseFormat ? `改用 ${format.replacement_formats.join("、")}`
+  confirm.textContent = native ? "确认制作" : chooseFormat ? `改用 ${format.replacement_formats.join("、")}`
     : notice ? `发给 ${sendTo}` : withoutOriginal ? "仍要发送" : member ? "确认发送" : "确认并开始";
 }
 $("#consent-current").addEventListener("change", () => {
@@ -3781,7 +3874,17 @@ $("#consent-audience").addEventListener("change", () => {
   renderConsentCost();
   $(".consent-details").scrollTop = 0;
 });
-async function checkDeliveryFormat(action, content) {
+function previousNativeFile(content) {
+  if (state.deliveryMode !== "files" || allTeamRuns()[0]?.delivery_mode !== "files" ||
+      window.RoundtableDelivery.requestedMode(content, false) === "files" ||
+      window.RoundtableDelivery.requestedMode(content, true) !== "files" ||
+      window.RoundtableDelivery.scopeLimits(content, $("#message-input").dataset).noHistory) return null;
+  const latest = state.tasks.filter(task => !task.superseded_by)
+    .flatMap(task => (task.artifacts || []).filter(item => item.kind === "bundle"))
+    .sort((a, b) => b.revision - a.revision)[0];
+  return latest?.exports?.length ? latest.id : null;
+}
+async function checkDeliveryFormat(action, content, previous) {
   const check = {version: state.viewVersion, account: state.authVersion, conversation: state.conversation?.id,
     task: currentTask()?.id, revision: currentTask()?.updated_at, model: modelIdentity()};
   state.deliveryFormatCheck = check;
@@ -3791,18 +3894,20 @@ async function checkDeliveryFormat(action, content) {
     (action === "send" ? composerText().trim() : currentTask()?.goal) === content &&
     !state.activeSave && !state.activeReply && !sourcesUI?.getState().busy && chatAvailable();
   try {
-    const result = await api("/api/delivery-format", {method: "POST", body: {content}});
+    const result = await api("/api/delivery-format", {method: "POST", body: {content,
+      ...(previous ? {previous_artifact:previous} : {})}});
     if (!current()) return false;
     if (!Array.isArray(result.requested_formats)) throw new Error("暂时无法确认可交付的文件格式，请重试。");
     if (!result.requested_formats.length) return true;
-    if (!result.replacement_formats?.length || !result.replacement_goal) throw new Error("此文件格式暂不支持，请调整需求。");
+    const native = Boolean(result.native_goal && Array.isArray(result.native_formats) && result.native_formats.length);
+    if (!native && (!result.replacement_formats?.length || !result.replacement_goal)) throw new Error("此文件格式暂不支持，请调整需求。");
     if (!selectedTeamReady("files")) {
       showToast(teamSetupHint("files"), true);
       return false;
     }
     setDeliveryMode("files");
     state.aiConsentFor = null;
-    promptAIConsent(action, result, true);
+    promptAIConsent(action, result, !native);
   } catch (error) {
     if (current()) showToast(error.message || "暂时无法确认可交付的文件格式，请重试。", true);
   } finally {
@@ -3848,7 +3953,9 @@ async function startSavedDelivery() {
   restoreConversationMode();
   if (!chatAvailable()) return;
   const goal = currentTask()?.goal || "";
-  if (window.RoundtableDelivery.mentionsOfficeFormat(goal) && !await checkDeliveryFormat("saved", goal)) return;
+  const previous = previousNativeFile(goal);
+  if ((previous || window.RoundtableDelivery.mentionsOfficeFormat(goal)) &&
+      !await checkDeliveryFormat("saved", goal, previous)) return;
   if (state.deliveryMode === "text" || !hasTeamConsent() ||
       window.RoundtableDelivery.scopeLimits(goal, $("#message-input").dataset).noHistory) { promptAIConsent("saved"); return; }
   await requestReply();
@@ -3874,7 +3981,7 @@ $("#ai-consent-confirm")?.addEventListener("click", () => {
     // requestSubmit dispatches synchronously. The handler takes its own copy.
     state.confirmedSend = draft;
     try { $("#composer").requestSubmit(); } finally { state.confirmedSend = null; }
-  } else if (action === "saved") void requestReply(false, draft.format?.replacement_goal, draft.choice);
+  } else if (action === "saved") void requestReply(false, draft.format?.native_goal || draft.format?.replacement_goal, draft.choice);
 });
 function rememberNarrowScope(sameDraft = false) {
   const draft = state.consentDraft;
@@ -4005,7 +4112,7 @@ $("#composer").addEventListener("submit", async (event) => {
   const confirmed = state.confirmedSend;
   const choice = confirmed?.choice;
   const authorized = () => choice ? choice.identity === modelIdentity() : hasTeamConsent();
-  const acceptedGoal = confirmed?.format?.replacement_goal;
+  const acceptedGoal = confirmed?.format?.native_goal || confirmed?.format?.replacement_goal;
   const stylePattern = $("#message-input").dataset?.replyStyle;
   const styleOnly = stylePattern && content.length <= 96 && new RegExp(stylePattern, "u").test(content);
   if (acceptedGoal) setDeliveryMode("files");
@@ -4018,7 +4125,9 @@ $("#composer").addEventListener("submit", async (event) => {
     if (state.consentAction !== "send") return;
     closeAiConsent();
   } else if (!receiptOnly && chatAvailable() && currentTask()?.status !== "paused") {
-    if (!confirmed && window.RoundtableDelivery.mentionsOfficeFormat(content) && !await checkDeliveryFormat("send", content)) return;
+    const previous = !confirmed && previousNativeFile(content);
+    if (!confirmed && (previous || window.RoundtableDelivery.mentionsOfficeFormat(content)) &&
+        !await checkDeliveryFormat("send", content, previous)) return;
     if ((!confirmed && (state.deliveryMode === "text" ||
         window.RoundtableDelivery.scopeLimits(content, $("#message-input").dataset).noHistory)) || !authorized()) {
       promptAIConsent("send"); return;
@@ -4184,7 +4293,10 @@ $("#dialog-form").addEventListener("submit", async (event) => {
   finally { submit.disabled = false; $("#dialog-close").disabled = false; $("#dialog-cancel").disabled = false; }
 });
 
+$("#source-paste-export")?.addEventListener("click", () =>
+  window.RoundtableCopies.exportText($("#source-paste-text").value, {openForm, api, el}));
 sourcesUI = window.RoundtableSources?.create({api,
+  onReflow: (content, format) => window.RoundtableCopies.exportText(content, {openForm, api, el, reflow:format}),
   onDraftReady(conversation) {
     state.conversation = conversation;
     rememberRoundOptions();

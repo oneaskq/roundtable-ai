@@ -15,9 +15,57 @@
     } catch { return null; }
   };
   const number = (value) => Number.isFinite(Number(value)) ? Number(value).toLocaleString("zh-CN") : "0";
+  const maxSlideNotes = 20;
+  const slideCount = (meta) => meta?.format === "pptx" && Number.isInteger(meta.slide_count) &&
+    meta.slide_count > 0 ? meta.slide_count : 0;
+
+  function presentationNotes(meta, content) {
+    const pages = slideCount(meta);
+    const checks = Array.isArray(meta.presentation_checks) ? meta.presentation_checks.filter(check =>
+      Number.isInteger(check?.slide) && check.slide > 0 && check.slide <= pages &&
+      typeof check.message === "string" && check.message.trim()).slice(0, maxSlideNotes) : [];
+    if (!checks.length) return make("p", "source-preview-meta", "暂无逐页提示，请对照原文件核实版式。");
+
+    // A slide may itself contain a page marker. Only link hints to pages
+    // if every boundary is unambiguous. Keep the extracted text unchanged.
+    const text = content.textContent;
+    const marks = Array.from(text.matchAll(/^【第 (\d+) 页】$/gm));
+    const headings = [];
+    if (marks.length === pages && marks[0].index === 0 && marks.every((match, i) => Number(match[1]) === i + 1)) {
+      content.replaceChildren();
+      marks.forEach((match, i) => {
+        const heading = make("strong", "source-slide", match[0]);
+        heading.tabIndex = -1;
+        content.append(heading, text.slice(match.index + match[0].length, marks[i + 1]?.index));
+        headings.push(heading);
+      });
+    }
+    const total = Number.isInteger(meta.presentation_check_count) ? meta.presentation_check_count : checks.length;
+    const count = total > checks.length ? `显示 ${checks.length} / ${number(total)} 条` : `${checks.length} 条`;
+    const details = make("details", "source-slide-notes");
+    const list = make("ul");
+    details.open = true;
+    details.append(make("summary", "", "内容与版式提示 · " + count), list);
+    for (const {slide, message, engine} of checks) {
+      const entry = make("li");
+      const target = headings[slide - 1];
+      const label = make(target ? "button" : "strong", "", `第 ${slide} 页`);
+      if (target) {
+        label.type = "button";
+        label.title = "查看本页提取的文字";
+        label.addEventListener("click", () => {
+          target.focus({preventScroll:true});
+          target.scrollIntoView({block:"center"});
+        });
+      }
+      entry.append(label, make("span", "", (engine === "SlideAudit" ? "版式 · " : "") + message));
+      list.append(entry);
+    }
+    return details;
+  }
 
   window.RoundtableSources = {
-    create({ api, onDraftReady, onChange = () => {}, onMutationStart = () => {}, onBusyChange = () => {} }) {
+    create({ api, onDraftReady, onReflow, onChange = () => {}, onMutationStart = () => {}, onBusyChange = () => {} }) {
       const byId = (id) => document.getElementById(id);
       const ui = Object.fromEntries([
         "sources-open", "source-chips", "sources-dialog", "sources-close", "sources-done", "sources-description",
@@ -58,8 +106,10 @@
       const addPath = () => context.conversationId ? `/api/conversations/${context.conversationId}/sources`
         : `/api/draft-sources/${draftId}${context.projectId ? "?project=" + encodeURIComponent(context.projectId) : ""}`;
       const sourceLabel = (item) => `${item.name || "未命名材料"} · ${number(item.char_count)} 字符`;
+      let copyTools = null;
       const resetPreview = () => {
         detailSequence++; detailController?.abort(); detailController = null; previewId = null;
+        copyTools?.remove(); copyTools = null;
         ui["source-preview"].hidden = true; ui["sources-library"].hidden = false;
         ui["source-preview-content"].textContent = ""; ui["source-preview-content"].hidden = false;
         ui["source-correction-form"].hidden = true; ui["source-correction"].value = "";
@@ -87,7 +137,7 @@
         for (const item of selected) {
           const chip = make("button", "source-chip");
           const title = item.name || "参考材料";
-          const suffix = /^(.+)(\.(?:png|jpe?g|webp|avif|txt|md|csv|json|docx|pdf))$/iu.exec(title);
+          const suffix = /^(.+)(\.(?:png|jpe?g|webp|avif|txt|md|csv|json|docx|xlsx|pptx|pdf))$/iu.exec(title);
           const label = make("span","source-chip-title",suffix ? suffix[1] : title);
           if (suffix) label.append(make("span","source-extension",suffix[2]));
           label.dir = "auto";
@@ -147,8 +197,18 @@
           const url = safeLink(item.source_url);
           let origin = item.kind === "web" ? "网页" : item.metadata?.user_corrected ? "用户校正版" :
             item.metadata?.ocr ? "图片识别" : "文件";
+          const pages = slideCount(item.metadata);
+          if (pages) origin = `演示文稿 · ${pages} 页`;
           if (url) origin = new URL(url).hostname;
           body.append(name, make("span", "source-row-meta", `${origin} · ${number(item.char_count)} 字符${item.included ? "" : " · 本轮未选"}`));
+          if (item.metadata?.code_issues) {
+            body.append(make("span", "source-row-meta", "代码检查发现问题，点文件名查看。"));
+          }
+          if (pages && item.metadata.presentation_check_count > 0) {
+            const total = item.metadata.presentation_check_count;
+            const limit = total > maxSlideNotes ? `前 ${maxSlideNotes} 条` : "";
+            body.append(make("span", "source-row-meta", `${number(total)} 条提示，点文件名查看${limit}`));
+          }
           if (item.metadata?.incomplete_ocr_pages?.length) {
             body.append(make("span", "source-row-meta", `第 ${item.metadata.incomplete_ocr_pages.join("、")} 页图片文字未识别，请核对原件。`));
           }
@@ -289,7 +349,18 @@
           ui["source-preview-title"].textContent = item.name || "参考材料";
           ui["source-preview-content"].textContent = item.content;
           updateCorrectButton(id);
-          ui["source-preview-meta"].textContent = `${number(item.char_count ?? Array.from(item.content).length)} 字符 · ${item.metadata?.scope || (item.kind === "web" ? "网页正文" : "提取的文字")}`;
+          const pages = slideCount(item.metadata);
+          const scope = item.metadata?.scope || (item.kind === "web" ? "网页正文" : "提取的文字");
+          const size = number(item.char_count ?? Array.from(item.content).length);
+          ui["source-preview-meta"].textContent = `${pages ? `PPTX · ${pages} 页 · ` : ""}${size} 字符 · ${scope}`;
+          if (pages || window.RoundtableCopies.supports(item.metadata?.format)) {
+            copyTools = make("div");
+            if (pages) copyTools.append(presentationNotes(item.metadata, ui["source-preview-content"]));
+            const signal = controller.signal;
+            const active = () => !signal.aborted && previewId === id && dialog.open && !context.blocked;
+            copyTools.append(window.RoundtableCopies.controls({item, make, api, signal, active, onReflow}));
+            ui["source-preview-meta"].after(copyTools);
+          }
           const url = safeLink(item.source_url);
           if (url) { ui["source-preview-link"].href = url; ui["source-preview-link"].hidden = false; }
           if (correctionTarget(id) && sources.length >= 8) ui["source-preview-meta"].textContent += " 校正版需空出一份材料的位置。";

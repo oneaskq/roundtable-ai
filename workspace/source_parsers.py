@@ -11,7 +11,7 @@ from xml.etree import ElementTree
 
 from django.core.files.uploadhandler import MemoryFileUploadHandler, StopUpload
 
-from .sources import MAX_SOURCE_BYTES, MAX_SOURCE_CHARS, SUPPORTED_EXTENSIONS
+from .sources import CODE_EXTENSIONS, MAX_SOURCE_BYTES, MAX_SOURCE_CHARS, SUPPORTED_EXTENSIONS
 
 
 class SourceParseError(Exception):
@@ -176,19 +176,30 @@ def parse_uploaded_source(uploaded):
     name = _safe_name(uploaded.name)
     extension = PurePosixPath(name).suffix.lower()
     if extension not in SUPPORTED_EXTENSIONS:
-        raise SourceParseError('支持 TXT、MD、CSV、JSON、DOCX、PDF、PNG 和 JPG，也可以直接粘贴文字。')
+        raise SourceParseError('支持 TXT、MD、CSV、JSON、DOCX、XLSX、PPTX、PDF、PNG、JPG、PY、JS、HTML 和 CSS，也可以粘贴文字。')
     if uploaded.size > MAX_SOURCE_BYTES:
         raise SourceParseError('文件超过2MiB，请拆分后上传。')
     raw = uploaded.read(MAX_SOURCE_BYTES + 1)
     if len(raw) > MAX_SOURCE_BYTES:
         raise SourceParseError('文件超过2MiB，请拆分后上传。')
     media = {'.txt': 'text/plain', '.md': 'text/markdown', '.csv': 'text/csv',
+             **{ext: 'text/plain' for ext in CODE_EXTENSIONS},
              '.json': 'application/json', '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+             '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+             '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
              '.pdf': 'application/pdf', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg'}[extension]
     metadata = {'extraction': 'local', 'format': extension[1:], 'original_stored': False}
     if extension in ('.pdf', '.png', '.jpg', '.jpeg'):
         from .visual_sources import extract_document
         text, details = extract_document(raw, extension)
+        metadata.update(details)
+    elif extension == '.xlsx':
+        from .spreadsheet_sources import extract_spreadsheet
+        text, details = extract_spreadsheet(raw)
+        metadata.update(details)
+    elif extension == '.pptx':
+        from .presentation_sources import extract_presentation
+        text, details = extract_presentation(raw)
         metadata.update(details)
     elif extension == '.docx':
         text, count = _docx(raw)
@@ -200,7 +211,20 @@ def parse_uploaded_source(uploaded):
         except UnicodeDecodeError:
             raise SourceParseError('请将文字文件保存为UTF-8编码后上传。') from None
         _bounded_text(text)
-        if extension == '.json':
+        if extension in CODE_EXTENSIONS:
+            from delivery.bundles import check_bundle
+            report = check_bundle({'summary': '源码检查',
+                                   'files': [{'path': 'source' + extension, 'content': text}]})
+            findings = [c for c in report['checks'] if c['status'] == 'failed']
+            tools = {'.py': 'Python 编译与 Pyflakes 名称检查', '.js': 'Tree-sitter JavaScript 语法检查',
+                     '.css': 'Tree-sitter CSS 语法检查', '.html': 'HTML 起始标签基本检查'}
+            detail = ' '.join(c['detail'] for c in findings)
+            if not detail:
+                detail = next((c['detail'] for c in report['checks'] if c['check'].startswith('Pyflakes')
+                               and c['status'] == 'not_run'), '未发现上述检查范围内的问题。')
+            metadata.update({'scope': tools[extension] + '。' + detail + '仅检查源码，未运行或加载依赖。',
+                             'code_issues': bool(findings)})
+        elif extension == '.json':
             try:
                 json.loads(text, object_pairs_hook=_json_object, parse_constant=_invalid_number)
             except (ValueError, RecursionError):

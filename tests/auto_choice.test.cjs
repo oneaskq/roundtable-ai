@@ -7,6 +7,16 @@ const sandbox = {window: {}};
 vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../static/delivery-intent.js"), "utf8"), sandbox);
 const {discussionChoice} = sandbox.window.RoundtableDelivery;
 
+test("classroom starters stay in chat and the draft check suggests multiple reviewers", () => {
+  const html = fs.readFileSync(path.join(__dirname, "../templates/app.html"), "utf8");
+  const starters = [...html.matchAll(/data-prompt="([^"]+)"[^>]*>.*?<\/svg>(写汇报提纲|检查初稿)<\/button>/g)];
+  assert.equal(starters.length, 2);
+  for (const [, prompt, label] of starters) {
+    assert.equal(sandbox.window.RoundtableDelivery.requestedMode(prompt, false), "text", label);
+    if (label === "检查初稿") assert.equal(discussionChoice(prompt).mode, "roundtable");
+  }
+});
+
 test("a small code example and its follow-ups stay in chat, with separate paths for files and reviews",()=>{
   const {continuingMember, requestedMode}=sandbox.window.RoundtableDelivery;
   const place={followup:true,directFollowup:true};

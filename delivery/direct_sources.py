@@ -45,10 +45,22 @@ def _excerpt(source, quote):
     if match is None:
         return None
     start, end, lost_qualifier = match
+    slide = None
+    if source.get('presentation') and text.count(quote) == 1:
+        # Only the extractor can emit these markers. A match spanning slides
+        # or repeated on several pages cannot be attributed to one slide.
+        markers = list(re.finditer(r'^【第 ([1-9][0-9]?) 页】$', text, re.M))
+        if len(markers) == source['presentation']['slide_count']:
+            for index, marker in enumerate(markers):
+                boundary = markers[index+1].start() if index+1 < len(markers) else len(text)
+                if marker.end() < start and end <= boundary:
+                    slide = int(marker[1])
+                    break
     # Preserve neighboring words. Literal agreement alone does not prove a claim.
     return {
         'source': source['reference'], 'name': source['name'], 'excerpt': quote,
         'line': text.count('\n', 0, start) + 1,
+        **({'slide': slide} if slide is not None else {}),
         'prefix': ('…' if start > CONTEXT else '') + text[max(0, start-CONTEXT):start],
         'suffix': text[end:end+CONTEXT] + ('…' if end + CONTEXT < len(text) else ''),
         **({'lost_qualifier': True} if lost_qualifier else {}),

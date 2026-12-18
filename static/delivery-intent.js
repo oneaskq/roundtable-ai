@@ -7,8 +7,19 @@
   const textOnly = /(?:只要|只需|只用|仅需|直接用|改用|改成)(?:在对话中|在这里)?(?:文字|文本|口头)(?!文件|附件|文档)|(?:纯?(?:文字|文本)|原文)就(?:好|行)|(?:不需要|不必|不用|不要|无需|无须|别|不)\s*(?:再|专门|额外)?\s*(?:生成|制作|创建|下载|输出|导出|提供|交付|打包|做成?|弄成?)?\s*(?:任何|可下载的?|新的?|单独的?)?\s*(?:文件|文档|附件|(?:下载|导出)\s*$)|\b(?:text only|no (?:files?|attachments?)|don't (?:create|generate|export))\b/i;
   const editArtifact = /^(?:请|麻烦|帮我|再|继续|把|将|\s){0,20}(?:修改|调整|修订|更新|优化|完善|改成|改为|改一下|改掉|改下|增加|添加|加上|删掉|删除|修复|替换|重做|重新打包)|(?:把|将).{1,28}(?:改成|改为|改一下|替换成|换成)|\b(?:update|revise|fix|modify) (?:the|this|that|previous|last) (?:file|page|script|bundle)\b/i;
   const deliveryVerb = /生成|制作|导出|保存[为成]|整理[成为]|转[成为]|转换为|输出|交付|打包|创建|编写|提供|想要|需要|写|给我|发我|发给我|做|改成|改为|\b(?:create|build|generate|write|export|deliver|provide|send|give me|save as|convert to)\b/gi;
-  const fileTarget = /可(?:以)?下载|下载版|文件(?!名|中|里|内|格式|内容|清单|大小|类型|结构|区别|用途|列表|路径|上传|下载)|附件|文档|压缩包|网页|脚本|源代码|工作簿|电子表格|演示文稿|幻灯片|(?:^|[^a-z0-9])(?:md|markdown|txt|csv|json|html|css|js|py|zip|pdf|pptx?|docx?|xlsx?|excel|word)(?![a-z0-9])|\b(?:file|spreadsheet|downloadable|script|webpage|website|slides|archive)s?\b/i;
-  const formatRequest = /(?:以|用|按|为|成|as(?: an?)?)\s*(?:markdown|csv|json|html|txt|pdf|word|excel|pptx?|docx?|xlsx?)\s*(?:文件|附件|文档|表格|格式)?\s*(?:形式)?\s*(?:下载|交付|导出|发给我|发我|给我)|(?:发|给)(?:我)?(?:个|一份)?可下载/i;
+  const fileTarget = /可(?:以)?下载|下载版|文件(?!名|中|里|内|格式|内容|清单|大小|类型|结构|区别|用途|列表|路径|上传|下载)|附件|文档|压缩包|网页|脚本|源代码|工作簿|电子表格|演示文稿|幻灯片|(?:^|[^a-z0-9])(?:md|markdown|txt|csv|json|html|css|js|py|zip|pdf|pptx?|powerpoint|docx?|xlsx?|excel|word)(?![a-z0-9])|\b(?:file|spreadsheet|downloadable|script|webpage|website|slides|archive)s?\b/i;
+  const formatRequest = /(?:以|用|按|为|成|as(?: an?)?)\s*(?:markdown|csv|json|html|txt|pdf|word|excel|pptx?|powerpoint|幻灯片|演示文稿|docx?|xlsx?)\s*(?:文件|附件|文档|表格|格式)?\s*(?:形式)?\s*(?:下载|交付|导出|发给我|发我|给我)|(?:发|给)(?:我)?(?:个|一份)?可下载/i;
+
+  // Only hide a deck being reviewed, leaving any separate export visible.
+  // Keep these phrases aligned with delivery/delivery_formats.py.
+  const reviewSlides = /(?:^|我|你|要|请|先|再|进行|逐页|按页|详细|仔细|认真|简单|直接|重新|帮忙)(?:审查|审阅|审核|评审|复核|点评|检查|核对|核查|校对|评估|评价|解读|分析|改写|润色|重写|总结|提炼|看看?)(?:一下|一遍)?(?:\s*(?:(?:这|那|此|该|整|每|各)(?:份|个|套|页)?|我?上传的?|所选的?|已有的?|当前的?)){0,3}\s*$|\b(?:review|critique|check|feedback on)(?:\s+(?:of|the|this|my|these|attached|uploaded)){0,3}\s*$/iu;
+  const slideCommentary = /^\s*(?:(?:的|里|中)\s*)?(?:(?:逐页|按页|每页|各页|第[一二三四五六七八九十\d]+页)的?)?(?:进行|做(?:一次|一个|一下)?)?(?:审查|审阅|审核|评审|复核|点评|检查|核对|核查|校对|评估|评价|解读|反馈|问题|(?:分析|总结|内容)(?=\s*(?:$|报告|要点|意见|建议|反馈|结果|清单|和|并|然后|再))|(?:修改|改进|优化|调整)?(?:意见|建议)|文案|文字|讲稿|演讲稿|提纲|大纲|摘要)/u;
+  function maskSlideInputs(clause) {
+    return clause.replace(/(?:pptx?|powerpoint|幻灯片|演示文稿)(?![a-z0-9])(?:\s*(?:文件|文档|附件))?/giu, (name, i) => {
+      if (i && /[a-z0-9]/i.test(clause[i - 1])) return name;
+      return reviewSlides.test(clause.slice(0, i)) || slideCommentary.test(clause.slice(i + name.length)) ? "…" : name;
+    });
+  }
 
   // Only the outer instruction chooses the workflow. Keep the complete user
   // text for the actual request, including quotes, model names and file names.
@@ -120,7 +131,7 @@
       }
       // Short standalone requests. A format name in prose or a question
       // about a file must not be enough to switch the whole conversation.
-      if (/^(?:请|再|给我|帮我){0,2}来一?[个份]\s*(?:csv|docx?|word|xlsx?|excel|pptx?|pdf|zip)\s*(?:文件|附件|文档)?[吧呀呗]?$/iu.test(clause)) {
+      if (/^(?:请|再|给我|帮我){0,2}来一?[个份]\s*(?:csv|docx?|word|xlsx?|excel|pptx?|powerpoint|幻灯片|演示文稿|pdf|zip)\s*(?:文件|附件|文档)?[吧呀呗]?$/iu.test(clause)) {
         mode = "files"; continue;
       }
       // A negated format is not a deliverable. Preserve any other, explicitly
@@ -130,8 +141,9 @@
           (previousFiles && editArtifact.test(clause))) {
         mode = "files"; continue;
       }
-      for (const verb of clause.matchAll(deliveryVerb)) {
-        const object = clause.slice(verb.index + verb[0].length, verb.index + verb[0].length + 65);
+      const request = maskSlideInputs(clause);
+      for (const verb of request.matchAll(deliveryVerb)) {
+        const object = request.slice(verb.index + verb[0].length, verb.index + verb[0].length + 65);
         const target = object.match(fileTarget);
         if (!target || /^(?:了|好的|完的|过的|的)/.test(object) ||
             referenceMaterial.test(object.slice(0, target.index).trimStart())) continue;

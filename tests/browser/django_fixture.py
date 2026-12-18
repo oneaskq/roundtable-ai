@@ -63,6 +63,42 @@ def serve(directory):
             stage = ('review_' if 'other_analyses' in packet else 'analysis_') + name
         calls.append({'provider':provider, 'step':stage,
                       'history':len(packet.get('conversation', [])), 'current':packet.get('question_only', False)})
+        if '本轮内置文件导出已确认' in kwargs.get('system_instruction', ''):
+            from delivery.test_adaptive_team import plan_fixture
+            if stage == 'planner':
+                return json.dumps(plan_fixture())
+            if stage in ('synthesizer', 'repair'):
+                if stage == 'repair':
+                    assert not packet['system_checks']['passed']
+                    assert '75%' in json.dumps(packet['system_checks'], ensure_ascii=False)
+                # A syntactically correct draft can still have wrong arithmetic.
+                equation = ('60 ÷ 80 = 80%' if stage == 'synthesizer' and
+                            '复算百分比' in json.dumps(packet, ensure_ascii=False) else '60 ÷ 80 = 75%')
+                if '标题改成图书馆调研小结' in json.dumps(packet, ensure_ascii=False):
+                    assert '沿用此前第 1 版文件的格式' in json.dumps(packet, ensure_ascii=False)
+                    return json.dumps({'summary': '已修改标题，保留调查结论。', 'files': [
+                        {'path':'图书馆调研小结.docx.md','content':'# 图书馆调研小结\n\n80 份有效问卷中 60 人支持，占 75%。'}]})
+                table = ('| 回答 | 人数 | 占比 |\n|---|---:|---:|\n| 支持 | 60 | 75% |\n'
+                         '| 其他回答 | 20 | 25% |\n| 合计 | 80 | 100% |')
+                return json.dumps({'summary': '80 位受访者中，60 人支持延长开放，占 75%。问卷没有说明抽样方法，结论只适用于这批受访者。', 'files': [
+                    {'path': '图书馆开放时间.pptx.md', 'content': '# 图书馆该延长开放时间吗？\n\n课堂汇报示例  /  80 份模拟问卷\n\n'
+                        '## 四分之三的受访者支持延长开放\n\n' + table +
+                        f'\n\n## 这次问卷能说明什么？\n\n{equation}\n\n'
+                        '分母是 80 位受访者。各年级和院系的样本分布未知。\n\n'
+                        '其余 20 人没有明确表态支持，不能把他们都算作反对。\n\n'
+                        '## 下一步如何验证需求？\n\n先试行一周，记录新增时段的到馆人数和座位使用率。'},
+                    {'path': '调查报告.md', 'content': '# 图书馆延时开放调查\n\n课堂汇报示例  /  模拟问卷数据\n\n'
+                        '## 主要发现\n\n80 份有效问卷中，60 位受访者支持延长图书馆的开放时间，占 75%。其余 20 人的具体选项未知，统一归为“其他回答”。\n\n'
+                        + table + '\n\n## 结果能代表谁？\n\n调查没有提供抽样方式、受访者的院系和年级分布。'
+                        '因此，这一比例只适用于本次受访者。要判断全校学生的需求，还需要覆盖平时较少到馆的同学。\n\n'
+                        '## 试行建议\n\n先选择一周试行延时开放。每天记录新增时段的到馆人数、座位使用率和额外值班成本，再决定是否继续。'},
+                    {'path': '回答统计.xlsx.csv', 'content': '回答,人数,占比,统计说明\n支持,60,75%,明确支持延长开放\n'
+                        '其他回答,20,25%,具体选项未知\n合计,80,100%,有效问卷总数（模拟数据）'},
+                ]}, ensure_ascii=False)
+            if stage in ('verifier', 'recheck'):
+                assert packet['system_checks']['passed']
+                return '{"approved":true,"issues":[]}'
+            return '调查结果只能描述受访者，支持人数除以有效问卷数为 75%。'
         if packet.get('schedule_check'):
             calls[-1]['minutes'] = packet['schedule_check']['task_minutes']
             calls[-1]['start'] = packet['schedule_check'].get('start')
@@ -319,6 +355,22 @@ def serve(directory):
         return json.dumps(value, ensure_ascii=False)
 
     def handle(request):
+        if request.get('op') == 'office_originals':
+            from delivery.office.exports import MIME, render
+            from workspace.test_office_copies import real_book, real_survey
+            samples = {
+                'pptx': real_survey(),
+                'docx': render('DOCX', '# 调查\n\n本周仍需核实问卷。')[0],
+                'xlsx': real_book(),
+                'pdf': render('PDF', '# 调查\n\n问卷内容\n\n---\n\n# 第二部分\n\n问卷结论')[0],
+            }
+            if request.get('shares'):
+                samples = {'xlsx': render('XLSX', '回答,人数,占比\n支持,60,80%\n其他,20,25%\n合计,80,100%')[0]}
+            return {ext: {'name': '图书馆调查.' + ext, 'mimeType': MIME[ext.upper()],
+                          'buffer': base64.b64encode(data).decode('ascii')} for ext, data in samples.items()}
+        if request.get('op') == 'presentation':
+            from workspace.test_presentation_sources import presentation_fixture
+            return {'file': base64.b64encode(presentation_fixture(*request['slides'])).decode('ascii')}
         if request.get('op') == 'stats':
             runs = TeamRun.objects.order_by('created_at')
             scopes = [{'pause':bool(r.decision_state.get('pause_memory')),
@@ -340,7 +392,7 @@ def serve(directory):
         if response.status_code == 202 and TeamRun.objects.filter(status='queued').exists():
             process_next_run()
         content = {key.lower():value for key,value in response.items()
-                   if key.lower() in ('content-type','content-security-policy','location','cache-control')}
+                   if key.lower() in ('content-type','content-security-policy','content-disposition','location','cache-control')}
         if 'csrftoken' in response.cookies:
             content['set-cookie'] = response.cookies['csrftoken'].OutputString()
         return {'status':response.status_code,'headers':content,
@@ -352,6 +404,8 @@ def serve(directory):
               patch('delivery.views.current_connection', return_value=team['proposer']),
               (nullcontext() if '--native-ocr' in sys.argv else patch('workspace.visual_sources.extract_document',
                   return_value=('报价单：工作日每小时 120 元。', {'ocr':True,'scope':'测试图片文字，请核对。'}))),
+              patch('delivery.adaptive_team_engine.generate_reply', side_effect=generate),
+              patch('delivery.file_team_engine.generate_reply', side_effect=generate),
               patch('delivery.decision_team_engine.generate_reply', side_effect=generate)):
             for raw in sys.stdin:
                 request = json.loads(raw.lstrip('\ufeff'))

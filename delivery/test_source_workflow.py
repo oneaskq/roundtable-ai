@@ -74,6 +74,27 @@ class SourceWorkflowTests(TestCase):
         self.generate.assert_not_called()
         self.assertFalse(RequestBudget.objects.exists())
 
+    def test_selected_presentation_exposes_extraction_limits_and_non_evidence_hints(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from workspace.test_presentation_sources import presentation_fixture
+        raw = presentation_fixture('问卷初稿', '60 ÷ 80 = 80%')
+        response = self.client.post(f'/api/conversations/{self.conversation.pk}/sources',
+                                    {'file': SimpleUploadedFile('调查.pptx', raw)})
+        self.assertEqual(response.status_code, 201, response.content)
+        self.assertNotIn('content', response.json()['source'])
+        self.source(included=False, text='其他未勾选文稿')
+        self.consent()
+        run = self.enqueue()
+        content = run.input_context[-1]['content']
+        self.assertNotIn('其他未勾选文稿', content)
+        entry, = json.loads(content.split('\n')[-1])
+        self.assertIn('未渲染', entry['extraction_note'])
+        self.assertIn('【第 2 页】\n60 ÷ 80 = 80%', entry['content'])
+        self.assertNotIn('75%', entry['content'])
+        self.assertEqual(entry['presentation']['hints'][0]['slide'], 2)
+        self.assertIn('75%', entry['presentation']['hints'][0]['message'])
+        self.generate.assert_not_called()
+
     def test_late_source_change_stops_result_write_and_later_steps(self):
         material = self.source()
         self.consent()

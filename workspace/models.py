@@ -225,6 +225,18 @@ class Artifact(OwnedRecord):
             raise ValidationError({"task": "成果和任务必须属于同一用户。"})
 
 
+class ArtifactOutput(models.Model):
+    """An immutable, server-produced download belonging to one artifact version."""
+    artifact = models.ForeignKey(Artifact, related_name='outputs', on_delete=models.CASCADE)
+    format = models.CharField(max_length=4)
+    data = models.BinaryField()
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=['artifact', 'format'], name='artifact_output_per_format'),
+        ]
+
+
 class DataPolicy(models.Model):
     RETENTION_CHOICES = [(0, "手动管理"), (30, "30 天"), (90, "90 天"), (365, "365 天")]
     user = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="data_policy")

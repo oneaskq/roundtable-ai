@@ -6,8 +6,11 @@
 !accounts/**/*.py
 !config/**/*.py
 !delivery/**/*.py
+!delivery/office/fonts/NotoSansSC-Regular.ttf
+!delivery/office/fonts/OFL.txt
 !operations/**/*.py
 !workspace/**/*.py
+!workspace/vendor/slideaudit/LICENSE
 **/test*.py
 !templates/**/*.html
 !static/**/*.css

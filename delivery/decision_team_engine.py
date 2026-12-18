@@ -264,6 +264,8 @@ def _prepare_request(stage, label, connection, packet, instruction, *, include_m
         instruction += prompts.FIXED_END
     if packet.get('question_only'):
         instruction += prompts.QUESTION_ONLY
+    if any(isinstance(s, dict) and s.get('presentation') for s in packet.get('sources', ())):
+        instruction += prompts.PRESENTATION
     if packet.get('quoted_answer'):
         instruction += prompts.ANSWER_EXCERPT
     if 'answer_for_review' in packet:
@@ -328,6 +330,13 @@ def _prepare_request(stage, label, connection, packet, instruction, *, include_m
                     field = 'quick_reply' if stage == 'clarifier' else 'reply'
                     instruction += prompts.view_instruction(field)
     encoded = _json(packet)
+    if stage == 'synthesizer' and len(encoded) > MAX_PACKET_CHARS and any(
+            s.get('presentation') for s in packet.get('sources', ())):
+        # The final writer may need to rely on verified excerpts alone. Never
+        # truncate the deck or evict the reviews to make a second copy fit.
+        packet = {key: value for key, value in packet.items() if key != 'sources'}
+        instruction += '\n本阶段只收到讨论和摘录，未收到完整演示稿。仅汇总有依据的问题，不声称逐页检查完毕。'
+        encoded = _json(packet)
     if stage.startswith('review_') and len(encoded) > MAX_PACKET_CHARS:
         # At the limit keep the original sources, peer claims and user messages.
         # Their optional cross-references must not displace the primary material.
@@ -1321,6 +1330,11 @@ class _Discussion:
         self._collect_updates('synthesizer')
         self._reassess_missing(prepare_reassessment)
         request = synthesis_request(state, reviewed, self.original, self.public, self.discussion, self.sources, self.has_updates)
+        # Let the writer check proposed edits against the actual slides and
+        # the supplied assignment, not only peers' paraphrases.
+        if any(s.get('presentation') for s in state.get('sources', ())):
+            request.packet['sources'] = _model_sources({
+                s['reference']: s for s in state['sources'] if s['reference'].startswith('S')})
         value = self._ask('synthesizer', '整理讨论结果', 'synthesizer', request.packet, request.instruction, self.pending.copy())
         size = min(len(self.original), len(self.public))
         user_statements = _round_user_statements(self.goal, self.public, state, size)

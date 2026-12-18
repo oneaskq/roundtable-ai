@@ -1,10 +1,12 @@
 <div class="conversion-demo{% if promo %} demo-feature{% endif %}">
   <div class="demo-intro">
     {% if promo %}
-      <p class="kicker">讨论示例</p>
-      <h2 id="example-title">付费率翻倍，<br>该全面上线吗？</h2>
+      <p class="kicker">讨论示例 · 检查汇报稿</p>
+      <h2 id="example-title">付费率翻倍，<br>是改版的功劳？</h2>
+      <p class="example-question">汇报稿里写着“新手引导从五步减到两步，让付费率翻了一倍”。旧版和新版先后各有 1 万人试用，7 天内付费的人数从 800 增至 1,600。这样写准确吗？</p>
+    {% else %}
+      <p class="example-question">我们把新手引导从五步减到两步。旧版和新版先后各有 1 万人试用，7 天内付费的人数从 800 增至 1,600。这次增长能归功于改版吗？</p>
     {% endif %}
-    <p class="example-question">我们把新手引导从五步减到两步。旧版和新版先后各有 1 万人试用，7 天内付费的人数从 800 增至 1,600。这次增长能归功于改版吗？</p>
     <fieldset class="demo-steps" hidden>
       <legend class="demo-sr">切换讨论阶段</legend>
       <label>
@@ -17,7 +19,7 @@
       </label>
       <label>
         <input type="radio" name="example-case" value="decision" aria-controls="demo-decision">
-        <span><small aria-hidden="true">03</small>决策建议</span>
+        <span><small aria-hidden="true">03</small>{% if promo %}修改建议{% else %}决策建议{% endif %}</span>
       </label>
     </fieldset>
   </div>
@@ -55,7 +57,7 @@
         </div>
       </section>
       <section id="demo-decision" data-case="decision">
-        <h3>暂缓全面上线，先做对照实验</h3>
+        <h3>{% if promo %}数字没错，原因还不能确定{% else %}暂缓全面上线，先做对照实验{% endif %}</h3>
         <div class="demo-evidence demo-comparison">
           <div class="demo-rates" aria-label="按相同用户比例计算的付费率">
             <div>旧版<strong data-rate="old">17%</strong></div>
@@ -68,7 +70,11 @@
         </div>
         <div class="demo-voices">
           <p><strong>重新计算</strong><span>按相同的来源比例，每 1 万人中，旧版预计有 <b data-count="old">1,700</b> 人付费，新版有 <b data-count="new">1,600</b> 人。换个比例，差距仍是 100 人。</span></p>
-          <p><strong>圆桌建议</strong><span>两批人试用的时间不同，仍不能断定改版有害。把同一周、同一渠道的用户随机分给两版，再比较 7 天付费率。</span></p>
+          {% if promo %}
+            <p><strong>建议改为</strong><span>改版后，7 天付费率从 8% 升至 16%。同期，主动搜索用户的占比从 20% 升至 80%。仅凭这两批数据，还无法判断改版本身的效果。</span></p>
+          {% else %}
+            <p><strong>圆桌建议</strong><span>两批人试用的时间不同，仍不能断定改版有害。把同一周、同一渠道的用户随机分给两版，再比较 7 天付费率。</span></p>
+          {% endif %}
         </div>
       </section>
     </div>

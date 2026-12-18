@@ -355,8 +355,57 @@ def _read(raw, extension, limit):
     return {'text': text, 'metadata': metadata}
 
 
+def copy_pdf_pages(raw, order):
+    """Operate on untrusted PDFs only in the same bounded child used for intake."""
+    from .source_parsers import SourceParseError
+    if not _slots.acquire(timeout=1):
+        raise SourceParseError('其他文档正在处理，请稍后重试。')
+    try:
+        proc = subprocess.run([sys.executable, '-I', '-X', 'utf8', str(Path(__file__).resolve()),
+                               'copy-pages', json.dumps(order)], input=raw, capture_output=True,
+                              timeout=_DOCUMENT_TIMEOUT, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        if proc.returncode or not proc.stdout.startswith(b'%PDF-'):
+            raise SourceParseError('选页副本回读失败，原件不变。')
+        return proc.stdout
+    except subprocess.TimeoutExpired:
+        raise SourceParseError('PDF 处理超时，请选择更少页面。') from None
+    finally:
+        _slots.release()
+
+
+def _copy_pages(raw, order):
+    import pypdfium2 as pdfium
+
+    def signature(document, index):
+        page = document[index]
+        try:
+            text = page.get_textpage()
+            try:
+                return (page.get_size(), page.get_rotation(), text.get_text_bounded())
+            finally:
+                text.close()
+        finally:
+            page.close()
+
+    buf = io.BytesIO()
+    with pdfium.PdfDocument(raw) as src, pdfium.PdfDocument.new() as dest:
+        expected = [signature(src, i) for i in order]
+        dest.import_pages(src, pages=order)
+        dest.save(buf)
+    data = buf.getvalue()
+    if len(data) > 2 * 1024 * 1024:
+        raise DocumentError('文件过大。')
+    with pdfium.PdfDocument(data) as result:
+        if len(result) != len(order) or any(signature(result, i) != row for i, row in enumerate(expected)):
+            raise DocumentError('PDF 页面回读不一致。')
+    return data
+
+
 if __name__ == '__main__':
     try:
+        if sys.argv[1] == 'copy-pages':
+            sys.stdout.buffer.write(_copy_pages(sys.stdin.buffer.read(), json.loads(sys.argv[2])))
+            sys.exit(0)
         result = _read(sys.stdin.buffer.read(), sys.argv[1], int(sys.argv[2]))
     except DocumentError as exc:
         result = {'error': str(exc)}

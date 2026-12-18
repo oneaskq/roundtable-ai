@@ -26,7 +26,7 @@ def manifest(request):
         'name': '圆桌 AI',
         'short_name': '圆桌',
         'lang': 'zh-CN',
-        'description': '向多个 AI 提问，对照依据、追问分歧，形成自己的判断。',
+        'description': '用圆桌写报告、整理数据、写代码。提交前，请多个 AI 交叉检查，找出错漏。',
         'display': 'standalone',
         'theme_color': '#ffffff',
         'background_color': '#ffffff',

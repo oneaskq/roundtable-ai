@@ -132,7 +132,10 @@ def serialize_event(event):
 
 
 def serialize_artifact(artifact, include_content=False):
+    from delivery.office.exports import exported_files
     value = {"id": str(artifact.id), "task_id": str(artifact.task_id), "name": artifact.name,
+             "exports": exported_files(artifact),
+             "file_review": artifact.validation.get('file_review') if isinstance(artifact.validation, dict) else None,
              "created_at": timestamp(artifact.created_at), "kind": artifact.kind,
              "revision": artifact.revision, "review_status": artifact.review_status,
              "file_count": len(artifact.files) if isinstance(artifact.files, list) else 0}

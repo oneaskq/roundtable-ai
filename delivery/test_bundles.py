@@ -109,10 +109,26 @@ class BundleTests(TestCase):
         self.assertFalse(check_bundle(self.bundle(('bad.html', '<div')))['passed'])
         self.assertFalse(check_bundle(self.bundle(('bad.html', 'just plain text')))['passed'])
 
-    def test_js_css_unchecked_syntax_does_not_become_a_false_pass_claim(self):
+    def test_pyflakes_finds_undefined_names_without_importing_the_target(self):
+        prog = 'from no_such_module import value\nprint(vlaue)\n'
+        report = check_bundle(self.bundle(('task.py', prog)))
+        self.assertFalse(report['passed'])
+        error = next(c for c in report['checks'] if c['status'] == 'failed')
+        self.assertIn('Pyflakes', error['check'])
+        self.assertIn('第 2 行', error['detail'])
+        self.assertIn('vlaue', error['detail'])
+        self.assertTrue(check_bundle(self.bundle(('task.py', prog.replace('vlaue', 'value'))))['passed'])
+        self.assertTrue(check_bundle(self.bundle(('task.py', 'import unused\n')))['passed'])
+
+    def test_js_css_parse_errors_are_reported_separately_from_runtime_checks(self):
         report = check_bundle(self.bundle(('app.js', 'syntactically invalid {{{'), ('app.css', 'invalid {{{')))
-        self.assertTrue(report['passed'])
+        self.assertFalse(report['passed'])
+        self.assertEqual(sum('Tree-sitter' in c['check'] and c['status'] == 'failed' for c in report['checks']), 2)
         self.assertEqual(sum(item['status'] == 'not_run' for item in report['checks']), 2)
         self.assertTrue(all(item['check'] == '路径与文本格式' for item in report['checks']
                             if item['status'] == 'passed'))
         self.assertIn('不执行生成的代码', report['scope'])
+        good = check_bundle(self.bundle(('app.js', 'throw new Error("never execute")'),
+                                        ('app.css', '.button {color: blue;}')))
+        self.assertTrue(good['passed'])
+        self.assertEqual(sum(item['status'] == 'not_run' for item in good['checks']), 2)

@@ -1,6 +1,7 @@
 """Bounded, model-planned work with explicit dependencies and real tool evidence."""
 from .connections import ProviderConnection
 from .execution import readiness
+from .office.exports import native_instructions
 from .planning import PlanToolsUnavailable, SPECIALTY_LABELS, SUPPORTED_TOOLS, parse_plan, plan_prompt, routing_role, schedule
 from .provider import ProviderError, generate_reply
 from .team_config import MAX_OUTPUT_TOKENS, ROLES
@@ -43,7 +44,7 @@ def work_roles(ordered, connections):
 
 def run_adaptive_team(context, connections, before_step, after_step, *, delivery_mode='text',
                       after_check=None, after_plan=None, before_tool=None, acceptance_cases=None,
-                      execution_run_id='', on_draft=None, before_discussion=None, required_formats=()):
+                      execution_run_id='', on_draft=None, before_discussion=None, required_formats=(), required_slides=None):
     if delivery_mode not in ('text', 'files'):
         raise ProviderError('不支持的成果形式。')
     from .acceptance_cases import normalize_cases
@@ -79,7 +80,8 @@ def run_adaptive_team(context, connections, before_step, after_step, *, delivery
         connection = connections[source]
         before_step(stage, label, connection)
         output = generate_reply([{'role': 'user', 'content': encoded}], connection=connection,
-                                max_output_tokens=MAX_OUTPUT_TOKENS, system_instruction=COMMON + instruction,
+                                max_output_tokens=MAX_OUTPUT_TOKENS,
+                                system_instruction=COMMON + native_instructions(required_formats) + instruction,
                                 **({'on_text': on_draft} if stage == 'synthesizer' and delivery_mode == 'text'
                                    and on_draft is not None else {}))
         output = _public_output(output)
@@ -117,7 +119,8 @@ def run_adaptive_team(context, connections, before_step, after_step, *, delivery
                              preparation={'plan': plan, 'work_outputs': outputs, 'review': review},
                              required_tools=tuple(plan['required_tools']), before_tool=before_tool,
                              acceptance_cases=cases, execution_run_id=execution_run_id,
-                             before_discussion=before_discussion, discussion=discussion, required_formats=required_formats)
+                             before_discussion=before_discussion, discussion=discussion, required_formats=required_formats,
+                             required_slides=required_slides)
     draft = invoke('synthesizer', '综合交付成员', 'synthesizer',
                    {'plan': plan, 'work_outputs': outputs, 'review': review},
                    ROLE_INSTRUCTIONS['synthesizer'] + '\n' + text_guidance_for_context(public),

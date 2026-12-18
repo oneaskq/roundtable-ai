@@ -17,6 +17,8 @@ urlpatterns = [
     re_path(rf"^conversations/(?P<conversation_id>{UID})/sources/?$", source_views.conversation_sources, name="conversation-sources"),
     re_path(rf"^draft-sources/(?P<conversation_id>{UID})/?$", source_views.conversation_sources, {'draft': True}, name="draft-sources"),
     re_path(rf"^sources/(?P<source_id>{UID})/?$", source_views.source_detail, name="source-detail"),
+    re_path(rf"^sources/(?P<source_id>{UID})/presentation-notes/?$", source_views.presentation_notes, name="presentation-notes"),
+    re_path(rf"^sources/(?P<source_id>{UID})/revised-copy/?$", source_views.revised_copy, name="revised-copy"),
     re_path(r"^decision-notes/?$", decision_notes.notes, name="decision-notes"),
     re_path(rf"^messages/(?P<message_id>{UID})/note/?$", decision_notes.answer_record,
             {"category": "decision_note"}, name="decision-note"),

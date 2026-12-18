@@ -17,6 +17,7 @@ from workspace.reply_style import active_style, current_style, style_chat_id
 from workspace.sources import sources_revision
 from .acceptance_cases import case_revision
 from .artifact_bundles import save_bundle_artifact
+from .office.exports import selected_formats, selected_slides
 from .budget import BudgetExceeded, consume_budget, has_hourly_capacity
 from .connections import ConnectionError
 from .decision_recovery import LATE_UPDATE, cached_response, format_failure, memory_fingerprint
@@ -730,7 +731,8 @@ class TeamExecution:
             if self.run.delivery_mode == 'files':
                 # Verify and save while the active execution claim is present.
                 # The enclosing transaction rolls back the artifact if completion loses a race.
-                save_bundle_artifact(self.task, self.owner, content.bundle, content.validation, run=self.run)
+                save_bundle_artifact(self.task, self.owner, content.bundle, content.validation, run=self.run,
+                                     rendered=content.rendered)
             if not self.active_task().update(
                     status='completed', execution_id=None, updated_at=timezone.now()):
                 raise RunStopped('任务已暂停或结束，本次结果未写入。')
@@ -784,12 +786,24 @@ class TeamExecution:
                 content = self.run_decision_workflow()
                 if content is None:
                     return RunResult(202)
+            elif self.run.decision_state.get('solo_files'):
+                from .file_team_engine import run_file_team
+                if (self.run.workflow != 'adaptive' or self.run.delivery_mode != 'files'
+                        or self.run.max_calls != 1 or len(self.run.decision_state.get('selected_members', [])) != 1
+                        or self.run.acceptance_cases):
+                    raise RunStopped('单模型文件制作的授权范围已变化，请重新确认。')
+                content = run_file_team(self.context, self.connections, self.before_step, self.after_step,
+                                        solo=True, after_check=self.after_check, before_tool=self.check_active,
+                                        required_formats=selected_formats(self.run.decision_state),
+                                        required_slides=selected_slides(self.run.decision_state),
+                                        before_discussion=self.before_discussion)
             else:
                 content = run_team(self.context, self.connections, before_step=self.before_step, after_step=self.after_step,
                                    delivery_mode=self.run.delivery_mode, after_check=self.after_check, workflow=self.run.workflow,
                                    after_plan=self.after_plan, before_tool=self.check_active,
                                    acceptance_cases=self.run.acceptance_cases, execution_run_id=str(self.run.id),
-                                   required_formats=self.run.decision_state.get('delivery_format', {}).get('replacement_formats', ()),
+                                   required_formats=selected_formats(self.run.decision_state),
+                                   required_slides=selected_slides(self.run.decision_state),
                                    on_draft=self.on_draft if self.run.delivery_mode == 'text' else None,
                                    before_discussion=self.before_discussion if self.run.workflow == 'adaptive' else None)
             return self.complete(content)

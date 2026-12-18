@@ -35,6 +35,23 @@ class FileTeamEngineTests(SimpleTestCase):
         self.assertEqual(packet['final_draft']['files'][0]['path'], 'main.py')
 
     @patch('delivery.file_team_engine.generate_reply')
+    def test_source_tool_findings_trigger_repair_before_final_review(self, generate):
+        for path, wrong, right, check in [
+            ('main.py', 'value=75\nprint(vlaue)', 'value=75\nprint(value)', 'Pyflakes'),
+            ('main.js', 'const report = (', 'const report = 75;', 'Tree-sitter'),
+        ]:
+            with self.subTest(path=path):
+                generate.reset_mock()
+                generate.side_effect = self.prefix + [candidate(wrong, path), candidate(right, path), self.approved]
+                result = run_file_team(self.context, self.connections, Mock(), Mock())
+                repair = json.loads(generate.call_args_list[4].args[0][0]['content'])
+                self.assertTrue(any(check in c['check'] and c['status'] == 'failed'
+                                    for c in repair['system_checks']['checks']))
+                review = json.loads(generate.call_args_list[5].args[0][0]['content'])
+                self.assertEqual(review['final_draft']['files'][0]['content'], right)
+                self.assertTrue(result.validation['passed'])
+
+    @patch('delivery.file_team_engine.generate_reply')
     def test_invalid_python_is_repaired_once_then_checked_before_model_review(self, generate):
         generate.side_effect = self.prefix + [candidate('def broken('), candidate(), self.approved]
         before, checks = Mock(), Mock()
