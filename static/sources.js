@@ -358,7 +358,23 @@
             if (pages) copyTools.append(presentationNotes(item.metadata, ui["source-preview-content"]));
             const signal = controller.signal;
             const active = () => !signal.aborted && previewId === id && dialog.open && !context.blocked;
-            copyTools.append(window.RoundtableCopies.controls({item, make, api, signal, active, onReflow}));
+            const previewRevision = revision;
+            const onUseCopy = ({blob, proof}) => {
+              if (!active() || !editable()) {
+                showError("当前暂不能切换材料，请等任务结束或刷新材料列表。"); return false;
+              }
+              const body = new FormData();
+              body.append("file", blob, item.name);
+              body.append("revision", previewRevision);
+              body.append("use_instead_of", item.id);
+              body.append("copy_proof", proof);
+              return mutate(addPath(), body, next => {
+                if (!active()) return;
+                resetPreview();
+                void preview(next.id);
+              });
+            };
+            copyTools.append(window.RoundtableCopies.controls({item, make, api, signal, active, onReflow, onUseCopy}));
             ui["source-preview-meta"].after(copyTools);
           }
           const url = safeLink(item.source_url);

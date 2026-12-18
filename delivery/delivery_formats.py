@@ -17,7 +17,7 @@ _ALTERNATIVES = {name: alternative for name, alternative, _ in FORMATS}
 _TARGET = re.compile(r'(?<![a-z0-9])(?:' + '|'.join(f'(?P<{name}>{pattern})'
                      for name, _, pattern in FORMATS) + r')(?![a-z0-9])', re.I)
 _ACTION = re.compile(r'生成|制作|创建|导出|输出|交付|转为|转换为|转成|改为|改成|保存为|写成|写入|整理成|整理为|'
-                     r'做(?:成)?|写一|给我|发我|需要|想要|'
+                     r'做(?:成)?|写一|写(?=个|份|套)|给我|发我|需要|想要|'
                      r'\b(?:create|make|build|generate|export|deliver|provide|convert|turn|save|write|give me|send me)\b', re.I)
 _AFTER_TARGET = re.compile(r'^\s*(?:文件|文档|表格|格式|附件|形式)?\s*(?:导出(?!为|成)|交付|输出|提供|发给我|给我下载)')
 _INPUT = re.compile(r'分析|核对|读取|查看|阅读|总结|提取|解析|支持|导入|上传|解读|根据|基于|参考|检查|'
@@ -58,10 +58,24 @@ _SLIDE_COUNTS['两'] = 2
 for _n in range(10, 61):
     _SLIDE_COUNTS[('' if _n < 20 else _DIGITS[_n // 10]) + '十' + (_DIGITS[_n % 10] if _n % 10 else '')] = _n
 _PAGES = r'([0-9一二两三四五六七八九十]{1,3})\s*页'
-_BEFORE_SLIDES = re.compile(r'\s*(?:[一1]?[份个套])?\s*(?:共|总共|正好|严格)?\s*' + _PAGES + r'\s*的?\s*')
+_BEFORE_SLIDES = re.compile(
+    r'\s*(?:[一1]?[份个套])?\s*(?:共|总共|正好|严格)?\s*'
+    + _PAGES.replace('页', '[页张]') +
+    r'\s*(?:的\s*(?!(?:.*(?:左右|以上|以下|以内|上下|至|[0-9一二两三四五六七八九十]页|'
+    + _FORMAT_NAMES + r')))[^，,。；;？！!?\n]{0,36})?\s*', re.I)
 _AFTER_SLIDES = re.compile(r'^\s*(?:文件|演示稿)?\s*[,，:]?\s*(?:含封面[,，]?\s*)?'
-                           r'(?:共|总共|一共|总计|总页数为?|分成|做成|正好)\s*' + _PAGES +
+                           r'(?:整个文档|全文|全稿)?\s*(?:共|总共|一共|总计|总页数为?|分成|做成|正好|要求(?:为|共)?|需要)?\s*' + _PAGES +
                            r'(?=\s*(?:$|[,，。；;！？!?、（(]|含封面|包括封面))')
+_SHORT_CONVERSION = re.compile(
+    rf'(?<![a-z0-9])({_FORMAT_NAMES})\s*转(?=\s*{_FORMAT_NAMES}(?![a-z0-9])'
+    r'\s*(?:文件|文档|格式)?\s*(?:$|[,，。;；!！]))', re.I)
+_ASSIGNMENT = re.compile(
+    r'^\s*(?:老师|课程|作业)要求(?:做|制作|交)?\s*(?:一份)?\s*([0-9一二两三四五六七八九十]{1,3}\s*页'
+    r'\s*(?:的)?\s*(?:PPTX?|幻灯片|演示文稿))\s*[,，。]\s*(?:主题(?:是|为)[^，,。!?！？\n]{1,40}[,，。]\s*)?'
+    r'(?:请)?帮我(?:做|制作|生成)(?:一下|一份|出来)?[吧。!！]?\s*$', re.I)
+_RETURN_COPY = re.compile(
+    rf'^\s*(?:请|帮我|麻烦){{0,2}}(?:把|将)?(?:这|那|我上传的|选中的)(?:份|个|张)?\s*({_FORMAT_NAMES})\s*'
+    r'(?:文件|文档|表格)?\s*(?:改好|修改好|修订好|改完|修改完)(?:后|之后)?(?:再)?(?:发给我|发我|给我下载)[吧。!！]?\s*$', re.I)
 _EXCLUDES_COVER = re.compile(r'(?:不含|不包括|不计|不算|另加|除去|加上|不包含)\s*(?:封面|目录|封底|标题页)|'
                              r'(?:封面|目录|封底|标题页).{0,6}(?:另算|另计|不计|不算|除外)')
 _TEXT_ONLY = re.compile(r'(?:只要|只需|只用|直接用|仅需|改用|改成)(?:在对话中|在这里)?(?:文字|文本|口头)(?!文件|附件|文档)|'
@@ -143,6 +157,16 @@ def delivery_format_offer(content):
         from .member_address import addressed_body
         visible = addressed_body(visible.strip())
     visible = _outer_request(visible)
+    # Interpret only explicit return-file and assignment requests. Do not
+    # rewrite the text the user sees, confirms or sends to the writer.
+    visible = _ASSIGNMENT.sub(r'制作\1', visible)
+    visible = _RETURN_COPY.sub(r'生成\1', visible)
+    def convert(match):
+        sentence = match[0]
+        if re.search(r'不|无需|无须|别|怎么|如何|为什么|翻译', sentence):
+            return sentence
+        return _SHORT_CONVERSION.sub(r'\1转成', sentence)
+    visible = _CLAUSE.sub(convert, visible)
     # NFKC maps both Chinese and Western commas to ",". Keep a list of
     # adjacent format names within the scope of its one delivery verb.
     visible = _LIST_COMMA.sub(r'\1、', visible)
@@ -223,5 +247,18 @@ def continuation_offer(content, artifact):
         return None
     goal = (content + f'\n\n沿用此前第 {artifact.revision} 版文件的格式，重新生成 ' + '、'.join(formats)
             + '。仅修改要求变动的部分，保留其余内容，交付完整稿件并另存为新版本。')
-    return {'requested_formats': formats, 'native_formats': formats, 'native_goal': goal,
-            'previous_revision': artifact.revision}
+    result = {'requested_formats': formats, 'native_formats': formats,
+              'previous_revision': artifact.revision}
+    if 'PPTX' in formats:
+        pages = artifact.validation.get('required_slides')
+        revised = re.search(r'(?:改成|改为|调整为|精简到|扩充到|总共|共)\s*' + _PAGES +
+                            r'(?=\s*(?:$|[,，。;；!！]))', content)
+        if revised:
+            pages = _SLIDE_COUNTS.get(revised[1])
+        elif re.search(r'页数|[0-9一二两三四五六七八九十]\s*[页张]|(?:删|加|增|减|扩|缩).{0,6}页', content):
+            pages = None
+        if type(pages) is int and 1 <= pages <= 60 and not _EXCLUDES_COVER.search(content):
+            result['required_slides'] = pages
+            goal += f'演示稿含封面共 {pages} 页，系统将核对最终页数。'
+    result['native_goal'] = goal
+    return result

@@ -48,7 +48,10 @@ class AboutPageTests(SimpleTestCase):
         self.assertContains(page, '多个 AI 一起查错补漏')
         self.assertContains(page, '检查汇报稿')
         self.assertContains(page, '建议改为')
-        self.assertContains(page, '一个 AI 可以制作文件，选两三个 AI 可以交叉复核')
+        self.assertContains(page, '选两位时有一位核验成稿')
+        self.assertContains(page, '另两位分别对照原要求检查成稿')
+        self.assertContains(page, '仍未通过则保留草稿')
+        self.assertContains(page, '不同模型也可能漏掉同一个错误')
         self.assertContains(page, '已有回答也能点「导出文件」')
         self.assertContains(page, '编辑文字并重新排版')
         self.assertContains(page, '新文件不保留原版式、图片和表格结构')
@@ -56,7 +59,7 @@ class AboutPageTests(SimpleTestCase):
         self.assertContains(app, '通用 AI 助手')
         self.assertContains(app, '暂缓全面上线')
         self.assertContains(app, '今天想完成什么？', count=2)
-        for task in ('写汇报提纲', '检查初稿', '比较选择'):
+        for task in ('做课堂作业', '写汇报提纲', '检查初稿', '比较选择'):
             self.assertContains(app, f'>{task}</button>')
 
     def test_product_and_public_page_share_the_walkthrough_and_circle(self):

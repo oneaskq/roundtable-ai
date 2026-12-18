@@ -1,13 +1,16 @@
 """Owner-scoped reference material APIs; extraction never invokes a model."""
+from hashlib import sha256
 import re
 
 from django.db import transaction
 from django.http import HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404
+from django.utils.crypto import constant_time_compare, salted_hmac
 
 from .models import Conversation, Project, SourceMaterial, Task
 from .source_parsers import SourceParseError, corrected_text, parse_uploaded_source
-from .sources import MAX_SOURCE_BYTES, MAX_SOURCES, MAX_TOTAL_SOURCE_CHARS, serialize_source, source_limits, sources_revision
+from .sources import (MAX_OFFICE_BYTES, MAX_SOURCE_BYTES, MAX_SOURCES, MAX_TOTAL_SOURCE_CHARS,
+                      serialize_source, source_limits, sources_revision)
 from .conversation_lock import lock_conversation
 from .views import APIError, api_required, parse_uuid, payload, serialize_conversation
 
@@ -30,10 +33,39 @@ def _result(conversation, owner):
 def _uploaded_file(request):
     files = request.FILES.getlist('file')
     if getattr(request, 'source_upload_too_large', False):
-        raise APIError('上传文件总大小超过2MiB，请拆分后上传。', 413)
+        limit = getattr(request, 'source_upload_limit', MAX_SOURCE_BYTES)
+        raise APIError(f'上传文件总大小超过{limit // 1048576}MiB，请拆分后上传。', 413)
     if len(files) != 1 or set(request.FILES) != {'file'}:
         raise APIError('每次请选择一份文件。')
     return files[0]
+
+
+def _revision_proof(source, digest):
+    return salted_hmac('roundtable.use-copy.v1',
+                       f'{source.owner_id}/{source.conversation_id}/{source.pk}/{source.sha256}/{digest}',
+                       algorithm='sha256').hexdigest()
+
+
+def _switch_copy(request, items, extracted):
+    """Called under the conversation lock. A failed insert rolls back selection too."""
+    if not constant_time_compare(request.POST.get('revision', ''), sources_revision(items)):
+        raise APIError('材料列表已改变，请重新打开原件后再操作。', 409)
+    source = next((s for s in items if str(s.pk) == request.POST.get('use_instead_of')), None)
+    if (not source or source.kind != 'file' or extracted['media_type'] != source.media_type
+            or not constant_time_compare(request.POST.get('copy_proof', ''),
+                                         _revision_proof(source, extracted['sha256']))):
+        raise APIError('无法确认修改版对应的原件。当前材料未切换，请重新生成副本。', 409)
+    original = source.metadata.get('copy_root', str(source.pk))
+    family = [s for s in items if str(s.pk) == original or s.metadata.get('copy_root') == original]
+    version = max(s.metadata.get('copy_version', 1) for s in family) + 1
+    extracted['metadata'].update(copy_root=original, copy_version=version, revised_from=str(source.pk))
+    name, ext = source.name.rsplit('.', 1)
+    stem = re.sub(r' · 修改版 \d+$', '', name) if source.metadata.get('copy_root') else name
+    extracted['name'] = f'{stem[:170]} · 修改版 {version}.{ext}'
+    for previous in family:
+        if previous.included:
+            previous.included = False
+            previous.save(update_fields=['included', 'updated_at'])
 
 
 @api_required('POST')
@@ -45,13 +77,14 @@ def revised_copy(request, source_id):
                                conversation__owner=request.user, kind='file')
     file = _uploaded_file(request)
     try:
-        result, tool = revise(file.read(MAX_SOURCE_BYTES + 1), source, request.POST,
+        result, tool = revise(file.read(MAX_OFFICE_BYTES + 1), source, request.POST,
                               officecli=local_executable(request) if source.metadata.get('format') == 'pptx' else None)
     except SourceParseError as error:
         raise APIError(str(error)) from None
     response = HttpResponse(result, content_type=source.media_type)
     response['Content-Disposition'] = f'attachment; filename="revised.{source.metadata["format"]}"'
     response['X-Roundtable-Tool'] = tool
+    response['X-Roundtable-Copy'] = _revision_proof(source, sha256(result).hexdigest())
     response['Cache-Control'] = 'private, no-store'
     return response
 
@@ -64,7 +97,7 @@ def presentation_notes(request, source_id):
                                conversation__owner=request.user, kind='file')
     if source.metadata.get('format') != 'pptx' or source.metadata.get('layout_review') != 'SlideAudit':
         raise APIError('请选择已通过 SlideAudit 检查的 PPTX 材料。')
-    raw = _uploaded_file(request).read(MAX_SOURCE_BYTES + 1)
+    raw = _uploaded_file(request).read(MAX_OFFICE_BYTES + 1)
     try:
         result = copy_with_layout_notes(raw, source)
     except SourceParseError as error:
@@ -133,6 +166,10 @@ def conversation_sources(request, conversation_id, draft=False):
                                      'conversation': serialize_conversation(conversation)})
         if len(items) >= MAX_SOURCES:
             raise APIError('每个对话最多保存8份资料；请在新对话中继续。', 409)
+        if kind == 'file' and ('use_instead_of' in request.POST or 'copy_proof' in request.POST):
+            if draft:
+                raise APIError('请在原件所在的对话使用修改版。', 409)
+            _switch_copy(request, items, extracted)
         if sum(len(item.content) for item in items if item.included) + len(extracted['content']) > MAX_TOTAL_SOURCE_CHARS:
             raise APIError('已选资料正文合计超过16000字符，请先取消部分资料的本轮引用。', 409)
         source = SourceMaterial.objects.create(conversation=conversation, owner=request.user, kind=kind, **extracted)

@@ -12,9 +12,9 @@
   <title>圆桌 · 能交叉检查的通用 AI 助手</title>
   <link rel="stylesheet" href="{% static 'app.css' %}?v=0.39.0">
   <link rel="stylesheet" href="{% static 'home.css' %}?v=0.38.2">
-  <link rel="stylesheet" href="{% static 'guest-home.css' %}?v=0.39.0">
+  <link rel="stylesheet" href="{% static 'guest-home.css' %}?v=0.41.0">
   <link rel="stylesheet" href="{% static 'attachments.css' %}?v=0.40.0">
-  <link rel="stylesheet" href="{% static 'office.css' %}?v=0.40.0">
+  <link rel="stylesheet" href="{% static 'office.css' %}?v=0.41.0">
   <link rel="icon" type="image/svg+xml" href="{% static 'favicon.svg' %}?v=4">
   <link rel="stylesheet" href="{% static 'report-followup.css' %}?v=0.38.0">
   <script src="{% static 'text-limits.js' %}?v=0.38.0" defer></script>
@@ -25,13 +25,13 @@
   <script src="{% static 'message-math.js' %}?v=0.38.0" defer></script>
   <script src="{% static 'message-code.js' %}?v=0.38.0" defer></script>
   <script src="{% static 'message-format.js' %}?v=0.40.0" defer></script>
-  <script src="{% static 'attachment-files.js' %}?v=0.40.0" defer></script>
-  <script src="{% static 'office-copies.js' %}?v=0.40.0" defer></script>
-  <script src="{% static 'sources.js' %}?v=0.40.0" defer></script>
+  <script src="{% static 'attachment-files.js' %}?v=0.41.0" defer></script>
+  <script src="{% static 'office-copies.js' %}?v=0.41.0" defer></script>
+  <script src="{% static 'sources.js' %}?v=0.41.0" defer></script>
   <link rel="stylesheet" href="{% static 'discussion-status.css' %}?v=0.38.0">
   <script src="{% static 'discussion-timing.js' %}?v=0.38.0" defer></script>
   <script src="{% static 'discussion-presentation.js' %}?v=0.38.0" defer></script>
-  <script src="{% static 'delivery-intent.js' %}?v=0.40.0" defer></script>
+  <script src="{% static 'delivery-intent.js' %}?v=0.41.0" defer></script>
   <script src="{% static 'conversation-outline.js' %}?v=0.38.0" defer></script>
   <script src="{% static 'model-settings.js' %}?v=0.38.0" defer></script>
   <script src="{% static 'composer-drafts.js' %}?v=0.38.0" defer></script>
@@ -43,9 +43,9 @@
   <script src="{% static 'decision-journal.js' %}?v=0.38.0" defer></script>
   <link rel="stylesheet" href="{% static 'discussion-example.css' %}?v=0.38.2">
   <script src="{% static 'discussion-example.js' %}?v=0.38.2" defer></script>
-  <script src="{% static 'guest-home.js' %}?v=0.38.0" defer></script>
+  <script src="{% static 'guest-home.js' %}?v=0.41.0" defer></script>
   <script src="{% static 'chat-organization.js' %}?v=0.38.0" defer></script>
-  <script src="{% static 'app.js' %}?v=0.40.0" defer></script>
+  <script src="{% static 'app.js' %}?v=0.41.0" defer></script>
   {% if request.is_secure and request.get_host == 'yuanzhuo-ai.com' %}<link rel="stylesheet" href="/__icp/footer.css?v=1">{% endif %}
 </head>
 <body>
@@ -370,6 +370,7 @@
               <details id="prompt-menu">
                 <summary>试着问<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></summary>
                 <div class="prompt-choices">
+                  <button type="button" data-prompt="帮我做一份4页的课堂汇报PPT，附一份Excel统计表。图书馆调查共80人，其中60人支持延时开放。请说明调查范围，核对各页数字和表格是否一致。"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M12 17v4m-4 0h8M7 13v-2m5 2V8m5 5v-3"/></svg>做课堂作业</button>
                   <button type="button" data-prompt="帮我写一份课堂汇报提纲。80 份有效问卷中，60 人支持延长图书馆开放时间。请分三页介绍调查样本、主要发现和研究局限。"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="3" width="14" height="18" rx="3"/><path d="M9 8h6M9 12h4m-4 4h2"/></svg>写汇报提纲</button>
                   <button type="button" data-prompt="课堂汇报初稿里写着“全校 75% 的同学支持延长图书馆开放时间”。已知 80 份有效问卷中有 60 人支持。老师要求说明样本、主要发现和研究局限。请交叉检查数字和结论，指出遗漏，再给出修改稿。"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 17c0-3-4-4-4-8a7 7 0 0 1 14 0c0 4-4 5-4 8ZM10 21h4"/></svg>检查初稿</button>
                   <button type="button" data-prompt="两份实习都做产品。甲每周有导师带，单程通勤 70 分钟。乙离家 15 分钟，但只有月末复盘。新人怎么选？什么条件会让建议改变？"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16m-4 0h8M4 7l8-2 8 2M5 7l-3 7h6Zm14 0-3 7h6Z"/></svg>比较选择</button>
@@ -383,6 +384,7 @@
             <button type="button" id="material-presentation" hidden data-prompt="请逐页检查所选演示稿的文字，结合我提供的要求和其他材料，核对关键数字、结论依据和遗漏。按页码列出问题，引用原文，给出能直接替换的改写。区分确定的错误和待核实的内容，没有依据就不要猜。最后注明未检查的页码或内容。只在对话中回答。">逐页检查</button>
             <button type="button" data-prompt="帮我核对所选材料里的关键数字和单位，列出原文依据。遇到识别不清的数字请标出来，不要猜。">核对数字</button>
             <button type="button" id="material-compare" data-prompt="请对照所选材料，列出关键差异和各自的原文依据。没有写明的地方请注明。">对比差异</button>
+            <button type="button" id="material-revise" hidden>修改并导出</button>
           </div>
           <div id="home-team" class="home-team" hidden>
             <button id="home-team-settings" class="home-team-pill" type="button" aria-controls="composer-options">查看讨论成员</button>
@@ -496,7 +498,7 @@
       <div class="source-list-heading" id="source-list-heading" hidden><span id="sources-count"></span><button type="button" id="sources-refresh" class="text-button">重新载入</button></div>
       <p id="sources-status" class="sources-status" role="status" aria-live="polite" hidden></p>
       <div id="sources-list" class="sources-list"></div>
-      <details class="source-help"><summary>支持的格式与使用方式</summary><p>支持 PowerPoint（PPTX）、PDF、Word（DOCX）、Excel（XLSX）、TXT、MD、CSV、JSON、PNG、JPG，以及 PY、JS、HTML、CSS 源码。上传代码前请移除密钥。单份上传上限 2 MB，较大的照片（最多 24 MB）会尝试在本机缩小后上传。相机和相册的打开方式由设备和浏览器决定。</p><p>PPTX 最多 60 页。点材料名可看逐页文字和检查提示。检查不含图片内容和实际放映效果。Word、PPTX、基础 Excel 和 PDF 可在预览中修改副本。仅保存提取结果，生成副本需重选原件。</p><p>仅勾选的材料会发给团队。点击材料名称可核对提取的文字，图片识别有误时可点「校正文字」另存并选用校正版。</p><p>每份最多 12,000 字符，每个对话最多 8 份材料，所选正文合计最多 16,000 字符。</p></details>
+      <details class="source-help"><summary>支持的格式与使用方式</summary><p>支持 PowerPoint（PPTX）、PDF、Word（DOCX）、Excel（XLSX）、TXT、MD、CSV、JSON、PNG、JPG，以及 PY、JS、HTML、CSS 源码。上传代码前请移除密钥。单份 PPTX、DOCX、XLSX、PDF 最多 8 MB，其他文件最多 2 MB，较大的照片（最多 24 MB）会尝试在本机缩小后上传。相机和相册的打开方式由设备和浏览器决定。</p><p>PPTX 最多 60 页。点材料名可看逐页文字和检查提示。部分图表可提取缓存数据，含嵌入工作簿时仅限只读复核。图片内容、图表底表和放映效果需要自行核对。Word、PPTX、基础 Excel 和 PDF 可在预览中修改副本。仅保存提取结果，生成副本需重选原件。点击「用修改版继续复核」可保留原版并切换材料。</p><p>仅勾选的材料会发给团队。点击材料名称可核对提取的文字，图片识别有误时可点「校正文字」另存并选用校正版。</p><p>每份最多 12,000 字符，每个对话最多 8 份材料，所选正文合计最多 16,000 字符。</p></details>
     </section>
     <section id="source-preview" class="source-preview" hidden>
       <div class="source-preview-tools">

@@ -4,13 +4,14 @@ import io
 import re
 import zipfile
 import zlib
-from decimal import Decimal, ROUND_HALF_UP
 from xml.etree import ElementTree as ET
 
 from .office_archive import office_parts
 from .source_parsers import SourceParseError, _bounded_text
-from .sources import MAX_SOURCE_BYTES, MAX_SOURCE_CHARS
-from .table_checks import check_shares
+from .sources import MAX_OFFICE_BYTES, MAX_SOURCE_CHARS
+from .survey_figures import percentage_hints, school_claim
+from .table_checks import check_shares, count_table
+from .chart_sources import chart_cache, chart_conflict, chart_part
 
 
 _P = '{http://schemas.openxmlformats.org/presentationml/2006/main}'
@@ -74,35 +75,11 @@ def _layout_hints(report, slide):
                 yield kind, message, finding
                 emitted.add(kind)
 
-# Restrict recalculation to an explicit fraction on a single line. Matching
-# nearby quantities without an operator can silently change the denominator.
-_PERCENT = re.compile(
-    r'(?<![\w.+/÷×%％\-])(?P<part>[0-9]{1,9}) *[/÷／] *(?P<total>[1-9][0-9]{0,8})'
-    r' *[=＝] *(?P<rate>[0-9]{1,4}(?:\.[0-9]{1,3})?) *[%％](?= *[。！!；;，,、）)]| *$)')
 
-
-def _percentage_hint(text):
-    for row in text.splitlines():
-        if re.search(r'反例|错误|误写|有误|不对|纠错|改错|[?？]', row):
-            continue
-        for match in _PERCENT.finditer(row):
-            part, total, rate = match.groups()
-            # Ignore a trailing fraction in a longer expression or grouped number.
-            prefix = row[:match.start()].rstrip()
-            if prefix and (prefix[-1] in '+-×÷*/=＝.−' or re.search(r'[0-9][,，]?$', prefix)):
-                continue
-            expected = (Decimal(part) * 100 / Decimal(total)).quantize(
-                Decimal(rate), rounding=ROUND_HALF_UP)
-            if expected != Decimal(rate):
-                start, end = match.span('rate')
-                return (f'按原式复算，{part} ÷ {total} 为 {expected}%，与写出的 {rate}% 不符，请核对原始数字。',
-                        {'before': match[0], 'after': row[match.start():start] + str(expected) + row[end:match.end()]})
-
-
-def _read_parts(raw):
+def _read_parts(raw, *, chart_books=None):
     return office_parts(raw, lambda name:
         name in ('[Content_Types].xml', '_rels/.rels', 'ppt/presentation.xml', 'ppt/_rels/presentation.xml.rels')
-        or _SLIDE.fullmatch(name))
+        or _SLIDE.fullmatch(name) or chart_part(name), chart_books=chart_books)
 
 
 def _targets(root, kind):
@@ -193,12 +170,14 @@ def _blocks(tree, *, tables=None):
                     tables.append(rows)
 
 
-def _extract(parts, raw, *, all_checks):
+def _extract(parts, raw, *, all_checks, chart_books=()):
     pages, checks = [], []
     length = 0
     has_text = False
     scope = _SCOPE
     slides = list(_ordered_slides(parts))
+    charts = chart_cache(parts, chart_books or set(), _targets)
+    cached = 0
     visible = set()
     for number, slide in enumerate(slides, start=1):
         tree = slide.find(f'{_P}cSld/{_P}spTree')
@@ -207,6 +186,17 @@ def _extract(parts, raw, *, all_checks):
         hidden = slide.get('show') in ('0', 'false', 'off')
         tables = []
         text = '' if hidden else '\n'.join(block for block in _blocks(tree, tables=tables) if block.strip())
+        body = text
+        for index, chart in enumerate(charts.get(slide, ()), 1):
+            if chart:
+                cached += 1
+                mismatch = chart_conflict(body, chart)
+                if mismatch:
+                    checks.append({'slide': number, 'kind': 'chart_count', 'message': f'图表 {index} ' + mismatch})
+                text = (text + f'\n【图表 {index} 缓存，未核对工作簿】\n' + '\n'.join(s.text for s in chart)).strip()
+            checks.append({'slide': number, 'kind': 'chart', 'message': (
+                f'图表 {index} 已提取可读的缓存值，未检查底表、单位或实际显示，请对照原图。' if chart else
+                f'图表 {index} 无法提取可核对的缓存值，请另附原始表格。')})
         # Escape after joining adjacent runs so a label split by formatting
         # cannot impersonate the page delimiters introduced by the extractor.
         text, changed = _PAGE_LABEL.subn(r'〖\1〗', text)
@@ -229,11 +219,16 @@ def _extract(parts, raw, *, all_checks):
             add('no_text', '未提取到正文，请查看原页是否包含图片或图表。')
             continue
         has_text = True
-        if mismatch := _percentage_hint(text):
+        if school_claim(body):
+            add('sample_scope', '这页给出了全校比例。请核实样本能否代表全校，若仅有问卷数据，请限定为受访者。')
+        for mismatch in percentage_hints(body):
             add('percentage', mismatch[0])
             if text.count(mismatch[1]['before']) == 1:
                 checks[-1]['suggestion'] = mismatch[1]
         for index, rows in enumerate(tables, 1):
+            tally = count_table(rows, context=text)
+            if tally and sum(tally.values) != tally.total:
+                add('table_total', f'第 {index} 张表分项相加为 {sum(tally.values)}，合计写为 {tally.total}。请核对统计范围。')
             result = check_shares(rows, context=text)
             if result and result.issue:
                 add('table_share', f'第 {index} 张表第 {result.row} 行第 {result.column} 列。{result.issue}')
@@ -243,7 +238,11 @@ def _extract(parts, raw, *, all_checks):
             add('dense_text', f'本页有 {count} 个汉字，建议核对阅读密度。')
     if not has_text:
         raise SourceParseError('没有提取到幻灯片正文，图片型文稿可改传截图或 PDF。')
-    reports = _audit(raw, slides)
+    if charts or chart_books:
+        scope = scope.replace('与图表内容', '') + f'提取 {cached} 张图表的可读缓存，未核对底表、单位或实际图形。'
+    if chart_books:
+        scope += '含嵌入工作簿，仅供只读复核。'
+    reports = None if chart_books else _audit(raw, slides)
     if reports is None:
         scope += '未完成 SlideAudit 版式检查，请对照原稿核查。'
     else:
@@ -258,20 +257,23 @@ def _extract(parts, raw, *, all_checks):
     if not all_checks and count > _MAX_CHECKS:
         # Give arithmetic discrepancies priority over advisory layout notes
         # in a bounded preview. Writers must check the full slide deck.
-        checks.sort(key=lambda c: c['kind'] not in ('percentage', 'table_share'))
+        checks.sort(key=lambda c: c['kind'] not in ('percentage', 'table_share', 'table_total', 'chart_count'))
         checks = sorted(checks[:_MAX_CHECKS], key=lambda c: c['slide'])
     return _bounded_text('\n\n'.join(pages)), {
         'slide_count': len(pages), 'scope': scope,
+        **({'read_only': True} if chart_books else {}),
+        **({'cached_charts': cached} if charts else {}),
         'layout_review': 'SlideAudit' if reports is not None else 'skipped',
         'presentation_checks': checks, 'presentation_check_count': count,
     }
 
 
 def extract_presentation(raw: bytes, *, all_checks=False) -> tuple[str, dict]:
-    if len(raw) > MAX_SOURCE_BYTES or not raw.startswith(b'PK\x03\x04'):
-        raise SourceParseError('请上传不超过 2 MiB 的 PPTX 文件。')
+    if len(raw) > MAX_OFFICE_BYTES or not raw.startswith(b'PK\x03\x04'):
+        raise SourceParseError('请上传不超过 8 MiB 的 PPTX 文件。')
     try:
-        return _extract(_read_parts(raw), raw, all_checks=all_checks)
+        books = set()
+        return _extract(_read_parts(raw, chart_books=books), raw, all_checks=all_checks, chart_books=books)
     except (zipfile.BadZipFile, ET.ParseError, RuntimeError, ValueError, OSError, EOFError,
             LookupError, zlib.error, OverflowError):
         raise SourceParseError(_UNSUPPORTED) from None
@@ -279,7 +281,7 @@ def extract_presentation(raw: bytes, *, all_checks=False) -> tuple[str, dict]:
 
 def copy_with_layout_notes(raw, source):
     """Reopen the exact, previously validated document. Never persist either copy."""
-    if len(raw) > MAX_SOURCE_BYTES or hashlib.sha256(raw).hexdigest() != source.sha256:
+    if len(raw) > MAX_OFFICE_BYTES or hashlib.sha256(raw).hexdigest() != source.sha256:
         raise SourceParseError('文件与上传时不同，请重新选择同一份原稿。')
     approved = {(c['slide'], c['kind']): c['message']
                 for c in source.metadata.get('presentation_checks', []) if c.get('engine') == 'SlideAudit'}

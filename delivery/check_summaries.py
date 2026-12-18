@@ -31,4 +31,5 @@ def model_validation(report):
                                         if isinstance(case, dict)]
         projected.append(row)
     return {'passed': report.get('passed') is True, 'checks': projected,
+            **({'comparisons': report['comparisons']} if report.get('comparisons') else {}),
             'scope': report.get('scope', '') if isinstance(report.get('scope', ''), str) else ''}

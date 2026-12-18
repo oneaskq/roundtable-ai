@@ -7,6 +7,16 @@ const window = {};
 vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../static/delivery-intent.js'), 'utf8'), {window});
 const {requestedMode} = window.RoundtableDelivery;
 
+test("route terse student requests and preserve non-file tasks", () => {
+  for (const goal of ["帮我做一份4页的图书馆调查PPT","帮我把这份PDF转Word","PDF 转 Word", "帮我写个PPT，一共5页",
+    "老师要求6页PPT，主题是垃圾分类，帮我做一下","帮我把这份PPT改好后发给我","PDF转Word，不要改内容"]) {
+    assert.equal(requestedMode(goal), "files", goal);
+  }
+  for (const goal of ["怎么把PDF转Word","PDF转Word教程","不要把PDF转Word","翻译：把PDF转Word","帮我写个PPT讲稿"]) {
+    assert.equal(requestedMode(goal), "text", goal);
+  }
+});
+
 test("translate only the example and keep independent checks, recipients and output instructions", () => {
   const {mentionsOfficeFormat,discussionChoice} = window.RoundtableDelivery;
   for (const message of ["帮我翻译：我需要 PDF 文件，同时分析风险", "@DeepSeek 请翻译：请导出 PPT",

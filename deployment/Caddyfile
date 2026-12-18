@@ -1,7 +1,12 @@
 {$ROUNDTABLE_DOMAIN} {
 	encode zstd gzip
 
-	request_body {
+	@materials path_regexp materials ^/api/(draft-sources/[0-9a-fA-F-]+|conversations/[0-9a-fA-F-]+/sources|sources/[0-9a-fA-F-]+/(revised-copy|presentation-notes))/?$
+	request_body @materials {
+		max_size 9MB
+	}
+	@normal not path_regexp normal ^/api/(draft-sources/[0-9a-fA-F-]+|conversations/[0-9a-fA-F-]+/sources|sources/[0-9a-fA-F-]+/(revised-copy|presentation-notes))/?$
+	request_body @normal {
 		max_size 4MB
 	}
 

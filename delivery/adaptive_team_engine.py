@@ -4,7 +4,7 @@ from .execution import readiness
 from .office.exports import native_instructions
 from .planning import PlanToolsUnavailable, SPECIALTY_LABELS, SUPPORTED_TOOLS, parse_plan, plan_prompt, routing_role, schedule
 from .provider import ProviderError, generate_reply
-from .team_config import MAX_OUTPUT_TOKENS, ROLES
+from .team_config import MAX_OUTPUT_TOKENS, ROLES, file_review_roles
 from .team_engine import (_compact_discussion, _json, _public_context, _public_output,
                           _require_approved, _require_supported_review_claims,
                           MAX_PACKET_CHARS, ROLE_INSTRUCTIONS)
@@ -96,12 +96,24 @@ def run_adaptive_team(context, connections, before_step, after_step, *, delivery
     plan = parse_plan(raw_plan, available_tools=tools, delivery_mode=delivery_mode,
                       mandatory_tools=('python_stdio',) if cases else ())
     ordered = schedule(plan)
+    reviewers = file_review_roles(connections) if delivery_mode == 'files' else ()
+    paired = len(reviewers) == 2
+    # A terminal assignment has no downstream consumers. Give it to the writer
+    # in the same call as synthesis if needed. Worst case 1+3+1+2+1+2 = 10.
+    final_assignment = None
+    if paired and len(ordered) > 3:
+        ordered, final_assignment = ordered[:-1], ordered[-1]
     assigned = work_roles(ordered, connections)
     steps = [(item['id'], SPECIALTY_LABELS[item['specialty']], assigned[index])
              for index, item in enumerate(ordered)]
-    steps.extend((role, label, role) for role, label in ROLES if role in ('reviewer', 'synthesizer', 'verifier'))
-    if delivery_mode == 'files':
-        steps.extend([('repair', '修订成员', 'synthesizer'), ('recheck', '再次核验成员', 'verifier')])
+    if not paired:
+        steps.append(('reviewer', '交叉审查成员', 'reviewer'))
+    steps.append(('synthesizer', '完成末项并合稿' if final_assignment else '综合交付成员', 'synthesizer'))
+    if reviewers:
+        from .file_team_engine import review_steps
+        steps.extend(review_steps(reviewers))
+    else:
+        steps.append(('verifier', '最终核验成员', 'verifier'))
     if after_plan:
         after_plan(plan, steps)
     outputs = {}
@@ -110,13 +122,14 @@ def run_adaptive_team(context, connections, before_step, after_step, *, delivery
             {'plan': plan, 'assignment': item,
              'dependencies': {key: outputs[key] for key in item['depends_on']}},
             '根据assignment完成你的工作。独立判断，列出影响结果的证据与待验证问题；不得声称完成尚未使用工具执行的操作。')
-    review = invoke('reviewer', '交叉审查成员', 'reviewer', {'plan': plan, 'work_outputs': outputs},
+    review = '' if paired else invoke('reviewer', '交叉审查成员', 'reviewer', {'plan': plan, 'work_outputs': outputs},
                     '逐项比较work_outputs，按plan.criteria检查遗漏和分歧。每个实质质疑提供依据摘要或可执行验证办法。',
                     covered_contents=outputs.values())
     if delivery_mode == 'files':
         from .file_team_engine import run_file_team
         return run_file_team(public, connections, before_step, after_step, after_check=after_check,
                              preparation={'plan': plan, 'work_outputs': outputs, 'review': review},
+                             reviewers=reviewers, final_assignment=final_assignment,
                              required_tools=tuple(plan['required_tools']), before_tool=before_tool,
                              acceptance_cases=cases, execution_run_id=execution_run_id,
                              before_discussion=before_discussion, discussion=discussion, required_formats=required_formats,

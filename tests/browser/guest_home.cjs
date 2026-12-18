@@ -15,6 +15,67 @@ async function visitor(t, mobile = true) {
   return {page, posted, question:page.locator("#guest-question")};
 }
 
+test("classroom shortcuts are editable, mobile-safe and private until confirmed", async t => {
+  const {page,posted,question} = await visitor(t);
+  for (const width of [320,390,1280]) {
+    await page.setViewportSize({width,height:790});
+    assert.equal(await page.locator("#guest-tasks button:visible").count(),3);
+    assert.ok(await page.locator("#guest-tasks").evaluate(n => n.scrollWidth <= n.clientWidth+1));
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  }
+  await page.locator("#guest-tasks [data-task=classwork]").click();
+  assert.match(await question.inputValue(),/4页.*PPT.*Excel/);
+  assert.ok(await page.locator("#guest-tasks").isHidden());
+  for (const [name,task,expected] of [["调查.pptx","check",/核对原始要求/],["表格.xlsx","edit",/修订后的 Excel/]]) {
+    await question.fill("");
+    const [picker] = await Promise.all([page.waitForEvent("filechooser"),page.locator("#guest-tasks [data-task="+task+"]").click()]);
+    await picker.setFiles({name,mimeType:"application/octet-stream",buffer:Buffer.from("local-only")});
+    assert.match(await question.inputValue(),expected);
+    assert.equal(await page.locator("#guest-files button").count(),1);
+    await page.locator("#guest-files button").click();
+  }
+  assert.deepEqual(posted,[]);
+});
+
+test("classroom example compares a draft and offers both real downloads without submitting a draft", async t => {
+  const {page,posted,question} = await visitor(t);
+  const example = page.locator("#classroom-example");
+  for (const [width,height] of [[320,568],[390,844],[1280,720]]) {
+    await page.setViewportSize({width,height});
+    await page.locator("#guest-see-files").click();
+    assert.equal(await example.locator("#classroom-rate").textContent(),"60%");
+    assert.equal(await example.locator("#classroom-result").isVisible(),false);
+    const toggle = example.locator("#classroom-toggle");
+    await toggle.press("Enter");
+    assert.equal(await example.locator("#classroom-count").textContent(),"60");
+    assert.equal(await example.locator("#classroom-rate").textContent(),"75%");
+    assert.match(await example.locator("#classroom-slide").textContent(),/80 人中/);
+    assert.equal(await example.evaluate(n => n.scrollWidth <= n.clientWidth && n.clientWidth < innerWidth),true);
+    if (width===390) {
+      for (const ext of ["pptx","xlsx"]) {
+        // Native downloads bypass the offline page router. Verify the same
+        // origin, filename and exact response using the isolated fixture.
+        const link = example.locator("a[download$='."+ext+"']");
+        const file = Buffer.from(await link.evaluate(async a => {
+          const url = new URL(a.href);
+          if (url.origin !== location.origin || !a.download) throw new Error("Invalid download target");
+          const response = await fetch(a.href);
+          if (!response.ok) throw new Error(String(response.status));
+          return Array.from(new Uint8Array(await response.arrayBuffer()));
+        }));
+        assert.equal(file.subarray(0,2).toString(),"PK");
+        assert.ok(file.equals(require("node:fs").readFileSync(require("node:path").join(__dirname,"../../static/examples/library."+ext))));
+      }
+    }
+    await toggle.click();
+    assert.equal(await example.locator("#classroom-rate").textContent(),"60%");
+    await page.keyboard.press("Escape");
+    await example.waitFor({state:"hidden"});
+    assert.equal(await question.inputValue(),"");
+  }
+  assert.deepEqual(posted,[]);
+});
+
 test("guest composer and account forms have no discussion preview shortcut", async t => {
   const {page,posted,question} = await visitor(t);
   assert.equal(await page.locator(".guest-main [aria-controls=discussion-example], .auth-card [aria-controls=discussion-example]").count(),0);

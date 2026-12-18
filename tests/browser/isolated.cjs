@@ -73,7 +73,7 @@ async function isolatedPage(browser, errors, mobile, roster = members, options =
       if (options.responses?.has(key)) return route.fulfill({json:options.responses.get(key)});
       if (key === "/api/capabilities") return route.fulfill({json: {team, ...options.capabilities}});
       if (fixtures.has(key)) return route.fulfill({json: fixtures.get(key)});
-      if (/^\/static\/[\w/-]+\.(css|js|svg|png)$/.test(key)) {
+      if (/^\/static\/[\w/-]+\.(css|js|svg|png)$/.test(key) || /^\/static\/examples\/library\.(pptx|xlsx)$/.test(key)) {
         const file = path.join(root, key);
         if (fs.existsSync(file)) return route.fulfill({path: file});
       }

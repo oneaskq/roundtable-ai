@@ -115,7 +115,7 @@ def discussion_output(step, output=None):
                 return '整理建议：' + str(value.get('recommendation', ''))
         except (ValueError, TypeError, AttributeError):
             return '成员回复格式未识别，请查看阶段记录。'
-    if step.role not in ('verifier', 'recheck'):
+    if step.role not in ('verifier', 'recheck', 'peer_verifier', 'peer_recheck'):
         return step.output
     try:
         review = parse_review(step.output)

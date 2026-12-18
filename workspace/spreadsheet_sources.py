@@ -10,8 +10,8 @@ from openpyxl.utils import get_column_letter, range_boundaries
 
 from .office_archive import office_parts
 from .source_parsers import SourceParseError, _bounded_text
-from .sources import MAX_SOURCE_BYTES, MAX_SOURCE_CHARS
-from .table_checks import check_shares
+from .sources import MAX_OFFICE_BYTES, MAX_SOURCE_CHARS
+from .table_checks import check_shares, count_table
 
 
 _SS = '{http://schemas.openxmlformats.org/spreadsheetml/2006/main}'
@@ -28,8 +28,8 @@ def _area(ref):
 
 
 def checked_book(raw, *, editing=False):
-    if len(raw) > MAX_SOURCE_BYTES or not raw.startswith(b'PK\x03\x04'):
-        raise SourceParseError('请选择不超过 2 MiB 的 XLSX 文件。')
+    if len(raw) > MAX_OFFICE_BYTES or not raw.startswith(b'PK\x03\x04'):
+        raise SourceParseError('请选择不超过 8 MiB 的 XLSX 文件。')
     try:
         parts = office_parts(raw, lambda name: True)
         if not any(item.get('PartName') == '/xl/workbook.xml' and item.get('ContentType') == _MAIN
@@ -114,6 +114,11 @@ def _share_warning(visible, title, sheet_number):
     if any(row.keys() - visible[0][1].keys() for _, row in visible):
         return None
     rows = [[row.get(j, '') for j in columns] for _, row in visible]
+    tally = count_table(rows, context=title)
+    if tally and sum(tally.values) != tally.total:
+        address = get_column_letter(columns[tally.column]) + str(visible[-1][0])
+        return (f'第 {sheet_number} 张可见工作表的 {address}。分项相加为 {sum(tally.values)}，'
+                f'合计写为 {tally.total}。请按原始资料核实分项与合计。', None)
     result = check_shares(rows, context=title)
     if result and result.issue:
         address = get_column_letter(columns[result.column - 1]) + str(visible[result.row - 1][0])
@@ -161,7 +166,7 @@ def extract_spreadsheet(raw):
             raise SourceParseError('没有读到可见的单元格，请检查工作表或改传 CSV。')
         return _bounded_text('\n'.join(lines)), {
             'sheets': titles, 'hidden_sheet_count': hidden, 'formula_count': formulas,
-            'share_suggestions': [suggestion for _, suggestion in warnings[:3]],
+            'share_suggestions': [suggestion for _, suggestion in warnings[:3] if suggestion],
             'scope': f'读取 {len(titles)} 张可见工作表的单元格和地址，跳过隐藏表、隐藏行列及图表。'
                      f'检测到 {formulas} 个公式，仅展示公式文字，不执行或核实计算结果。'
                      + ''.join(message for message, _ in warnings[:3])}

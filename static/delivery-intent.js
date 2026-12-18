@@ -119,6 +119,8 @@
       .replace(/^\s*\x60\x60\x60[\s\S]*?(?:^\s*\x60\x60\x60|$(?![\s\S]))/gm, "")
       .replace(/^\s*>.*$/gm, "");
     let mode = "text";
+    if (/^\s*(?:老师|课程|作业)要求(?:做|制作|交)?\s*(?:一份)?\s*[0-9一二两三四五六七八九十]{1,3}\s*页\s*的?\s*(?:PPTX?|幻灯片|演示文稿)\s*[,，。]\s*(?:主题(?:是|为)[^，,。!?！？\n]{1,40}[,，。]\s*)?(?:请)?帮我(?:做|制作|生成)(?:一下|一份|出来)?[吧。!！]?\s*$/iu.test(text) ||
+        /^\s*(?:请|帮我|麻烦){0,2}(?:把|将)?(?:这|那|我上传的|选中的)(?:份|个|张)?\s*(?:pdf|docx?|word|xlsx?|excel|pptx?|powerpoint|工作簿|电子表格|演示文稿|幻灯片)\s*(?:文件|文档|表格)?\s*(?:改好|修改好|修订好|改完|修改完)(?:后|之后)?(?:再)?(?:发给我|发我|给我下载)[吧。!！]?\s*$/iu.test(text)) return "files";
     for (const part of text.split(/[，,。；;！？!?\n]|然后|并且|并(?:将|把)|但(?:是)?/)) {
       const clause = part.trim();
       if (!clause) continue;
@@ -128,6 +130,10 @@
           && !/文件|附件|下载|导出|交付|\b(?:files?|downloads?|attachments?)\b/iu.test(clause)) continue;
       if (textOnly.test(clause)) {
         mode = "text"; continue;
+      }
+      if (!/不|无需|无须|别|翻译/u.test(clause) &&
+          /(?:^|[^a-z0-9])(?:pdf|docx?|word|xlsx?|excel|pptx?|powerpoint|工作簿|电子表格|演示文稿|幻灯片)\s*转\s*(?:pdf|docx?|word|xlsx?|excel|pptx?|powerpoint|工作簿|电子表格|演示文稿|幻灯片)\s*(?:文件|文档|格式)?$/iu.test(clause)) {
+        mode = "files"; continue;
       }
       // Short standalone requests. A format name in prose or a question
       // about a file must not be enough to switch the whole conversation.

@@ -393,7 +393,7 @@ def _copy_pages(raw, order):
         dest.import_pages(src, pages=order)
         dest.save(buf)
     data = buf.getvalue()
-    if len(data) > 2 * 1024 * 1024:
+    if len(data) > 8 * 1024 * 1024:
         raise DocumentError('文件过大。')
     with pdfium.PdfDocument(data) as result:
         if len(result) != len(order) or any(signature(result, i) != row for i, row in enumerate(expected)):

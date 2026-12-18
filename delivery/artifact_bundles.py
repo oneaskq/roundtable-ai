@@ -8,15 +8,42 @@ from .office.exports import MIME, exported_files, native_check, selected_formats
 from .provider import ProviderError
 
 
+def _change_samples(initial, final):
+    """Short, owner-visible excerpts of actual file changes, never model-written claims."""
+    from difflib import SequenceMatcher
+    old = {item['path']: item['content'] for item in initial['files']}
+    changes = []
+    for file in final['files']:
+        path = file['path']
+        if path not in old or old[path] == file['content']:
+            continue
+        before, after = old[path].splitlines(), file['content'].splitlines()
+        # Do not run a diff on arbitrarily many tiny lines in the commit transaction.
+        if max(len(before), len(after)) > 400:
+            continue
+        for tag, a, b, c, d in SequenceMatcher(None, before, after).get_opcodes():
+            if tag == 'equal':
+                continue
+            def excerpt(rows):
+                text = '\n'.join(rows).strip()
+                return text[:140] + ('…' if len(text) > 140 else '')
+            left, right = excerpt(before[a:b]), excerpt(after[c:d])
+            if left != right:
+                changes.append({'path': path, 'before': left, 'after': right})
+            if len(changes) >= 4:
+                return changes
+    return changes
+
+
 def _file_review(run, bundle):
     """Attribute only completed work on the exact draft, never an AI's self-description."""
     from .bundles import parse_bundle
     from .team_engine import parse_review
     steps = {s.role: s for s in run.steps.filter(status='completed',
-        role__in=['synthesizer', 'verifier', 'repair', 'recheck'])}
+        role__in=['synthesizer', 'verifier', 'peer_verifier', 'repair', 'recheck', 'peer_recheck'])}
     revised = 'repair' in steps
     writer = steps.get('repair' if revised else 'synthesizer')
-    reviewer = steps.get('recheck' if revised else 'verifier')
+    role = 'recheck' if revised else 'verifier'
     if not writer:
         return {}
     def identity(step):
@@ -25,22 +52,48 @@ def _file_review(run, bundle):
         if parse_bundle(writer.output) != bundle:
             return {}
         record = {'writer': identity(writer), 'revised': revised}
-        if reviewer and not run.decision_state.get('solo_files'):
-            review = parse_review(reviewer.output)
-            if review['approved'] and not review['issues']:
-                record['reviewer'] = identity(reviewer)
     except (TypeError, ValueError, RecursionError):
         return {}
+    reviewers, unresolved = [], []
+    if not run.decision_state.get('solo_files'):
+        for key in (role, 'peer_' + role):
+            reviewer = steps.get(key)
+            if not reviewer or reviewer.position <= writer.position:
+                continue
+            try:
+                review = parse_review(reviewer.output)
+            except (TypeError, ValueError, RecursionError):
+                unresolved.append('复核回复格式异常，不能确认通过。')
+                continue
+            if review['approved'] and not review['issues']:
+                if identity(reviewer) not in reviewers:
+                    reviewers.append(identity(reviewer))
+            else:
+                unresolved.extend(review['issues'] or ['复核未通过。'])
+    if reviewers:
+        record.update(reviewer=reviewers[0], reviewers=reviewers)
+    last = next((item for item in reversed(run.checks) if item.get('stage') == writer.role), {})
+    unresolved.extend(c['detail'] for c in last.get('checks', []) if c.get('status') == 'failed'
+                      and not c.get('tool') and isinstance(c.get('detail'), str))
+    if unresolved:
+        record['unresolved'] = [s[:320] for s in unresolved[:4]]
     if revised:
         reasons = [c['detail'] for report in run.checks if report.get('stage') == 'synthesizer'
                    for c in report.get('checks', []) if c.get('status') == 'failed'
                    and not c.get('tool') and isinstance(c.get('detail'), str)]
-        if not reasons and 'verifier' in steps:
+        for key in ('verifier', 'peer_verifier'):
+            if key not in steps:
+                continue
             try:
-                reasons = parse_review(steps['verifier'].output)['issues']
+                reasons.extend(parse_review(steps[key].output)['issues'])
+            except (TypeError, ValueError, RecursionError):
+                reasons.append('初稿核验结果格式异常。')
+        record['reasons'] = [reason[:240] for reason in reasons[:4]]
+        if 'synthesizer' in steps:
+            try:
+                record['changes'] = _change_samples(parse_bundle(steps['synthesizer'].output), bundle)
             except (TypeError, ValueError, RecursionError):
                 pass
-        record['reasons'] = [reason[:240] for reason in reasons[:3]]
     return record
 
 
@@ -81,7 +134,10 @@ def save_bundle_artifact(task, owner, bundle, validation, review_status='ready',
     formats = selected_formats(run.decision_state) if run else ()
     checked = check_bundle(normalized, required_formats=[f for f in formats if f not in MIME])
     pages = selected_slides(run.decision_state) if run else None
-    outputs = native_check(normalized, checked, formats, rendered=rendered, required_slides=pages)
+    # Drafts never publish binaries. Their check history comes from the exact
+    # worker draft below, not from a failed attempt to bind absent downloads.
+    outputs = () if review_status == Artifact.ReviewStatus.DRAFT else native_check(
+        normalized, checked, formats, rendered=rendered, required_slides=pages, request_text=task.goal)
     if isinstance(validation, dict) and validation.get('execution'):
         from .execution_evidence import verified_execution
         execution = verified_execution(normalized, validation['execution'])
@@ -103,7 +159,7 @@ def save_bundle_artifact(task, owner, bundle, validation, review_status='ready',
         stored_task = Task.objects.select_for_update().filter(
             pk=task.pk, owner=owner, conversation__owner=owner).first()
         conversation_id = stored_task.conversation_id if stored_task else None
-        if not conversation_id or not Conversation.objects.filter(pk=conversation_id, owner=owner).update(
+        if not conversation_id or stored_task.goal != task.goal or not Conversation.objects.filter(pk=conversation_id, owner=owner).update(
                 updated_at=F('updated_at')):
             raise ProviderError('任务不存在或无权保存文件成果。')
         from .models import TeamRun
@@ -126,8 +182,36 @@ def save_bundle_artifact(task, owner, bundle, validation, review_status='ready',
             if selected_run.decision_state.get('solo_files'):
                 checked['solo_files'] = True
                 checked['scope'] += ' 单模型制作，未做交叉复核。'
-            if outputs and review_status == Artifact.ReviewStatus.READY:
-                checked['file_review'] = _file_review(selected_run, normalized)
+            needed = selected_run.decision_state.get('file_review_count', 0)
+            if needed or any(f in MIME for f in formats):
+                record = _file_review(selected_run, normalized)
+                reviewers = record.get('reviewers', [])
+                if record.get('writer') and review_status == Artifact.ReviewStatus.DRAFT:
+                    stage = 'repair' if record.get('revised') else 'synthesizer'
+                    last = next((item for item in reversed(selected_run.checks) if item.get('stage') == stage), {})
+                    # Copy only validation messages, never an output manifest or
+                    # signed execution result. The writer was matched above.
+                    native_rows = {f'{fmt} 生成与回读' for fmt in formats if fmt in MIME}
+                    native_rows.update(('数据一致性', '修订稿数据复核'))
+                    checked['checks'].extend(c for c in last.get('checks', []) if c.get('check') in native_rows)
+                    if last.get('comparisons'):
+                        checked['comparisons'] = last['comparisons']
+                    if any(f in MIME for f in formats):
+                        checked['scope'] += ' 稿件未通过全部复核，只保存源稿和本版的检查记录。'
+                    checked['passed'] = checked.get('passed') is True and last.get('passed') is True
+                if record.get('revised') and review_status == Artifact.ReviewStatus.READY:
+                    from .office.comparison import check_repair
+                    original = next((c for c in reversed(selected_run.checks) if c.get('stage') == 'synthesizer'), {})
+                    check_repair(original, checked, normalized)
+                    if not checked['passed']:
+                        raise ProviderError('修订稿缺少初稿中的必要数据，不能标记为可交付。')
+                if needed and review_status == Artifact.ReviewStatus.READY and (
+                        len(reviewers) != needed or record.get('unresolved')
+                        or needed == 2 and record.get('writer') in reviewers):
+                    raise ProviderError('缺少本版成稿的完整核验记录，不能标记为可交付。')
+                if checked.get('comparisons'):
+                    record['comparisons'] = checked['comparisons']
+                checked['file_review'] = record
         current_cases = normalize_cases(Conversation.objects.get(pk=conversation_id).acceptance_cases)
         run_cases = normalize_cases(selected_run.acceptance_cases) if selected_run else []
         latest_cases = normalize_cases(latest_run.acceptance_cases) if latest_run else []

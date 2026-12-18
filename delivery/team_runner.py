@@ -188,7 +188,8 @@ class TeamExecution:
                 if claimed != 1:
                     raise RunStopped('成员步骤不存在或已执行，未发起新的模型请求。')
                 if role == 'repair':
-                    self.run.steps.filter(role='verifier', status='pending').update(status='skipped', updated_at=now)
+                    self.run.steps.filter(role__in=['verifier', 'peer_verifier'], status='pending').update(
+                        status='skipped', updated_at=now)
                 TaskEvent.objects.create(task=self.task, kind='agent_started', content=f'{label}开始处理。')
 
     def active_task(self):
@@ -239,7 +240,7 @@ class TeamExecution:
         self.stage_checkpoint.clear()
         pending = list(self.run.interjections.filter(status='pending').exclude(id__in=self.staged_group)
                        .select_related('reply_to_step__run'))
-        if pending and stage in ('verifier', 'recheck'):
+        if pending and stage in ('verifier', 'recheck', 'peer_verifier', 'peer_recheck'):
             raise RunStopped('综合草稿产生后收到新消息，已保留待处理；请在下一轮继续，避免遗漏你的补充。')
         for item in pending:
             content = item.content

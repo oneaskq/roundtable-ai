@@ -12,7 +12,7 @@ from django.test import Client, SimpleTestCase, TestCase, override_settings
 
 from .models import Conversation, Project, SourceMaterial, Task
 from .source_parsers import SourceParseError, parse_uploaded_source
-from .sources import MAX_SOURCE_BYTES, sources_revision
+from .sources import MAX_OFFICE_BYTES, MAX_SOURCE_BYTES, sources_revision
 
 
 WORD_NS = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
@@ -427,8 +427,10 @@ class SourceAPITests(TestCase):
 
     def test_oversized_upload_stops_in_memory_and_saves_nothing(self):
         with patch('tempfile.NamedTemporaryFile', side_effect=AssertionError('must not spill uploaded bytes to disk')):
-            response = self.client.post(self.url, {'file': SimpleUploadedFile('large.txt', b'x' * (MAX_SOURCE_BYTES + 1))})
-        self.assertEqual(response.status_code, 413)
+            for name, limit in (('large.txt', MAX_SOURCE_BYTES), ('large.PPTX', MAX_OFFICE_BYTES)):
+                response = self.client.post(self.url, {'file': SimpleUploadedFile(name, b'x' * (limit + 1))})
+                self.assertEqual(response.status_code, 413)
+                self.assertIn(str(limit // 1048576) + 'MiB', str(response.json()))
         self.assertFalse(SourceMaterial.objects.exists())
 
     def test_invalid_upload_and_toggle_shape_cannot_change_fields(self):

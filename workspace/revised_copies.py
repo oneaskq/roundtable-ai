@@ -6,7 +6,7 @@ import re
 
 from .office_archive import office_parts
 from .source_parsers import SourceParseError, _docx
-from .sources import MAX_SOURCE_BYTES
+from .sources import MAX_OFFICE_BYTES
 
 
 _MISMATCH = '修改后回读内容与预期不一致，已停止下载。请保留原稿。'
@@ -238,7 +238,9 @@ def _pdf(raw, source, data):
 
 
 def revise(raw, source, data, *, officecli=None):
-    if len(raw) > MAX_SOURCE_BYTES or sha256(raw).hexdigest() != source.sha256:
+    if source.metadata.get('read_only'):
+        raise SourceParseError('这份材料仅供只读复核，请先在原软件中修改或移除嵌入对象。')
+    if len(raw) > MAX_OFFICE_BYTES or sha256(raw).hexdigest() != source.sha256:
         raise SourceParseError('文件与上传时不同，请重新选择同一份原件。')
     if data.get('confirm') != 'yes':
         raise SourceParseError('请先核对改动并确认生成副本。')
@@ -254,8 +256,8 @@ def revise(raw, source, data, *, officecli=None):
             result, tool = _pdf(raw, source, data)
         else:
             raise SourceParseError('该格式暂不支持修改副本。')
-        if not result or len(result) > MAX_SOURCE_BYTES:
-            raise SourceParseError('副本无效或超过 2 MiB，请拆分后再试。')
+        if not result or len(result) > MAX_OFFICE_BYTES:
+            raise SourceParseError('副本无效或超过 8 MiB，请拆分后再试。')
         return result, tool
     except SourceParseError:
         raise

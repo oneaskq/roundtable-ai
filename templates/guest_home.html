@@ -1,3 +1,4 @@
+{% load static %}
 <div id="guest-home" class="guest-home" hidden>
   <button type="button" class="guest-shade" aria-label="关闭导航" tabindex="-1" hidden></button>
   <aside id="guest-nav" aria-label="圆桌导航">
@@ -56,6 +57,19 @@
             </button>
           </div>
         </form>
+        <div id="guest-tasks" role="group" aria-label="从常用任务开始">
+          <button type="button" class="guest-pill" data-task="classwork">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M12 17v4m-4 0h8M7 13v-2m5 2V8m5 5v-3"/></svg>做课堂作业
+          </button>
+          <button type="button" class="guest-pill" data-task="check">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="7.2"/><path d="m16 16 5 5M7 10l2.5 2.5L14 8"/></svg>检查 AI 文件
+          </button>
+          <button type="button" class="guest-pill" data-task="edit">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 4H5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h13a2 2 0 0 0 2-2v-7M9 11l8-8 4 4-8 8-5 1z"/></svg>修改并导出
+          </button>
+        </div>
+        <input type="file" id="guest-task-file" accept=".pptx,.docx,.xlsx,.pdf" hidden>
+        <p id="guest-task-help">多个 AI 能检查什么？<button type="button" id="guest-see-files" aria-haspopup="dialog" aria-controls="classroom-example">看课堂示例</button></p>
         <dialog id="guest-pickers" aria-label="添加材料">
           <button type="button" class="picker-grip" aria-label="收起附件菜单"></button>
           <button type="button" data-picker="guest-camera">
@@ -77,3 +91,30 @@
     <footer>圆桌 AI 也可能出错，请核实重要信息。</footer>
   </div>
 </div>
+<dialog id="classroom-example" aria-labelledby="classroom-example-heading">
+  <div class="classroom-top">
+    <span>课堂示例 · 虚构问卷 · <span id="classroom-mode" aria-live="polite">初稿</span></span>
+    <button type="button" class="text-button" id="classroom-close" aria-label="关闭课堂示例">关闭</button>
+  </div>
+  <h2 id="classroom-example-heading">两份作业的数字对得上吗？</h2>
+  <p>老师要求做 4 页 PPT 和一份 Excel。80 人答卷，60 人支持图书馆延时开放，只能说明受访者的看法。</p>
+  <div class="classroom-compare">
+    <div><small>PPT 第 2 页</small><span id="classroom-slide">全校 75% 的同学支持延时开放。</span></div>
+    <div><small>Excel 第 2 行</small>
+      <table><thead><tr><th>选项</th><th>人数 B2</th><th>占比 C2</th></tr></thead>
+        <tbody><tr><td>支持</td><td id="classroom-count">48</td><td id="classroom-rate">60%</td></tr></tbody></table>
+    </div>
+  </div>
+  <div id="classroom-result" hidden>
+    <p><strong>核对人数</strong>　48 ÷ 80 确实是 60%，但 48 人和原题不符。按原题复算，60 ÷ 80 = 75%。</p>
+    <p><strong>核对结论</strong>　抽样范围不明，不能把 80 人的选择推广到全校。第 3 页补充了这项限制。</p>
+    <div class="classroom-download">
+      <a class="button" download="图书馆调查示例.pptx" href="{% static 'examples/library.pptx' %}?v=0.41.0">下载 PPT · 4 页</a>
+      <a class="button" download="图书馆调查示例.xlsx" href="{% static 'examples/library.xlsx' %}?v=0.41.0">下载 Excel</a>
+    </div>
+  </div>
+  <div class="classroom-actions">
+    <button type="button" class="button primary" id="classroom-toggle" aria-expanded="false" aria-controls="classroom-result">看检查结果和修改版</button>
+    <small>预先制作的示例，不调用模型。</small>
+  </div>
+</dialog>

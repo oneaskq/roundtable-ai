@@ -239,10 +239,11 @@ def _write_section(deck, title, items):
         _text(slide, '页码', 847, 473, 54, 35, f'{len(deck.slides):02d}', 16, _GREEN, True, PP_ALIGN.RIGHT)
 
 
-def slides(document, *, required_slides=None):
+def slides(document, *, required_slides=None, figures=None):
     deck = Presentation()
     deck.slide_width, deck.slide_height = Pt(_W), Pt(_H)
     deck.core_properties.author = ''
+    deck.core_properties.last_modified_by = ''
     deck.core_properties.comments = ''
     for i, (title, items) in enumerate(_section_list(document)):
         if (i == 0 and title and len(items) <= 1 and
@@ -277,6 +278,9 @@ def slides(document, *, required_slides=None):
     for hint in info['presentation_checks']:
         if hint['kind'] in ('percentage', 'small_text', 'outside', 'overlap'):
             raise FormatError(f"第 {hint['slide']} 页。{hint['message']}")
+    if figures is not None:
+        from .comparison import presentation_figures
+        figures.extend(presentation_figures(text))
     hints = ' '.join(f"第 {c['slide']} 页，{c['message']}" for c in info['presentation_checks'][:2])
     detail = (f"回读 {len(deck.slides)} 页，核对文字和表格顺序。SlideAudit 与逐页规则共 "
               f"{info['presentation_check_count']} 条提示，未核对实际放映效果。")

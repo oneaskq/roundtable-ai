@@ -11,7 +11,8 @@ from xml.etree import ElementTree
 
 from django.core.files.uploadhandler import MemoryFileUploadHandler, StopUpload
 
-from .sources import CODE_EXTENSIONS, MAX_SOURCE_BYTES, MAX_SOURCE_CHARS, SUPPORTED_EXTENSIONS
+from .sources import (CODE_EXTENSIONS, MAX_OFFICE_BYTES, MAX_SOURCE_BYTES, MAX_SOURCE_CHARS,
+                      OFFICE_EXTENSIONS, SUPPORTED_EXTENSIONS)
 
 
 class SourceParseError(Exception):
@@ -26,8 +27,10 @@ class BoundedMemoryUploadHandler(MemoryFileUploadHandler):
 
     def receive_data_chunk(self, raw_data, start):
         self.total_received += len(raw_data)
-        if self.total_received > MAX_SOURCE_BYTES:
+        limit = MAX_OFFICE_BYTES if PurePosixPath(self.file_name or '').suffix.lower() in OFFICE_EXTENSIONS else MAX_SOURCE_BYTES
+        if self.total_received > limit:
             self.request.source_upload_too_large = True
+            self.request.source_upload_limit = limit
             self.file.close()
             raise StopUpload(connection_reset=True)
         return super().receive_data_chunk(raw_data, start)
@@ -89,7 +92,7 @@ def _docx(raw):
             if not entries or len(entries) > 100:
                 raise SourceParseError('Word文件结构过大，请拆分后上传。')
             names = set()
-            expanded = 0
+            expanded = {'media': 0, 'other': 0}
             for item in entries:
                 path = PurePosixPath(item.filename)
                 folded = item.filename.casefold()
@@ -104,8 +107,10 @@ def _docx(raw):
                 if ('vbaproject' in folded or folded.startswith(('word/activex/', 'word/embeddings/'))
                         or folded.endswith(('.exe', '.dll', '.bin'))):
                     raise SourceParseError('不支持含宏、活动内容或嵌入对象的Word文件。')
-                expanded += item.file_size
-                if (item.file_size > 2 * 1024 * 1024 or expanded > 8 * 1024 * 1024
+                media = folded.startswith('word/media/') and folded.endswith(('.png', '.jpg', '.jpeg', '.gif', '.webp'))
+                pool = 'media' if media else 'other'
+                expanded[pool] += item.file_size
+                if (item.file_size > (MAX_OFFICE_BYTES if media else MAX_SOURCE_BYTES) or expanded[pool] > 8 * 1024 * 1024
                         or item.file_size > max(item.compress_size, 1) * 200):
                     raise SourceParseError('Word文件解压大小或压缩比例超过限制。')
                 if item.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
@@ -177,11 +182,12 @@ def parse_uploaded_source(uploaded):
     extension = PurePosixPath(name).suffix.lower()
     if extension not in SUPPORTED_EXTENSIONS:
         raise SourceParseError('支持 TXT、MD、CSV、JSON、DOCX、XLSX、PPTX、PDF、PNG、JPG、PY、JS、HTML 和 CSS，也可以粘贴文字。')
-    if uploaded.size > MAX_SOURCE_BYTES:
-        raise SourceParseError('文件超过2MiB，请拆分后上传。')
-    raw = uploaded.read(MAX_SOURCE_BYTES + 1)
-    if len(raw) > MAX_SOURCE_BYTES:
-        raise SourceParseError('文件超过2MiB，请拆分后上传。')
+    limit = MAX_OFFICE_BYTES if extension in OFFICE_EXTENSIONS else MAX_SOURCE_BYTES
+    if uploaded.size > limit:
+        raise SourceParseError(f'文件超过{limit // 1048576}MiB，请拆分后上传。')
+    raw = uploaded.read(limit + 1)
+    if len(raw) > limit:
+        raise SourceParseError(f'文件超过{limit // 1048576}MiB，请拆分后上传。')
     media = {'.txt': 'text/plain', '.md': 'text/markdown', '.csv': 'text/csv',
              **{ext: 'text/plain' for ext in CODE_EXTENSIONS},
              '.json': 'application/json', '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',

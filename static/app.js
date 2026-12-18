@@ -95,6 +95,7 @@ async function api(path, options = {}) {
   let data = {};
   if (options.binary && response.ok) {
     data = await response.blob();
+    if (options.withCopyProof) data = {blob:data, proof:response.headers.get("X-Roundtable-Copy")};
   } else if (response.status !== 204) {
     try { data = await response.json(); } catch (cause) {
       if (cause.name === "AbortError") throw cause;
@@ -985,6 +986,15 @@ function renderModelControls(trigger) {
     $("#material-presentation").hidden = !slides;
     $("#opening-title").textContent = count ? (count > 1 ? "想用这些材料做什么？" : "想用这份材料做什么？") : "今天想完成什么？";
     $("#material-compare").hidden = count < 2;
+    const original = count === 1 && sourceState?.revision === state.conversation?.sources_revision
+      ? sourceState?.sources?.find(source => source.included) : null;
+    const output = original && window.RoundtableCopies?.outputFormat(original.name);
+    const revise = $("#material-revise");
+    if (revise) {
+      revise.hidden = !output;
+      if (output) revise.dataset.prompt = window.RoundtableCopies.revisionPrompt(output);
+      else delete revise.dataset.prompt;
+    }
     $("#material-prompts").hidden = !count || Boolean($("#message-input").value || $("#message-input").disabled || state.activeSave || sourcesBusy);
   } else $("#material-prompts").hidden = true;
   const scope = $("#round-sources-only");
@@ -1762,22 +1772,60 @@ function nativeChecks(bundle, items) {
   const record = bundle.file_review || {};
   const {writer, reviewer} = record;
   const label = m => providerName(m.provider) + " · " + m.model;
+  const reviewers = record.reviewers || (reviewer ? [reviewer] : []);
+  const comparisons = record.comparisons || [];
+  const changes = record.changes || [];
   const same = writer && reviewer && writer.provider === reviewer.provider && writer.model === reviewer.model;
   const about = !writer ? "文件检查记录" : !reviewer ? "单模型制作，未做交叉复核" :
+    reviewers.length > 1 ? providerName(writer.provider) + " 起草，" + reviewers.map(r => providerName(r.provider)).join("、") + " 独立复核" :
     same ? "同一模型起草与复核" : providerName(writer.provider) + " 起草，" + providerName(reviewer.provider) + " 复核";
   const reasons = Array.isArray(record.reasons) ? record.reasons : [];
   return el("details", {class:"native-checks"}, [
     el("summary", {text: about + (record.revised ? " · 已返修 1 次" : "")}),
     writer ? el("p", {text: "制作模型　" + label(writer)}) : null,
-    reviewer ? el("p", {text: "复核模型　" + label(reviewer)}) : null,
+    ...reviewers.map(member => el("p", {text:"复核模型　" + label(member)})),
     record.revised ? el("h4", {text: "初稿问题"}) : null,
     ...reasons.map(text => el("p", {text})),
     record.revised && !reasons.length ? el("p", {text:"初稿未通过，详见协作记录。"}) : null,
+    changes.length ? el("details", {class:"native-changes"}, [
+      el("summary", {text:"查看修改前后 · 稿件节选"}),
+      ...changes.map(change => el("div", {}, [
+        el("strong",{dir:"auto", text:change.path}),
+        el("p", {class:"change-before",dir:"auto", text:"修改前　" + (change.before || "（新增）")}),
+        el("p", {class:"change-after",dir:"auto", text:"修改后　" + (change.after || "（删除）")}),
+      ])),
+    ]) : null,
+    comparisons.length ? el("h4", {text:"数据对照"}) : null,
+    ...comparisons.map(row => el("p", {text:row.detail})),
     el("h4", {text:"最终文件检查"}),
     ...items.filter(file => file.detail).map(file => el("p", {}, [
       el("strong",{text:file.format + "　"}),file.detail])),
     el("p", {class:"native-limit",text:(reviewer ? "模型复核的是稿件与检查记录。" : "") +
       "回读只核对文件内容能否按稿件取回，数据来源和实际显示效果仍需确认。"}),
+  ]);
+}
+function fileReviewNote(bundle) {
+  const review = bundle.file_review;
+  if (!review) return null;
+  const draft = bundle.review_status === "draft";
+  const matched = review.comparisons?.find(row => row.status === "passed");
+  const skipped = review.comparisons?.find(row => row.status === "not_run");
+  const issue = draft ? review.unresolved?.[0] : review.reasons?.[0];
+  const note = issue || skipped?.detail || matched?.detail;
+  if (!note && !draft && !review.reviewers?.length) return null;
+  const paired = review.reviewers?.length > 1;
+  const title = draft ? "仍需修改 · 仅保留草稿" : paired ? "两位模型已分别复核成稿" :
+    review.reviewer ? "成稿已复核" : "文件检查";
+  return el("section", {class:"file-review-note" + (draft ? " pending" : "")}, [
+    el("strong", {text:title + (review.revised && !draft ? " · 已返修" : "")}),
+    note ? el("p", {dir:"auto",text:(issue && !draft ? "初稿问题　" : "") + note}) : null,
+    draft && review.unresolved?.length > 1 ? el("details",{},[
+      el("summary",{text:"还有 " + (review.unresolved.length - 1) + " 项待处理"}),
+      ...review.unresolved.slice(1).map(text => el("p",{dir:"auto",text})),
+    ]) : null,
+    !draft && (skipped && issue) ? el("p",{text:skipped.detail}) : null,
+    !draft && bundle.exports?.some(item => item.format === "PPTX") ?
+      el("small",{text:"尚未核对实际放映效果，提交前请打开预览。"}) : null,
   ]);
 }
 function nativeLinks(bundle) {
@@ -1814,7 +1862,7 @@ function nativeLinks(bundle) {
     });
     return link;
   });
-  return el("div", {class:"native-downloads"}, [...links, nativeChecks(bundle, items)]);
+  return el("div", {class:"native-downloads"}, [fileReviewNote(bundle), ...links, nativeChecks(bundle, items)]);
 }
 function bundleMessage(bundle) {
   const label = bundle.review_status === "draft" ? "下载待复核草稿" : "下载文件成果";
@@ -1822,7 +1870,7 @@ function bundleMessage(bundle) {
   const link = exportLink("/api/artifacts/" + encodeURIComponent(bundle.id) + "/download",
     exports ? "全部文件和源稿（ZIP）" : label + " · 第 " + bundle.revision + " 版（ZIP）");
   if (exports) link.className = "native-archive";
-  return el("div", {class: "message assistant"}, [exports, link]);
+  return el("div", {class: "message assistant"}, [exports || fileReviewNote(bundle), link]);
 }
 
 function jumpToChatSection(node, focus) {
@@ -2840,7 +2888,7 @@ function artifactCard(artifact, context) {
       el("div", {}, [el("h3", { text: artifact.name || "成果文件" }), el("p", { class: "artifact-meta", text: [bundle ? `版本 ${artifact.revision || 1}` : "文字文件", bundle ? draft ? "待复核草稿" : "已交付" : "", dateText(artifact.created_at)].filter(Boolean).join(" · ") })]),
       exportLink(`/api/artifacts/${encodeURIComponent(artifact.id)}/download`, bundle ? "下载 ZIP" : "下载"),
     ]),
-    bundle ? nativeLinks(artifact) : null,
+    bundle ? (nativeLinks(artifact) || fileReviewNote(artifact)) : null,
     bundle && draft ? notice("这是待复核版本，尚未通过全部检查或团队核验。可以在对话中补充修改要求。") : null,
     detail,
   ]);
@@ -3787,8 +3835,10 @@ function renderConsentCost() {
   const count = state.conversation?.included_sources_count || 0;
   const materials = count ? `和所选 ${count} 份材料的文字与出处` : "";
   const native = format?.native_goal ? format.native_formats : null;
+  const dualFinal = new Set(selectedMembers().map(member => member.provider + "/" + member.model)).size >= 3;
   const cost = choosing ? "" : soloFiles() ? "单模型制作，只调用 1 次。圆桌会做文件检查，不含其他模型复核、自动返修或运行测试。" :
-    (native ? "模型核对内容，圆桌排版并回读文件。" : state.deliveryMode === "files" ?
+    (native ? (dualFinal ? "一位模型起草，另两位分别复核完整稿件。最多返修一次，圆桌排版并回读文件。" :
+      "模型核对内容，圆桌排版并回读文件。") : state.deliveryMode === "files" ?
     "本轮将制作可下载的文件，支持 Markdown、纯文本、CSV、JSON、网页和源码。" : "") + `每轮最多调用 ${deliveryLimit()} 次。`;
   $("#consent-current-label").textContent = $("#consent-current-option").textContent =
     "仅带当前问题" + (draft.hasQuote ? "（含引用）" : "") + (count ? "和所选材料" : "");
@@ -3850,8 +3900,14 @@ function renderConsentCost() {
     const note = native.includes("XLSX") ? "Excel 按数据表导出，公式样式的输入保留为文字。" : "";
     const revision = format.previous_revision ? "沿用第 " + format.previous_revision + " 版的格式，另存新版本。" : "";
     const pages = format.required_slides ? "演示稿含封面共 " + format.required_slides + " 页，交付前会核对页数。" : "";
+    const sourceState = count && sourcesUI?.getState();
+    const included = sourceState?.revision === state.conversation?.sources_revision
+      ? sourceState?.sources?.filter(source => source.included) : null;
+    const selectedFiles = count && included?.length === count
+      ? "将使用" + included.slice(0,2).map(source => "「" + source.name + "」").join("、") + (count > 2 ? "等 " + count + " 份材料。" : "。")
+      : count ? "将使用所选 " + count + " 份材料。" : "";
     $("#ai-consent-text").textContent = revision + "将制作 " + native.join("、") + " 新文件。"
-      + pages + (count ? "根据材料文字重新排版，不覆盖原件。" : "") + note + cost;
+      + pages + selectedFiles + (count ? "根据材料文字重新排版，不覆盖原件。" : "") + note + cost;
   } else if (chooseFormat) {
     const mapping = format.format_description || `可按 ${format.replacement_formats.join("、")} 交付`;
     $("#ai-consent-text").textContent = `目前无法生成 ${format.requested_formats.join("、")} 文件。\n${mapping}。其余要求沿用原文。`;

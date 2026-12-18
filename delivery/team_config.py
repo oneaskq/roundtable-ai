@@ -29,6 +29,22 @@ MAX_OUTPUT_TOKENS = 4096
 MAX_ROUTING_BYTES = 8192
 
 
+def file_review_roles(connections):
+    """Prefer two different non-author models, strictly within the selected roster."""
+    def identity(role):
+        member = connections[role]
+        return member.provider, member.model
+    seen = {identity('synthesizer')}
+    roles = []
+    for role in ('verifier', 'reviewer', 'challenger', 'proposer'):
+        if identity(role) not in seen:
+            seen.add(identity(role))
+            roles.append(role)
+            if len(roles) == 2:
+                break
+    return tuple(roles) or ('verifier',)
+
+
 def routing_path():
     return Path(getattr(settings, 'TEAM_ROUTING_PATH', Path(settings.DATA_DIR) / 'team-routing.json'))
 

@@ -3,6 +3,7 @@
 (() => {
   "use strict";
   const limit = 2 * 1024 * 1024;
+  const officeLimit = 8 * 1024 * 1024;
   const photoLimit = 24 * 1024 * 1024;
   const imageName = /\.(?:png|jpe?g|webp|hei[cf]|avif)$/iu;
   const imageType = /^image\/(?:png|jpeg|webp|hei[cf]|avif)$/iu;
@@ -18,7 +19,9 @@
     else if (/\.ppt$/iu.test(file.name)) return "请将旧版 PPT 另存为 PPTX 后再上传。";
     else if (/\.xls$/iu.test(file.name)) return "请将旧版 Excel 另存为 XLSX 后再上传。";
     else if (!/\.(?:txt|md|csv|json|docx|xlsx|pptx|pdf|py|js|css|html)$/iu.test(file.name)) return "暂不支持这种文件，可改用粘贴文字。";
-    else if (file.size > limit) return "文件超过 2 MB，请拆分后再上传。";
+    else if (/\.(?:pptx|docx|xlsx|pdf)$/iu.test(file.name)) {
+      if (file.size > officeLimit) return "办公文件超过 8 MB，请拆分后再上传。";
+    } else if (file.size > limit) return "文件超过 2 MB，请拆分后再上传。";
     return "";
   }
 

@@ -1,5 +1,6 @@
 """Real in-memory files. No saved credentials, real model calls or external URLs."""
 from io import BytesIO
+from random import Random
 from unittest.mock import patch
 from zipfile import ZipFile
 
@@ -9,6 +10,7 @@ from django.test import RequestFactory, SimpleTestCase, TestCase, override_setti
 
 from docx import Document
 from openpyxl import Workbook, load_workbook
+from PIL import Image
 from pptx import Presentation
 from pptx.util import Inches
 
@@ -57,6 +59,16 @@ def real_book(*, formula=False):
 
 
 class WorkbookInputTests(SimpleTestCase):
+    def test_total_mismatch_reports_real_address_without_guessing_a_replacement(self):
+        book = Workbook()
+        for row in [('选项', '人数（人）'), ('支持', 60), ('其他', 30), ('合计', 80)]:
+            book.active.append([None, *row])
+        _, meta = extract_spreadsheet(_raw(book))
+        self.assertIn('C4。分项相加为 90，合计写为 80', meta['scope'])
+        self.assertEqual(meta['share_suggestions'], [])
+        book.active.title = '多选'
+        self.assertNotIn('分项相加', extract_spreadsheet(_raw(book))[1]['scope'])
+
     def test_mismatched_shares_point_to_original_cell_and_stay_out_of_source_text(self):
         book = Workbook()
         sheet = book.active
@@ -176,6 +188,25 @@ class OfficeCopyTests(TestCase):
         self.assertEqual(SourceMaterial.objects.count(), 1)
         return response.content
 
+    def test_large_embedded_image_survives_upload_edit_and_recheck_in_memory(self):
+        image = BytesIO()
+        Image.frombytes('RGB', (1024, 1024), Random(41).randbytes(3 * 1024**2)).save(image, 'PNG')
+        deck = Presentation(BytesIO(real_survey()))
+        deck.slides[0].shapes.add_picture(image, Inches(3), Inches(3), width=Inches(2))
+        raw = _raw(deck)
+        self.assertGreater(len(raw), 3 * 1024**2)
+        with patch('tempfile.NamedTemporaryFile', side_effect=AssertionError('must not spill original to disk')):
+            self.upload(raw, 'PPTX')
+            response = self.change(slide='2', before='80%', after='75%')
+            result = self.ready(response)
+            updated = Presentation(BytesIO(result))
+            self.assertEqual(updated.slides[0].shapes[-1].image.blob, image.getvalue())
+            self.assertIn('75%', updated.slides[1].shapes[0].text)
+            use = self.client.post(self.base, {'file': SimpleUploadedFile('更新.pptx', result),
+                'use_instead_of': self.item['id'], 'revision': self.rev, 'copy_proof': response['X-Roundtable-Copy']})
+            self.assertEqual(use.status_code, 201, use.content[:160])
+            self.assertIn('75%', SourceMaterial.objects.get(included=True).content)
+
     def test_same_original_ownership_and_confirmation_are_required(self):
         self.upload(real_survey(), 'pptx')
         request = {'slide':'2', 'before':'80%', 'after':'75%'}
@@ -186,6 +217,38 @@ class OfficeCopyTests(TestCase):
         self.assertEqual(self.client.get(self.url).status_code, 405)
         self.client.force_login(get_user_model().objects.create_user(email='other@example.test'))
         self.assertEqual(self.change(**request).status_code, 404)
+
+    def test_switch_requires_current_list_and_exact_copy_and_preserves_original(self):
+        self.upload(real_survey(), 'pptx')
+        response = self.change(slide='2', before='80%', after='75%')
+        revised = self.ready(response)
+        def use(version=self.rev, raw=revised, proof=response['X-Roundtable-Copy']):
+            return self.client.post(self.base, {'file': SimpleUploadedFile('课堂.pptx', raw),
+                'use_instead_of': self.item['id'], 'revision': version, 'copy_proof': proof})
+        for failed in (use(version='stale'), use(raw=self.original), use(proof='wrong')):
+            self.assertEqual(failed.status_code, 409)
+        self.assertTrue(SourceMaterial.objects.get().included)
+        result = use()
+        self.assertEqual(result.status_code, 201, result.content[:150])
+        self.assertEqual(use().status_code, 409)
+        self.assertEqual(SourceMaterial.objects.count(), 2)
+        old = SourceMaterial.objects.get(pk=self.item['id'])
+        self.assertFalse(old.included)
+        self.assertIn('= 80%', old.content)
+        current = SourceMaterial.objects.get(included=True)
+        self.assertIn('= 75%', current.content)
+        self.assertEqual(current.name, '样例 · 修改版 2.pptx')
+        self.assertEqual(current.metadata['revised_from'], self.item['id'])
+        self.assertNotEqual(result.json()['revision'], self.rev)
+
+    def test_copy_failure_is_atomic_even_after_selection_change(self):
+        self.upload(real_survey(), 'pptx')
+        response = self.change(slide='2', before='80%', after='75%')
+        with patch('workspace.source_views.MAX_TOTAL_SOURCE_CHARS', 1):
+            result = self.client.post(self.base, {'file': SimpleUploadedFile('课件.pptx', response.content),
+                'use_instead_of': self.item['id'], 'revision': self.rev, 'copy_proof': response['X-Roundtable-Copy']})
+        self.assertEqual(result.status_code, 409)
+        self.assertTrue(SourceMaterial.objects.get().included)
 
     def test_ppt_replaces_one_expression_and_preserves_hidden_text_and_speaker_notes(self):
         self.upload(real_survey(), 'pptx')

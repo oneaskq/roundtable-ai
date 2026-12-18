@@ -95,7 +95,7 @@ def serve(directory):
                     {'path': '回答统计.xlsx.csv', 'content': '回答,人数,占比,统计说明\n支持,60,75%,明确支持延长开放\n'
                         '其他回答,20,25%,具体选项未知\n合计,80,100%,有效问卷总数（模拟数据）'},
                 ]}, ensure_ascii=False)
-            if stage in ('verifier', 'recheck'):
+            if stage in ('verifier', 'recheck', 'peer_verifier', 'peer_recheck'):
                 assert packet['system_checks']['passed']
                 return '{"approved":true,"issues":[]}'
             return '调查结果只能描述受访者，支持人数除以有效问卷数为 75%。'
@@ -392,7 +392,8 @@ def serve(directory):
         if response.status_code == 202 and TeamRun.objects.filter(status='queued').exists():
             process_next_run()
         content = {key.lower():value for key,value in response.items()
-                   if key.lower() in ('content-type','content-security-policy','content-disposition','location','cache-control')}
+                   if key.lower() in ('content-type','content-security-policy','content-disposition','location','cache-control',
+                                      'x-roundtable-copy')}
         if 'csrftoken' in response.cookies:
             content['set-cookie'] = response.cookies['csrftoken'].OutputString()
         return {'status':response.status_code,'headers':content,

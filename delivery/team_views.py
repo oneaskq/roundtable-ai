@@ -426,6 +426,9 @@ def collaborate(request, conversation_id):
         decision_state = {}
         if solo_files:
             decision_state['solo_files'] = True
+        elif workflow == 'adaptive' and mode == 'files':
+            from .team_config import file_review_roles
+            decision_state['file_review_count'] = len(file_review_roles(connections))
         if format_offer['requested_formats']:
             decision_state['delivery_format'] = format_offer
         if workflow == 'decision_v1':

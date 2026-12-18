@@ -15,7 +15,7 @@ from django.conf import settings
 from django.http.request import split_domain_port
 
 from .source_parsers import SourceParseError
-from .sources import MAX_SOURCE_BYTES
+from .sources import MAX_OFFICE_BYTES
 
 
 VERSION = '1.0.165'
@@ -65,7 +65,7 @@ def edit_slide(executable, raw, page, shape_id, old, new):
                 creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0), check=False)
             # Output may echo the original passage. Never log or return it.
             if (process.returncode or not json.loads(process.stdout).get('success')
-                    or target.stat().st_size > MAX_SOURCE_BYTES):
+                    or target.stat().st_size > MAX_OFFICE_BYTES):
                 raise SourceParseError('OfficeCLI 未能完成这一处修改，原件未改变。')
             return target.read_bytes()
     except (OSError, ValueError, subprocess.TimeoutExpired):

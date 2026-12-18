@@ -24,6 +24,16 @@ conversation是公开对话，以其中用户的目标和最新要求为依据�
 
 MAX_FILE_RESPONSE_JSON_CHARS = 20000
 
+
+def review_steps(reviewers):
+    yield 'verifier', '成稿核验', reviewers[0]
+    if len(reviewers) == 2:
+        yield 'peer_verifier', '独立复核成稿', reviewers[1]
+    yield 'repair', '修订成员', 'synthesizer'
+    yield 'recheck', '修订稿核验', reviewers[0]
+    if len(reviewers) == 2:
+        yield 'peer_recheck', '独立复核修订稿', reviewers[1]
+
 FILE_SCHEMA = '''输出必须为严格JSON对象，不加代码围栏：{"summary":"面向用户的成果说明与未验证事项","files":[{"path":"文件相对路径","content":"完整UTF-8文本"}]}。
 仅允许md、txt、csv、json、html、css、js、py扩展名，最多12个文件，路径使用正斜杠；禁止绝对路径、上级目录、隐藏密钥文件和Windows保留名。
 文件内容必须完整可下载；不要使用省略号占位，不要嵌入密钥。summary最多2000字，整个JSON尽量在12000字符以内，转义计数硬限20000字符，为后续修改保留上下文空间。
@@ -52,7 +62,7 @@ class FileTeamResult:
 def run_file_team(context, connections, before_step, after_step, *, after_check=None,
                   preparation=None, required_tools=(), before_tool=None, acceptance_cases=None,
                   execution_run_id='', before_discussion=None, discussion=None, required_formats=(), solo=False,
-                  required_slides=None):
+                  required_slides=None, reviewers=('verifier',), final_assignment=None):
     from .acceptance_cases import normalize_cases
     cases = normalize_cases([] if acceptance_cases is None else acceptance_cases)
     if solo and (cases or required_tools or preparation):
@@ -68,8 +78,15 @@ def run_file_team(context, connections, before_step, after_step, *, after_check=
     if 'python_stdio' in required_tools and not cases:
         raise ProviderError('输入输出验收需要用户独立保存的用例；不能使用模型生成的预期结果。')
     public = _public_context(context)
+    request_text = next(item['content'] for item in reversed(public) if item['role'] == 'user')
     discussion = [] if discussion is None else discussion
     labels = dict(ROLES, repair='修订成员', recheck='再次核验成员')
+    roles = {}
+    for stage, label, source in review_steps(reviewers):
+        roles[stage] = source
+        labels[stage] = label
+    paired = len(reviewers) == 2
+    checks = {'verifier', 'recheck', 'peer_verifier', 'peer_recheck'}
     if solo:
         labels['synthesizer'] = '单模型制作文件'
     outputs = {}
@@ -82,7 +99,7 @@ def run_file_team(context, connections, before_step, after_step, *, after_check=
     common += native_instructions(required_formats)
 
     def invoke(stage, packet, instruction, *, large=False, covered_contents=()):
-        role = {'repair': 'synthesizer', 'recheck': 'verifier'}.get(stage, stage)
+        role = roles.get(stage, stage)
         connection = connections.get(role)
         if connection is None or not connection.configured:
             raise ProviderError('团队连接不完整，请刷新团队设置。')
@@ -95,6 +112,10 @@ def run_file_team(context, connections, before_step, after_step, *, after_check=
                                              'entrypoint': 'main.py', 'comparison': 'exact_utf8_stdout'}}
                        if cases else {})
         visible_discussion = _compact_discussion(discussion, covered_contents) if covered_contents else discussion
+        if paired and stage in checks:
+            # User supplements also appear in conversation. Retain their quote
+            # metadata, never the other reviewer's conclusion or worker proposals.
+            visible_discussion = [item for item in discussion if item.get('interjection_id')]
         encoded = _json({'conversation': public, 'discussion': visible_discussion, **({'plan': preparation['plan']} if preparation else {}),
                          **requirement, **packet})
         if len(encoded) > MAX_PACKET_CHARS:
@@ -110,13 +131,14 @@ def run_file_team(context, connections, before_step, after_step, *, after_check=
         else:
             result = _public_output(result)
         after_step(stage, result)
-        if stage not in ('synthesizer', 'repair', 'verifier', 'recheck'):
+        if stage not in checks and stage not in ('synthesizer', 'repair'):
             discussion.append({'member': connection.provider_label, 'role': labels[stage], 'content': result})
         outputs[stage] = result
         return result
 
     def validate(stage, raw):
         nonlocal latest_bundle, latest_validation, rendered
+        from .office.comparison import check_repair
         rendered = ()
         try:
             bundle = parse_bundle(raw)
@@ -124,7 +146,10 @@ def run_file_team(context, connections, before_step, after_step, *, after_check=
             if report['passed']:
                 if before_tool and any(f in MIME for f in required_formats):
                     before_tool()
-                rendered = native_check(bundle, report, required_formats, required_slides=required_slides)
+                rendered = native_check(bundle, report, required_formats, required_slides=required_slides,
+                                        request_text=request_text)
+                if stage == 'repair':
+                    check_repair(latest_validation, report, bundle)
             if report['passed'] and required_tools:
                 from .execution import validate_execution
                 from .execution_evidence import seal_execution
@@ -167,7 +192,9 @@ def run_file_team(context, connections, before_step, after_step, *, after_check=
         prior_covered = (outputs['proposer'], outputs['challenger'], outputs['reviewer'])
     else:
         outputs['reviewer'] = preparation['review']
-        synthesis = preparation
+        synthesis = dict(preparation)
+        if final_assignment:
+            synthesis['final_assignment'] = final_assignment
         prior_covered = (*preparation.get('work_outputs', {}).values(), preparation['review'])
     testing = (' 若计划需要python_unittest，提供至少一个test_*.py并使用标准库unittest编写具体测试；禁止零测试、跳过全部或以恒真断言代替需求验证。'
                if 'python_unittest' in required_tools else '')
@@ -175,39 +202,56 @@ def run_file_team(context, connections, before_step, after_step, *, after_check=
         testing += (' 本轮必须交付根目录main.py，使用Python标准库，从标准输入读取任务数据，'
                     '仅将任务要求的结果写到标准输出，不添加交互提示。系统使用用户独立提供的用例逐字比较UTF-8输出，含空白和换行。'
                     '用例内容不向模型公开；不能修改或生成替代验收标准，不能声称未运行的用例通过。')
-    raw = invoke('synthesizer', synthesis, ROLE_INSTRUCTIONS['synthesizer'] + FILE_SCHEMA + testing,
+    writer = ROLE_INSTRUCTIONS['synthesizer']
+    if paired:
+        writer = ('根据原要求、工作安排和分工结果合稿。逐项核对验收条件，不能把分工结论当作证据。'
+                  '若有 final_assignment，你还须完成该项工作并将结果写入完整稿件。')
+    raw = invoke('synthesizer', synthesis, writer + FILE_SCHEMA + testing,
                  large=True, covered_contents=prior_covered)
     bundle, report = validate('synthesizer', raw)
     if report.get('execution') and any(item['status'] == 'not_run' and item.get('reason_code') != 'missing_tests'
                                       for item in report['execution']['report']['checks']):
         raise TeamReviewError('必需的运行检查或独立验收尚未完成；已保留草稿与原因，没有自动消耗修订调用。',
                               bundle=bundle, validation=report)
-    review = ''
-    if bundle is not None and report['passed']:
-        review = invoke('verifier', {'review': outputs['reviewer'], 'final_draft': bundle,
-                                    'system_checks': report}, ROLE_INSTRUCTIONS['verifier'],
-                        covered_contents=(outputs['reviewer'],))
-        try:
-            _require_approved(review)
-            return FileTeamResult(bundle, report, rendered)
-        except TeamReviewError:
-            pass
+    def objections(stage):
+        failed = []
+        for key in ([stage, 'peer_' + stage] if paired else [stage]):
+            packet = {'final_draft': bundle, 'system_checks': report}
+            instruction = ROLE_INSTRUCTIONS['verifier']
+            if paired:
+                instruction = instruction.replace('，并检查 review 中的关键质疑是否得到处理', '')
+                focus = ('逐份核对原始数据、单位、计算及跨文件一致性，检查抽样范围和事实依据。'
+                         if key.startswith('peer_') else
+                         '对照用户原话和所选资料，逐条检查页数、内容覆盖、格式、引用以及可用性。')
+                instruction = ('独立审查完整成稿。' + focus + '具体问题请附文件位置、依据和可操作的修订建议。'
+                               '未自动核对的项目继续自行检查，不得声称看到了放映画面。' + instruction)
+            else:
+                packet['review'] = outputs['reviewer']
+            answer = invoke(key, packet, instruction, covered_contents=(outputs['reviewer'],))
+            try:
+                _require_approved(answer)
+            except TeamReviewError:
+                failed.append(answer)
+        return failed
 
-    # One bounded correction is already included in the consented seven-call cap.
+    review = []
+    if bundle is not None and report['passed']:
+        review = objections('verifier')
+        if not review:
+            return FileTeamResult(bundle, report, rendered)
+
+    # One bounded correction is already included in the consented call cap.
     corrected = invoke('repair', {'candidate': raw, 'review': outputs['reviewer'],
-                                 'system_checks': report, 'final_review': review or '静态检查未通过，尚未进行模型核验。'},
-                       '你负责唯一一次修订。根据系统实际检查和审查意见修复候选文件，保留正确内容，不能通过隐去问题声称完成。' + FILE_SCHEMA + testing,
+                                 'system_checks': report, 'final_review': (review if paired else review[0])
+                                 if review else '静态检查未通过，尚未进行模型核验。'},
+                       '你负责唯一一次修订。按原始资料、系统检查和所有审查意见修复候选文件，保留正确内容。'
+                       '不能通过删除数据、改换表头或编造数字来绕过错误。依据不足时写明需要核实的原始记录。' + FILE_SCHEMA + testing,
                        large=True, covered_contents=(outputs['reviewer'],))
     bundle, report = validate('repair', corrected)
     if bundle is None or not report['passed']:
         raise TeamReviewError('一次修订后文件检查仍未通过；已保留草稿和检查记录，请查看问题后继续修改。',
                               bundle=latest_bundle, validation=latest_validation)
-    review = invoke('recheck', {'review': outputs['reviewer'], 'final_draft': bundle,
-                               'system_checks': report}, ROLE_INSTRUCTIONS['verifier'],
-                    covered_contents=(outputs['reviewer'],))
-    try:
-        _require_approved(review)
-    except TeamReviewError:
+    if objections('recheck'):
         raise TeamReviewError('修订后的文件仍有待解决问题；已保留可下载草稿和检查记录，本轮未完成。',
-                              bundle=bundle, validation=report) from None
+                              bundle=bundle, validation=report)
     return FileTeamResult(bundle, report, rendered)

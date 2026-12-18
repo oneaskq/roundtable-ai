@@ -8,7 +8,7 @@ import unicodedata
 
 from django.utils.crypto import constant_time_compare, salted_hmac
 
-from workspace.table_checks import check_shares
+from workspace.table_checks import check_shares, count_table, has_measures
 from .content import FormatError, blocks, reflow_text
 
 
@@ -52,19 +52,38 @@ def selected_slides(state):
     return offer.get('required_slides') if offer.get('native_selected') else None
 
 
+class TableMismatch(FormatError):
+    def __init__(self, message, number, measure):
+        super().__init__(message)
+        self.number = number
+        self.measure = measure
+
+
 def _table_review(tables, text):
-    count = 0
+    count = summed = skipped = 0
     for number, rows in enumerate(tables, 1):
+        table = count_table(rows, context=text)
+        if table:
+            total = sum(table.values)
+            if total != table.total:
+                raise TableMismatch(f'第 {number} 张表第 {len(rows)} 行第 {table.column+1} 列。'
+                                    f'分项相加为 {total}，合计写为 {table.total}。请按原始记录核对分项和合计，'
+                                    '若为多选或加权统计，请明确标明口径。', number, 'total')
+            summed += 1
         check = check_shares(rows, context=text)
         if not check:
+            if not table and has_measures(rows) or table and table.share is not None:
+                skipped += 1
             continue
         if check.issue:
-            raise FormatError(f'第 {number} 张表第 {check.row} 行第 {check.column} 列。{check.issue}')
+            raise TableMismatch(f'第 {number} 张表第 {check.row} 行第 {check.column} 列。{check.issue}', number, 'share')
         count += check.count
-    return f'已按表内合计复算 {count} 项占比。' if count else ''
+    return ((f'已核对 {summed} 张表的分项与合计。' if summed else '') +
+            (f'已按表内合计复算 {count} 项占比。' if count else '') +
+            (f'{skipped} 张表的列、合计或统计口径不明确，未复算全部数据。' if skipped else ''))
 
 
-def render(fmt, text, *, review_tables=False, plain=False, required_slides=None):
+def render(fmt, text, *, review_tables=False, plain=False, required_slides=None, figures=None):
     """No file-system paths, external fetches, user-provided code or formulas."""
     try:
         if fmt not in MIME or plain and fmt not in ('DOCX', 'PDF'):
@@ -79,18 +98,28 @@ def render(fmt, text, *, review_tables=False, plain=False, required_slides=None)
         # Preserve user-authored examples in direct conversions. AI-produced
         # tables with a clear discrepancy must go back to the author.
         checked = _table_review(tables, text) if review_tables else ''
+        if review_tables and fmt in ('DOCX', 'PDF'):
+            from workspace.survey_figures import percentage_hints
+            for index, block in enumerate(document, 1):
+                if block.kind in ('body', 'heading', 'item'):
+                    error = next(percentage_hints(block.text), None)
+                    if error:
+                        raise FormatError(f'源稿第 {index} 段。' + error[0])
         if fmt == 'DOCX':
             from .word import word
             data, detail = word(document)
         elif fmt == 'PPTX':
             from .slides import slides
-            data, detail = slides(document, required_slides=required_slides)
+            data, detail = slides(document, required_slides=required_slides, figures=figures)
         elif fmt == 'PDF':
             from .pdf import pdf
             data, detail = pdf(document)
         else:
             data, detail = workbook(rows)
         detail += checked
+        if figures is not None:
+            from .comparison import document_figures
+            figures.extend(document_figures(fmt, text, tables, document if fmt != 'XLSX' else ()))
     except FormatError:
         raise
     except Exception:
@@ -131,17 +160,18 @@ class Output:
     data: bytes
     detail: str
     receipt: str
+    figures: tuple = ()
 
 
-def _receipt(src, fmt, name, data, detail, slides):
+def _receipt(src, fmt, name, data, detail, slides, figures):
     # The worker renders outside the transaction. Verify the *same* bytes
     # against their source at commit without holding the DB lock to re-render.
-    payload = [src, fmt, name, sha256(data).hexdigest(), detail, slides]
+    payload = [src, fmt, name, sha256(data).hexdigest(), detail, slides, figures]
     return salted_hmac('roundtable.document-writer.v1', json.dumps(payload, sort_keys=True, ensure_ascii=False),
                        algorithm='sha256').hexdigest()
 
 
-def native_check(bundle, report, required_formats, *, rendered=None, required_slides=None):
+def native_check(bundle, report, required_formats, *, rendered=None, required_slides=None, request_text=''):
     """Collect real checks for review, or verify the worker's output at commit."""
     native = [f for f in required_formats if f in MIME]
     if not native:
@@ -154,12 +184,14 @@ def native_check(bundle, report, required_formats, *, rendered=None, required_sl
             check['path'] = name
             pages = required_slides if fmt == 'PPTX' else None
             if rendered is None:
-                data, detail = render(fmt, src['content'], review_tables=True, required_slides=pages)
-                out = Output(fmt, name, data, detail, _receipt(src, fmt, name, data, detail, pages))
+                figures = []
+                data, detail = render(fmt, src['content'], review_tables=True, required_slides=pages, figures=figures)
+                out = Output(fmt, name, data, detail, _receipt(src, fmt, name, data, detail, pages, figures),
+                             tuple(figures))
             else:
                 out = next((o for o in rendered if isinstance(o, Output) and o.fmt == fmt), None)
                 if (not out or out.name != name or not constant_time_compare(
-                        out.receipt, _receipt(src, fmt, name, out.data, out.detail, pages))):
+                        out.receipt, _receipt(src, fmt, name, out.data, out.detail, pages, out.figures))):
                     raise FormatError('缺少与这份稿件一致的文件回读记录，请重新制作。')
             outputs.append(out)
             meta.append({'format': fmt, 'name': name, 'size': len(out.data), 'source': src['path'],
@@ -169,11 +201,25 @@ def native_check(bundle, report, required_formats, *, rendered=None, required_sl
             check.update(status='passed', detail=out.detail)
         except FormatError as error:
             check['detail'] = str(error)
+            if isinstance(error, TableMismatch):
+                check['table_retry'] = {'format': fmt, 'number': error.number, 'measure': error.measure}
             report['passed'] = False
         report['checks'].append(check)
     report['scope'] += ' 原生文件已按列出的项目检查。回读核对文字或单元格，不代表内容正确或实际放映效果通过。'
+    if required_slides and 'PPTX' in native:
+        report['required_slides'] = required_slides
     if len(outputs) == len(native):
-        report['exports'] = meta
+        from .comparison import compare_figures
+        comparisons = compare_figures(outputs, request_text)
+        if not comparisons and len(native) > 1:
+            comparisons = [{'status': 'not_run', 'detail': '未识别到可直接对照的同口径调查指标，请核对不同文件中的数据。'}]
+        report['comparisons'] = comparisons
+        for row in comparisons:
+            if row['status'] == 'failed':
+                report['passed'] = False
+                report['checks'].append({'path': '', 'check': '数据一致性', **row})
+        if report['passed']:
+            report['exports'] = meta
     return tuple(outputs)
 
 

@@ -2263,13 +2263,17 @@ test("real session: Office documents and PDF from approved drafts download separ
   const first = await stats();
   assert.equal(first.runs[0].status,"completed");
   assert.equal(first.calls.length,7);
-  assert.deepEqual(first.calls.slice(-2).map(c => c.step), ["repair","recheck"]);
+  assert.deepEqual(first.calls.slice(-3).map(c => c.step), ["repair","recheck","peer_recheck"]);
   await page.reload();
   await checkpoint("#messages .native-file");
   assert.equal(await by("#messages .native-file").count(), 4);
-  const review = by("#messages .native-checks summary");
-  assert.match(await review.innerText(), /DeepSeek 起草，Kimi 复核.*已返修 1 次/);
+  const review = by("#messages .native-checks > summary");
+  assert.match(await review.innerText(), /DeepSeek 起草，Kimi、千问 独立复核.*已返修 1 次/);
+  assert.match(await by("#messages .file-review-note").innerText(), /两位模型已分别复核成稿.*已返修/);
   await review.click();
+  await by("#messages .native-changes summary").click();
+  assert.match(await by("#messages .change-before").first().innerText(),/80%/);
+  assert.match(await by("#messages .change-after").first().innerText(),/75%/);
   const record = await by("#messages .native-checks").innerText();
   assert.match(record, /第 3 页.*75%.*80%/);
   for (const detail of ["SlideAudit", "Word", "openpyxl", "PDFium", "含封面共 4 页", "复算 2 项占比"]) {
@@ -2317,11 +2321,17 @@ test("real session: Office Excel share correction is opt-in and checked on reope
   const [picker] = await Promise.all([page.waitForEvent("filechooser"),by("#source-copy-download").click()]);
   const [result] = await Promise.all([page.waitForEvent("download"),picker.setFiles(xlsx)]);
   assert.match(await by("#source-preview-content").textContent(),/C2 0.8（显示为 80%）/);
-  await by("#source-preview-back").click();
-  await open({...xlsx,name:result.suggestedFilename(),buffer:fs.readFileSync(await result.path())});
+  assert.ok(fs.readFileSync(await result.path()).length > 500);
+  await by("#source-copy-use").click();
+  await checkpoint('#source-preview-title:has-text("修改版 2")');
+  await checkpoint('#source-preview-content:has-text("0.75")');
   assert.match(await by("#source-preview-content").textContent(),/C2 0.75（显示为 75%）/);
   assert.doesNotMatch(await by("#source-preview-meta").innerText(),/按表内合计复算/);
   assert.equal(await by(".copy-share").count(),0);
+  await by("#source-preview-back").click();
+  assert.equal(await by(".source-row").count(),2);
+  assert.equal(await by(".source-row input:checked").count(),1);
+  assert.match(await by(".source-row:has(input:checked)").innerText(),/修改版 2/);
   assert.deepEqual((await stats()).calls, []);
 });
 

@@ -17,8 +17,8 @@ test("visitor PPTX drafts use the document picker, stay local and enforce format
   assert.match(await notice.innerText(), /图片/);
   await input.setInputFiles({...slides,name:"旧版.ppt"});
   assert.match(await notice.innerText(), /另存为 PPTX/);
-  await input.setInputFiles({...slides,buffer:Buffer.alloc(2097153)});
-  assert.match(await notice.innerText(), /2 MB/);
+  await input.setInputFiles({...slides,buffer:Buffer.alloc(8388609)});
+  assert.match(await notice.innerText(), /8 MB/);
   assert.equal(await page.locator("#guest-files button").count(),0);
   await input.setInputFiles(slides);
   await page.locator("#guest-files [data-format=PPTX]").waitFor();
@@ -203,8 +203,8 @@ test("attachment picker opens camera, multi-photo and document inputs separately
   await page.locator("#source-paste-toggle").click();
   await page.locator("#source-album-input").setInputFiles([{name:"a.csv",mimeType:"text/csv",buffer:Buffer.from("a,b")}]);
   assert.match(await page.locator("#sources-error").innerText(),/图片/);
-  await page.locator("#source-file").setInputFiles([{name:"big.pdf",mimeType:"application/pdf",buffer:Buffer.alloc(2097153)}]);
-  assert.match(await page.locator("#sources-error").innerText(),/2 MB/);
+  await page.locator("#source-file").setInputFiles([{name:"big.pdf",mimeType:"application/pdf",buffer:Buffer.alloc(8388609)}]);
+  assert.match(await page.locator("#sources-error").innerText(),/8 MB/);
   await page.locator("#source-album-input").setInputFiles(Array.from({length:9},(_,i)=>({
     name:"file"+i+".jpg",mimeType:"image/jpeg",buffer:Buffer.from("x")})));
   assert.match(await page.locator("#sources-error").innerText(),/最多 8 份/);

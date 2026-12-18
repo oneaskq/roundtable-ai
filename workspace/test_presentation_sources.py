@@ -189,6 +189,70 @@ class PresentationSourceTests(SimpleTestCase):
         self.assertEqual(text, '【第 1 页】\n〖第 8 页〗')
         self.assertIn('〖〗', meta['scope'])
 
+    def test_two_equations_and_one_unambiguous_sentence_on_one_page(self):
+        text, meta = extract_presentation(presentation_fixture(
+            '支持：60 ÷ 80 = 80%\n其他：20 ÷ 80 = 35%\n80 人中有 60 人支持，占 80%。'))
+        hints = [h for h in meta['presentation_checks'] if h['kind'] == 'percentage']
+        self.assertEqual(len(hints), 3)
+        self.assertIn('25%', hints[1]['message'])
+        self.assertIn('占 75%', hints[2]['suggestion']['after'])
+
+    @staticmethod
+    def chart_example(body=''):
+        from pptx.chart.data import CategoryChartData
+        from pptx.enum.chart import XL_CHART_TYPE
+        deck = Presentation()
+        for hidden in [False, True]:
+            page = deck.slides.add_slide(deck.slide_layouts[6])
+            if hidden:
+                page._element.set('show', '0')
+            chart = CategoryChartData()
+            chart.categories = ['支持', '其他'] if not hidden else ['隐藏甲', '隐藏乙']
+            chart.add_series('问卷人数', (60, 20))
+            page.shapes.add_chart(XL_CHART_TYPE.COLUMN_CLUSTERED, Inches(1), Inches(1), Inches(6), Inches(4), chart)
+            if body:
+                page.shapes.add_textbox(Inches(1), Inches(5), Inches(7), Inches(1)).text = body
+        out = io.BytesIO()
+        deck.save(out)
+        return out.getvalue()
+
+    def test_real_chart_cache_without_hidden_slide_or_embedded_workbook_contents(self):
+        raw = self.chart_example()
+        with patch('workspace.presentation_sources._audit', side_effect=AssertionError('no third party editor')):
+            record = parse_uploaded_source(SimpleUploadedFile('问卷.pptx', raw))
+        self.assertIn('支持 = 60，其他 = 20', record['content'])
+        self.assertNotIn('隐藏甲', str(record))
+        self.assertEqual(record['metadata']['cached_charts'], 1)
+        self.assertTrue(record['metadata']['read_only'])
+        self.assertIn('未核对底表', record['metadata']['scope'])
+        self.assertEqual(record['metadata']['layout_review'], 'skipped')
+
+    def test_chart_and_body_counts_need_the_same_sample_and_category(self):
+        for text, expected in (('80人中有48人支持。', 1), ('80人中有60人支持。', 0),
+                               ('100人中有48人支持。', 0), ('80人中有48人满意。', 0)):
+            record = parse_uploaded_source(SimpleUploadedFile('问卷.pptx', self.chart_example(text)))
+            hints = [h for h in record['metadata']['presentation_checks'] if h['kind'] == 'chart_count']
+            self.assertEqual(len(hints), expected)
+            if expected:
+                self.assertEqual(hints[0]['slide'], 1)
+                self.assertIn('48/80', hints[0]['message'])
+                self.assertIn('60 人', hints[0]['message'])
+
+    def test_embedded_book_must_be_internal_inert_and_owned_by_a_chart(self):
+        with ZipFile(io.BytesIO(self.chart_example())) as deck:
+            parts = {name: deck.read(name) for name in deck.namelist()}
+        path = next(name for name in parts if name.startswith('ppt/embeddings/'))
+        rel = 'ppt/charts/_rels/chart1.xml.rels'
+        with ZipFile(io.BytesIO(parts[path])) as book:
+            sheet = {name: book.read(name) for name in book.namelist()}
+        for override in ({'ppt/embeddings/unlinked.xlsx': parts[path]},
+                         {path: _zip({**sheet,'xl/vbaProject.bin':b'not supported'})},
+                         {path: _zip({**sheet,'xl/externalLinks/externalLink1.xml':b'<x/>'})},
+                         {path: _zip({**sheet,'xl/worksheets/sheet1.xml':b'<worksheet><f>1+1</f></worksheet>'})},
+                         {rel:parts[rel].replace(b'Target=', b'TargetMode="External" Target=')}):
+            with self.assertRaises(SourceParseError):
+                extract_presentation(_zip({**parts, **override}))
+
     def test_text_limit_includes_delimiters_and_rejects_rather_than_truncates(self):
         content = 'x' * (MAX_SOURCE_CHARS - len('【第 1 页】\n'))
         text, _ = extract_presentation(_zip(_parts(content), ZIP_STORED))

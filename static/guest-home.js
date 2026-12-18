@@ -91,6 +91,8 @@
     }
     function render(error = "") {
       const active = hasDraft();
+      id("guest-tasks").hidden = active;
+      id("guest-task-help").hidden = active;
       const excess = measure(question.value, messageLimit).excess;
       question.style.height = "auto";
       question.style.height = question.scrollHeight + "px";
@@ -112,7 +114,54 @@
       files.push(...selection);
       renderFiles(id("guest-files"), render);
       render();
+      return true;
     }
+    function start(prompt) {
+      question.value = prompt;
+      render();
+      question.focus();
+    }
+    const taskFile = id("guest-task-file");
+    const example = id("classroom-example"), toggle = id("classroom-toggle");
+    function showRevision(show) {
+      id("classroom-mode").textContent = show ? "修改版" : "初稿";
+      id("classroom-slide").textContent = show ? "80 人中有 60 人支持，占 75%。" : "全校 75% 的同学支持延时开放。";
+      id("classroom-count").textContent = show ? "60" : "48";
+      id("classroom-rate").textContent = show ? "75%" : "60%";
+      id("classroom-result").hidden = !show;
+      toggle.setAttribute("aria-expanded", String(show));
+      toggle.textContent = show ? "再看初稿" : "看检查结果和修改版";
+      example.scrollTop = 0;
+    }
+    id("guest-see-files").addEventListener("click", () => {
+      showRevision(false);
+      example.showModal();
+      toggle.focus({preventScroll:true});
+    });
+    id("classroom-close").addEventListener("click", () => example.close());
+    toggle.addEventListener("click", () => showRevision(id("classroom-result").hidden));
+    id("guest-tasks").addEventListener("click", event => {
+      const task = event.target.closest("button[data-task]")?.dataset.task;
+      if (!task || home.hidden || hasDraft()) return;
+      if (task === "classwork") {
+        start("帮我做一份4页的课堂汇报PPT，附一份Excel统计表。图书馆调查共80人，其中60人支持延时开放。请说明调查范围，核对各页数字和表格是否一致。");
+        question.select();
+        return;
+      }
+      taskFile.dataset.task = task;
+      taskFile.click();
+    });
+    taskFile.addEventListener("change", () => {
+      const file = taskFile.files[0];
+      taskFile.value = "";
+      if (!file || hasDraft() || home.hidden) return;
+      const format = window.RoundtableCopies.outputFormat(file.name);
+      if (!format) return render("请选择 PPTX、DOCX、XLSX 或 PDF 文件。");
+      if (!add([file], false)) return;
+      start(taskFile.dataset.task === "check"
+        ? "请检查这份 AI 制作的文件。逐项核对原始要求、关键数字和结论依据，标明具体位置、原文和改法。缺少原始要求或依据时，请列出还无法确认的内容。"
+        : window.RoundtableCopies.revisionPrompt(format));
+    });
     for (const button of pickers.querySelectorAll("[data-picker]")) {
       const field = id(button.dataset.picker);
       button.addEventListener("click", () => {
@@ -174,6 +223,7 @@
     });
 
     function reset() {
+      if (example.open) example.close();
       resetDrop();
       owner = null;
       files = [];

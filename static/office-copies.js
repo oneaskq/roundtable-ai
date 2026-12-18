@@ -1,7 +1,7 @@
 "use strict";
 
 // The source library retains extracted text. Ask for the same original at the
-// moment of export, and never keep a File or edited blob in application state.
+// moment of export. Only the open preview holds the optional copy for reuse.
 window.RoundtableCopies = (() => {
   const mime = {
     pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
@@ -66,9 +66,13 @@ window.RoundtableCopies = (() => {
     update();
   }
 
-  function controls({item, make, api, signal, active, onReflow}) {
+  function controls({item, make, api, signal, active, onReflow, onUseCopy}) {
     const meta = item.metadata, fmt = meta.format;
     const controls = make("div", "office-copies");
+    if (meta.read_only) {
+      controls.append(make("p", "copy-note", "只读复核。可检查已提取的文字与图表缓存，底表请另行上传。"));
+      return controls;
+    }
     const ppt = fmt === "pptx", pdf = fmt === "pdf", excel = fmt === "xlsx";
     const hints = Array.isArray(meta.presentation_checks) ? meta.presentation_checks : [];
     const suggestions = hints.filter(h => h?.kind === "percentage" && typeof h.suggestion?.before === "string" &&
@@ -91,6 +95,19 @@ window.RoundtableCopies = (() => {
       status.id = prefix + "-status"; status.setAttribute("role", "status");
       if (notes) panel.append(button, input, hint, status);
       else panel.append(hint, button, input, status);
+      let pending = null;
+      const use = make("button", "button primary", "用修改版继续复核");
+      use.type = "button"; use.id = "source-copy-use"; use.hidden = true;
+      const discard = () => { pending = null; use.hidden = true; };
+      signal?.addEventListener("abort", discard, {once:true});
+      if (!notes && onUseCopy) panel.append(use);
+      use.addEventListener("click", async () => {
+        if (!pending || !active() || use.disabled) return;
+        use.disabled = true;
+        try {
+          if (await onUseCopy(pending)) discard();
+        } finally { if (active()) use.disabled = false; }
+      });
       let snapshot;
       button.addEventListener("click", () => {
         if (!active() || button.disabled || (form && !form.reportValidity())) return;
@@ -104,7 +121,7 @@ window.RoundtableCopies = (() => {
       });
       form?.addEventListener("input", event => {
         // Selecting the original fires an input event *before* change.
-        if (event.target !== input) { snapshot = null; status.textContent = ""; }
+        if (event.target !== input) { snapshot = null; discard(); status.textContent = ""; }
       });
       input.addEventListener("change", async () => {
         const file = input.files[0];
@@ -117,6 +134,7 @@ window.RoundtableCopies = (() => {
         const body = snapshot || new FormData();
         snapshot = null;
         const fields = form ? [...form.elements] : [button];
+        discard();
         fields.forEach(field => field.disabled = true);
         status.textContent = "正在核对原件并生成副本…";
         try {
@@ -124,11 +142,17 @@ window.RoundtableCopies = (() => {
           if (!notes) body.append("confirm", "yes");
           const action = notes ? "presentation-notes" : "revised-copy";
           const binary = mime[fmt];
-          const blob = await api("/api/sources/" + encodeURIComponent(item.id) + "/" + action,
-            {method:"POST", body, signal, binary});
+          const result = await api("/api/sources/" + encodeURIComponent(item.id) + "/" + action,
+            {method:"POST", body, signal, binary, withCopyProof:!notes});
           if (!active()) return;
+          const blob = notes ? result : result.blob;
           save(blob, fmt, file.name.slice(0, -fmt.length-1) + (notes ? "-检查备注." : "-修改副本.") + fmt);
           status.textContent = notes ? "已请求下载，请在演讲者备注中查看检查结果。" : "已请求下载副本，请打开文件核对效果。";
+          if (!notes && result.proof && onUseCopy) {
+            pending = {blob, proof:result.proof};
+            use.hidden = false;
+            status.textContent += "当前仍显示原版。继续复核会上传副本并选用其文字，旧版保留并取消勾选。不会自动发送给模型。";
+          }
         } catch (error) {
           if (active()) status.textContent = error.status || error.name === "Error" ? error.message : "未能生成副本，请重试。";
         } finally {
@@ -193,7 +217,7 @@ window.RoundtableCopies = (() => {
         };
         if (hint === suggestions[0]) apply();
         if (suggestions.length > 1) {
-          const choice = make("button", "text-button", "第 " + hint.slide + " 页");
+          const choice = make("button", "text-button", "第 " + hint.slide + " 页 · " + hint.suggestion.before.slice(0, 40));
           choice.type = "button";
           choice.addEventListener("click", apply);
           suggest.append(choice);
@@ -221,5 +245,12 @@ window.RoundtableCopies = (() => {
     }
     return controls;
   }
-  return {supports: fmt => Object.hasOwn(mime, fmt), controls, exportText};
+  function outputFormat(name) {
+    const extension = /\.([^.]+)$/.exec(name)?.[1].toLowerCase();
+    return Object.hasOwn(mime, extension) ? ({pptx:"PPTX", docx:"Word", xlsx:"Excel", pdf:"PDF"})[extension] : "";
+  }
+  function revisionPrompt(format) {
+    return "根据所选材料，生成一份修订后的 " + format + " 文件。逐项检查数字和结论，只纠正有依据的错误，保留其余内容，并列出未能核实之处。";
+  }
+  return {supports: fmt => Object.hasOwn(mime, fmt), controls, exportText, outputFormat, revisionPrompt};
 })();

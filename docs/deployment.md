@@ -106,13 +106,19 @@ docker compose --env-file .env.production ps
 
 保持 `PUBLIC_BASE_URL` 为站点源地址，不要加上 `/app/`。代理须将 `/app/`、`/manifest.webmanifest` 和 `/sw.js` 转发至 Django。网页 App 的启动路径为 `/app/`，标识和作用域仍为 `/`，原用户无需重装。官网主域名首页由代理添加备案页脚，应用页和安装页由模板显示，其他域名需使用自己的备案信息。
 
-### 检查图片上传和文字识别
+### 检查材料上传、修改和文字识别
 
-默认镜像已安装中英文 OCR，Caddy 允许最大 4 MB 的请求体。若使用其他部署方式，请核对以下设置。
+默认镜像已安装中英文 OCR，Caddy 对材料上传和副本接口允许最大 9 MB 的请求体，其他请求维持 4 MB。若使用其他部署方式，请核对以下设置。
 
 - 在运行 Web 的环境中，以应用账号执行 `tesseract --list-langs`，确认有 `chi_sim` 和 `eng`。Ubuntu 可安装 `tesseract-ocr tesseract-ocr-chi-sim tesseract-ocr-eng`。
-- 应用按文件内容限制每份 2 MiB。手机可先选择不超过 24 MiB 的图片，浏览器在需要时处理后再上传。代理还需要容纳 multipart 表单边界和文件名。请检查每一层公网 HTTPS 代理，包括 CDN 和独立的 Nginx 站点配置。
-- 如果 Nginx 默认限制为 1 MiB，可仅为 `/api/draft-sources/<uuid>` 和 `/api/conversations/<uuid>/sources` 两条路径设置 `client_max_body_size 2112k;` 和 `client_body_buffer_size 2112k;`，用内存容纳正常请求。沿用原来的转发目标、请求头、访问控制和超时设置。先用实际运行的配置执行 `nginx -t`，成功后再重载。
+- 应用对单份 PPTX、DOCX、XLSX、PDF 限制为 8 MiB，其他文件为 2 MiB。手机可先选择不超过 24 MiB 的图片，浏览器在需要时处理后再上传。代理还需要容纳 multipart 表单边界和文件名。请检查每一层公网 HTTPS 代理，包括 CDN 和独立的 Nginx 站点配置。
+- Nginx 可仅对下列四条路径设置 `client_max_body_size 8256k;` 和 `client_body_buffer_size 8256k;`，用内存容纳正常请求。按同时上传人数评估内存。沿用原来的转发目标、请求头、访问控制和超时设置。先用实际运行的配置执行 `nginx -t`，成功后再重载。
+  - `/api/draft-sources/<uuid>`
+  - `/api/conversations/<uuid>/sources`
+  - `/api/sources/<uuid>/revised-copy`
+  - `/api/sources/<uuid>/presentation-notes`
+
+用带图片且大于 2 MiB 的合成 PPTX 测试上传、重选原件、修改、下载和再次复核。文件超过 8 MiB 时应被拒绝，其他类型仍受各自限制。
 
 通过公网域名，用测试账号在新对话和已有对话中各上传一张 1 至 2 MiB、含有清晰文字的 JPG。点开材料核对识别结果，无需发起讨论。遇到 413 时，先看响应类型。HTML 通常来自代理，应用返回的 JSON 会说明具体限制。若小图也无法识别，检查 Web 进程能否找到 OCR 程序和语言包。
 

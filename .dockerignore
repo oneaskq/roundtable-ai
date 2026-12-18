@@ -18,5 +18,7 @@
 !static/**/*.svg
 !static/icons/*.png
 !static/about/roundtable.webp
+!static/examples/library.pptx
+!static/examples/library.xlsx
 !static/**/*.html
 !deployment/entrypoint.sh

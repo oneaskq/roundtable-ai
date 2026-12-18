@@ -44,6 +44,7 @@ def _table(doc, rows):
 def word(document):
     doc = Document()
     doc.core_properties.author = ''
+    doc.core_properties.last_modified_by = ''
     doc.core_properties.comments = ''
     section = doc.sections[0]
     section.page_height, section.page_width = Cm(29.7), Cm(21)

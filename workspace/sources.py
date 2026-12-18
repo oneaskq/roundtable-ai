@@ -4,6 +4,9 @@ import json
 
 
 MAX_SOURCE_BYTES = 2 * 1024 * 1024
+MAX_OFFICE_BYTES = 8 * 1024 * 1024
+OFFICE_EXTENSIONS = ('.docx', '.xlsx', '.pptx', '.pdf')
+OFFICE_MEDIA = ('word/media/', 'ppt/media/', 'xl/media/')
 MAX_SOURCE_CHARS = 12000
 MAX_TOTAL_SOURCE_CHARS = 16000
 MAX_SOURCES = 8
@@ -14,6 +17,7 @@ SUPPORTED_EXTENSIONS = ('.txt', '.md', '.csv', '.json', '.docx', '.xlsx', '.pptx
 
 def source_limits():
     return {'max_files': MAX_SOURCES, 'max_bytes': MAX_SOURCE_BYTES,
+            'max_office_bytes': MAX_OFFICE_BYTES, 'office_extensions': list(OFFICE_EXTENSIONS),
             'max_chars': MAX_SOURCE_CHARS, 'max_total_chars': MAX_TOTAL_SOURCE_CHARS,
             'supported_extensions': list(SUPPORTED_EXTENSIONS)}
 
