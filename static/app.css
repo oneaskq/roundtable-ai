@@ -151,7 +151,7 @@ button svg, label svg { width: 17px; height: 17px; flex: none; }
   height: 25px;
   flex: none;
   background: currentColor;
-  mask: url("favicon.svg?v=3") center / contain no-repeat;
+  mask: url("favicon.svg?v=4") center / contain no-repeat;
 }
 
 .brand {
@@ -667,6 +667,7 @@ body.sidebar-motion .sidebar { transition: width .18s ease, transform .2s ease; 
   color: var(--ink);
 }
 .sidebar-header .brand { width: auto; font-size: 20px; padding-inline: 6px; letter-spacing: -.5px; }
+.sidebar-header .brand .roundtable-logo { width: 23px; height: 23px; }
 #sidebar-toggle { color: var(--muted); width: 44px; height: 44px; }
 #mobile-new { display: none; }
 .sidebar-actions { padding: 4px 6px 8px; }

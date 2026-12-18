@@ -56,6 +56,7 @@
 }
 .guest-nav-head { padding: 4px 6px 4px 18px; min-height: 52px; justify-content: space-between; }
 .guest-nav-head strong { font-size: 20px; letter-spacing: -.5px; }
+.guest-home .roundtable-logo { width: 23px; height: 23px; margin-right: 8px; vertical-align: -.21em; }
 #guest-collapse, #guest-expand, #guest-more { width: 44px; height: 44px; flex: none; }
 #guest-collapse { color: var(--muted); }
 #guest-nav nav { padding: 8px 6px 12px; }
@@ -195,7 +196,8 @@
 .guest-review-actions .text-button { margin-right: auto; }
 @media (max-width: 760px) {
   .guest-body > header { position: relative; padding: 8px 16px; }
-  .guest-body > header strong { display: block; position: absolute; left: 50%; transform: translateX(-50%); }
+  .guest-body > header strong { display: block; position: absolute; left: 50%; transform: translateX(-50%); white-space: nowrap; }
+  .guest-body > header .roundtable-logo { width: 21px; height: 21px; margin-right: 6px; }
   #guest-register { display: none; }
   #guest-nav { position: fixed; z-index: 7; inset: 0 auto 0 0; width: min(310px, 85vw); background: var(--paper); }
   #guest-nav nav > * { min-height: 48px; font-size: 15px; }

@@ -25,6 +25,21 @@ class AboutPageTests(SimpleTestCase):
         self.assertNotContains(page, '/static/icons/')
         self.assertNotRegex(page.content.decode(), r'(?i)deepseek|kimi|qwen|千问|两到三个 AI')
 
+    def test_product_and_public_page_share_the_walkthrough_and_circle(self):
+        for url in ('/', '/about/'):
+            with self.subTest(url=url):
+                page = self.client.get(url)
+                self.assertTemplateUsed(page, 'conversion_example.html')
+                self.assertContains(page, 'class="roundtable-logo"', count=3 if url == '/about/' else None)
+                self.assertContains(page, 'favicon.svg?v=4')
+                self.assertContains(page, 'discussion-example.css')
+                self.assertContains(page, 'discussion-example.js')
+                self.assertContains(page, 'id="demo-share"', count=1)
+                self.assertContains(page, 'name="example-case"', count=3)
+                self.assertNotContains(page, '两份实习，')
+                self.assertNotContains(page, '实习选择示例')
+                self.assertNotContains(page, 'href="#mark"')
+
     def test_about_assets_are_available_and_included_in_docker(self):
         html = self.client.get('/about/').content.decode()
         assets = set(re.findall(r'(?:href|src)="/static/([^"?#]+)', html))

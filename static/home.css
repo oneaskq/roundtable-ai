@@ -144,6 +144,3 @@
 .one-turn-choice small { font-weight: 400; font-size: 12px; color: var(--muted); }
 #review-fields > #review-history { margin-top: 10px; }
 #review-history:has(:checked) small, #consent-history:has(:checked) small { display: none; }
-@media (forced-colors: active) {
-  .example-conditions label:has(:checked) { outline: 1px solid Highlight; outline-offset: -1px; }
-}

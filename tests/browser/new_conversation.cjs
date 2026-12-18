@@ -124,7 +124,7 @@ test("a review survives model setup in this view only, never submitting or savin
   assert.deepEqual(errors, []);
 });
 
-test("the local example changes with the schedule and works before login without saving anything", async t => {
+test("the product example compares identical traffic mixes before and after login without sending anything", async t => {
   const browser = await launch();
   t.after(() => browser.close());
   const errors = [];
@@ -133,23 +133,39 @@ test("the local example changes with the schedule and works before login without
     const writes = [];
     page.on("request", req => { if (req.method() !== "GET") writes.push(req.url()); });
     if (guest) await page.locator("#guest-expand").click();
-    const show = guest ? page.getByRole("button",{name:"实习选择示例"}) : page.locator(".home-intro button");
+    const show = guest ? page.getByRole("button",{name:"产品决策示例"}) : page.locator(".home-intro button");
     const modal = page.locator("#discussion-example");
     await show.click();
     assert.equal(await modal.isVisible(), true);
     assert.match(await modal.innerText(), /不调用模型/);
     assert.equal(await modal.locator("#example-use").isVisible(), !guest);
-    for (const [key, advice] of [["original","优先和 A"], ["classes","先问两家"], ["schedule","先和 B"]]) {
-      await modal.locator('[value="' + key + '"]').check();
-      assert.match(await modal.locator("section:visible h3").innerText(), new RegExp(advice));
+    const next = modal.locator(".demo-next");
+    const share = modal.locator("#demo-share");
+    for (const [key, heading] of [["overview","多出的 800 人"], ["channels","两个渠道"], ["decision","暂缓全面上线"]]) {
+      if(key!=="overview") await next.click();
+      assert.ok(await modal.locator('[value="' + key + '"]').isChecked());
+      assert.match(await modal.locator("section:visible h3").innerText(), new RegExp(heading));
     }
+    await share.press("Home");
+    for(let value=0;value<=100;value+=5){
+      if(value)await share.press("ArrowRight");
+      assert.equal(await share.inputValue(),String(value));
+      const old=value*20+(100-value)*5, current=value*19+(100-value)*4;
+      const actual=await modal.locator("[data-count]").allTextContents();
+      assert.deepEqual(actual.map(s=>Number(s.replace(/,/g,""))),[old,current]);
+      assert.deepEqual(await modal.locator("[data-rate]").allTextContents(),[old/100+"%",current/100+"%"]);
+      assert.equal(old-current,100);
+    }
+    await next.click();
+    assert.ok(await modal.locator('[value="overview"]').isChecked());
     await page.keyboard.press("Escape");
     assert.equal(await modal.isVisible(), false);
     assert.equal(await show.evaluate(n => n === document.activeElement), true);
     await page.setViewportSize({width: 320, height: 568});
     await page.addStyleTag({content: "#discussion-example *{font-size:18px!important}"});
     await show.click();
-    assert.equal(await modal.locator('[value="original"]').isChecked(), true);
+    assert.equal(await modal.locator('[value="overview"]').isChecked(), true);
+    assert.equal(await share.inputValue(),"80");
     assert.ok(await modal.evaluate(n => n.scrollWidth <= n.clientWidth + 1));
     assert.deepEqual(writes, []);
     if (guest) {
@@ -157,15 +173,19 @@ test("the local example changes with the schedule and works before login without
       await page.locator("#guest-collapse").click();
       assert.ok(await page.locator("#guest-question").isVisible());
     } else {
-      await modal.locator('[value="schedule"]').check();
+      await modal.locator('[value="decision"]').check();
+      await share.press("ArrowLeft");
       await modal.locator("#example-use").click();
       const input = page.locator("#message-input");
-      assert.match(await input.inputValue(), /A 每周要到岗四天/);
+      const draft = await input.inputValue();
+      assert.match(draft, /占比都调整为 75%/);
+      assert.match(draft, /付费率为 19%/);
+      assert.doesNotMatch(draft, /暂缓全面上线/);
       assert.equal(await page.locator("#ai-consent").isVisible(), false);
       await show.click();
       assert.equal(await modal.locator("#example-use").isVisible(), false);
       await page.keyboard.press("Escape");
-      assert.match(await input.inputValue(), /A 每周要到岗四天/);
+      assert.equal(await input.inputValue(),draft);
     }
     await page.close();
   }
@@ -624,7 +644,7 @@ test("study walkthrough recalculates five gaps locally and fills only an empty c
     const writes=[];
     page.on("request",req=>{if(req.method()!=="GET")writes.push(req.url());});
     if (guest) await page.locator("#guest-expand").click();
-    const open=guest ? page.getByRole("button",{name:"实习选择示例"}) : page.locator(".home-intro button");
+    const open=guest ? page.getByRole("button",{name:"产品决策示例"}) : page.locator(".home-intro button");
     await open.click();
     const modal=page.locator("#discussion-example");
     const study=modal.locator("#example-study");
@@ -646,7 +666,7 @@ test("study walkthrough recalculates five gaps locally and fills only an empty c
     await page.addStyleTag({content:"#discussion-example *{font-size:18px!important}"});
     await study.getByRole("button",{name:"时段",exact:true}).click();
     assert.ok(await modal.evaluate(n=>n.scrollWidth<=n.clientWidth+1));
-    await modal.getByRole("button",{name:"实习选择"}).click();
+    await modal.getByRole("button",{name:"产品决策"}).click();
     assert.equal(await study.isVisible(),false);
     assert.equal(await study.locator(".answer-chart").count(),0);
     await modal.getByRole("button",{name:"学习日程"}).click();

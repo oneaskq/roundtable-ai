@@ -1,0 +1,81 @@
+<div class="conversion-demo{% if promo %} demo-feature{% endif %}">
+  <div class="demo-intro">
+    {% if promo %}
+      <p class="kicker">讨论示例</p>
+      <h2 id="example-title">付费率翻倍，<br>该全面上线吗？</h2>
+    {% endif %}
+    <p class="example-question">我们把新手引导从五步减到两步。旧版和新版先后各有 1 万人试用，7 天内付费的人数从 800 增至 1,600。这次增长能归功于改版吗？</p>
+    <fieldset class="demo-steps" hidden>
+      <legend class="demo-sr">切换讨论阶段</legend>
+      <label>
+        <input type="radio" name="example-case" value="overview" aria-controls="demo-overview" checked>
+        <span><small aria-hidden="true">01</small>初步判断</span>
+      </label>
+      <label>
+        <input type="radio" name="example-case" value="channels" aria-controls="demo-channels">
+        <span><small aria-hidden="true">02</small>交叉核验</span>
+      </label>
+      <label>
+        <input type="radio" name="example-case" value="decision" aria-controls="demo-decision">
+        <span><small aria-hidden="true">03</small>决策建议</span>
+      </label>
+    </fieldset>
+  </div>
+  <div class="demo-paper">
+    {% if promo %}
+      <div class="demo-heading"><span class="roundtable-logo" aria-hidden="true"></span>圆桌讨论<small>模拟数据 · 不调用模型</small></div>
+    {% endif %}
+    <div class="demo-results">
+      <section id="demo-overview" data-case="overview">
+        <h3>多出的 800 人，从哪里来？</h3>
+        <div class="demo-evidence demo-bars" aria-label="两批用户的 7 天付费率">
+          <div class="demo-bar"><span>旧版</span><span class="bar-line" aria-hidden="true"></span><strong>8%</strong></div>
+          <div class="demo-bar"><span>新版</span><span class="bar-line" aria-hidden="true"></span><strong>16%</strong></div>
+        </div>
+        <div class="demo-voices">
+          <p><strong>产品判断</strong><span>少走三步，用户能更早体验核心功能。我倾向于扩大试用，看看增长能否持续。</span></p>
+          <p><strong>数据追问</strong><span>两批人分别从哪里来？主动搜索的用户可能本来就更愿意付费。先拆开渠道看一看。</span></p>
+        </div>
+      </section>
+      <section id="demo-channels" data-case="channels">
+        <h3>两个渠道的付费率都降了</h3>
+        <div class="demo-evidence">
+          <table class="demo-table">
+            <caption>各渠道从旧版到新版的变化</caption>
+            <thead><tr><th scope="col">旧版 → 新版</th><th scope="col">用户占比</th><th scope="col">7 天付费率</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">主动搜索</th><td>20% → 80%</td><td>20% → 19%</td></tr>
+              <tr><th scope="row">内容推荐</th><td>80% → 20%</td><td>5% → 4%</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="demo-voices">
+          <p><strong>数据核验</strong><span>如果沿用旧版各渠道的付费率，只把搜索用户占比从 20% 提到 80%，整体付费率就能达到 <b>17%</b>。</span></p>
+          <p><strong>产品追问</strong><span>新版实际只有 16%。如果两版的用户来源比例相同，付费人数会差多少？</span></p>
+        </div>
+      </section>
+      <section id="demo-decision" data-case="decision">
+        <h3>暂缓全面上线，先做对照实验</h3>
+        <div class="demo-evidence demo-comparison">
+          <div class="demo-rates" aria-label="按相同用户比例计算的付费率">
+            <div>旧版<strong data-rate="old">17%</strong></div>
+            <div>新版<strong data-rate="new">16%</strong></div>
+          </div>
+          <div class="demo-mix" hidden>
+            <label for="demo-share"><span>搜索 <b data-share="search">80%</b></span><small>拖动调整占比</small><span>推荐 <b data-share="feed">20%</b></span></label>
+            <input id="demo-share" aria-label="两版统一的搜索用户占比" type="range" min="0" max="100" step="5" value="80">
+          </div>
+        </div>
+        <div class="demo-voices">
+          <p><strong>重新计算</strong><span>按相同的来源比例，每 1 万人中，旧版预计有 <b data-count="old">1,700</b> 人付费，新版有 <b data-count="new">1,600</b> 人。换个比例，差距仍是 100 人。</span></p>
+          <p><strong>圆桌建议</strong><span>两批人试用的时间不同，仍不能断定改版有害。把同一周、同一渠道的用户随机分给两版，再比较 7 天付费率。</span></p>
+        </div>
+      </section>
+    </div>
+    <div class="demo-nav" hidden>
+      <span role="status" aria-atomic="true" class="demo-sr"></span>
+      <span class="demo-page" aria-hidden="true"></span>
+      <button type="button" class="demo-next"><span></span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></button>
+    </div>
+  </div>
+</div>
