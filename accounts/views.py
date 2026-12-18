@@ -563,7 +563,7 @@ def password_reset_request(request):
         token = default_token_generator.make_token(user)
         base = getattr(settings, "PUBLIC_BASE_URL", "http://127.0.0.1:8910").rstrip("/")
         # Fragments stay in the browser and are not sent in server access logs.
-        url = f"{base}/#reset_uid={uid}&reset_token={token}"
+        url = f"{base}{settings.LOGIN_URL}#reset_uid={uid}&reset_token={token}"
         try:
             local_notice = '\n此链接仅可在安装圆桌的这台电脑上打开。' if base.startswith('http://') else ''
             connection = get_mail_connection(backend=config['backend'], host=config['host'], port=config['port'],

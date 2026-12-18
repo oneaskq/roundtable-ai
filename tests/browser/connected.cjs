@@ -6,7 +6,7 @@ const {spawn} = require("node:child_process");
 const readline = require("node:readline");
 const fs = require("node:fs");
 const path = require("node:path");
-const {root, origin, launch} = require("./isolated.cjs");
+const {root, origin, appPath, launch} = require("./isolated.cjs");
 
 function bridge(guest,nativeOCR) {
   const win = process.platform === "win32";
@@ -89,10 +89,10 @@ async function session(t,{guest=false,nativeOCR=false,expectStaleAnswer=false}={
     const req = route.request(), url = new URL(req.url());
     try {
       assert.equal(url.origin,origin);
-      if (/^\/static\/[\w/-]+\.(js|css|png|svg)$/.test(url.pathname)) {
+      if (/^\/static\/[\w/-]+\.(js|css|png|svg|webp)$/.test(url.pathname)) {
         return await route.fulfill({path:path.join(root,url.pathname)});
       }
-      assert.ok(url.pathname === "/" || url.pathname.startsWith("/api/"),url.pathname);
+      assert.ok(["/", appPath, "/download/"].includes(url.pathname) || url.pathname.startsWith("/api/"),url.pathname);
       const res = await django.call({path:url.pathname+url.search,method:req.method(),headers:req.headers(),
         body:req.postDataBuffer()?.toString("base64") || ""});
       traffic.push([req.method(),url.pathname,res.status]);
@@ -111,7 +111,7 @@ async function session(t,{guest=false,nativeOCR=false,expectStaleAnswer=false}={
   // The first fixture request waits for migrations in a fresh private database.
   // Keep that startup work separate from the interactive page-load deadline.
   await django.call({op:"stats"});
-  await page.goto(origin);
+  await page.goto(origin + appPath);
   if (guest) await page.locator("#guest-home").waitFor();
   else {
     await page.locator("#message-input:enabled").waitFor();
@@ -2238,6 +2238,43 @@ test("real session: same-name photo thumbnails track selection and stay local to
   await page.waitForFunction(()=>!document.querySelector(".attachment-badge img"));
   assert.equal(await page.evaluate(()=>[localStorage,sessionStorage].some(store =>
     Object.values(store).some(value=>String(value).includes("data:image/")))),false);
+});
+
+test("public site: visitors can choose mobile or web before opening the workspace", async t => {
+  const {page}=await session(t,{guest:true});
+  const api=[];
+  page.on("request", req => {
+    if (new URL(req.url()).pathname.startsWith("/api/")) api.push(req.url());
+  });
+  await page.goto(origin + "/");
+  await page.locator("#overview").waitFor();
+  await page.locator(".actions").getByRole("link",{name:"下载手机版"}).click();
+  await page.locator("#instructions").waitFor();
+  assert.equal(page.url(), origin + "/download/");
+  await page.locator(".brand").click();
+  await page.locator("#overview").waitFor();
+  assert.equal(page.url(),origin + "/");
+  assert.deepEqual(api,[]);
+  await page.locator(".actions").getByRole("link",{name:"进入网页版"}).click();
+  await page.locator("#guest-question").waitFor();
+  assert.equal(page.url(),origin + appPath);
+});
+
+test("public site: old password reset links still reach the app without forwarding credentials to requests", async t => {
+  const {page}=await session(t,{guest:true});
+  const fields="reset_uid=demo&reset_token=test&next=outside.invalid";
+  const leaked=[];
+  page.on("request", req => {
+    const url=new URL(req.url());
+    if ((url.pathname!=="/" && url.search.includes("reset_token")) ||
+        req.headers().referer?.includes("reset_token")) leaked.push(url.pathname);
+  });
+  for (const suffix of ["#"+fields,"?"+fields]) {
+    await page.goto(origin + "/" + suffix,{waitUntil:"commit"});
+    await page.locator("#recovery-confirm-form").waitFor();
+    assert.equal(page.url(),origin + appPath);
+  }
+  assert.deepEqual(leaked,[]);
 });
 
 test("real session: email signup checks both entries locally, rotates CSRF, opens the workspace",async t => {

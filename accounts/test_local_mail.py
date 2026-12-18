@@ -54,7 +54,7 @@ class LocalMailTests(TestCase):
             json.dumps({'email': user.email}), content_type='application/json')
         self.assertEqual(response.status_code, 200)
         self.assertIn('仅可在安装圆桌的这台电脑', send.call_args.args[1])
-        self.assertIn('http://127.0.0.1:8910/#reset_uid=', send.call_args.args[1])
+        self.assertIn('http://127.0.0.1:8910/app/#reset_uid=', send.call_args.args[1])
         self.assertEqual(send.call_args.kwargs['connection'].host, 'smtp.gmail.com')
 
     def test_local_link_is_not_enabled_for_public_or_other_local_hosts(self):

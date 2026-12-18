@@ -102,7 +102,9 @@ docker compose --env-file .env.production up -d --build
 docker compose --env-file .env.production ps
 ```
 
-等 Caddy 拿到 HTTPS 证书后，打开 `https://你的域名/` 检查访客首页，打开 `https://你的域名/about/` 检查产品介绍页、主图和联系邮箱。介绍页无需登录，也不依赖模型名单。新增模型时，用户可以在圆桌的「选择模型」里查看当前可用成员。
+等 Caddy 拿到 HTTPS 证书后，打开 `https://你的域名/` 检查产品介绍、主图、示例和联系邮箱。点「进入网页版」应打开 `/app/`，点「下载手机版」应打开 `/download/`。旧地址 `/about/#example` 应跳到首页讨论示例。新增模型时，用户可以在网页版的「选择模型」里查看当前可用成员。
+
+保持 `PUBLIC_BASE_URL` 为站点源地址，不要加上 `/app/`。代理须将 `/app/`、`/manifest.webmanifest` 和 `/sw.js` 转发至 Django。网页 App 的启动路径为 `/app/`，标识和作用域仍为 `/`，原用户无需重装。官网主域名首页由代理添加备案页脚，应用页和安装页由模板显示，其他域名需使用自己的备案信息。
 
 ### 检查图片上传和文字识别
 

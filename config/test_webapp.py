@@ -9,7 +9,7 @@ from PIL import Image
 
 class HomeScreenAppTests(SimpleTestCase):
     def test_installation_and_launch_pages_share_an_identity(self):
-        for path in ('/', '/download/'):
+        for path in ('/app/', '/download/'):
             with self.subTest(path=path):
                 page = self.client.get(path)
                 self.assertTemplateUsed(page, 'mobile_head.html')
@@ -19,15 +19,17 @@ class HomeScreenAppTests(SimpleTestCase):
                 self.assertContains(page, 'name="apple-mobile-web-app-capable" content="yes"')
                 self.assertContains(page, 'data-worker="/sw.js"')
 
-    def test_manifest_launches_at_home_and_icons_are_deployable(self):
+    def test_manifest_preserves_original_id_and_scope_but_launches_the_workspace(self):
         response = self.client.get(reverse('mobile_manifest'), {'next': '/api/'})
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response['Content-Type'], 'application/manifest+json')
         manifest = response.json()
         self.assertEqual(manifest['short_name'], '圆桌')
         self.assertEqual(manifest['display'], 'standalone')
-        for field in ('id', 'scope', 'start_url'):
-            self.assertEqual(manifest[field], '/')
+        self.assertEqual(manifest['id'], '/')
+        self.assertEqual(manifest['scope'], '/')
+        self.assertEqual(manifest['start_url'], '/app/')
+        self.assertTemplateUsed(self.client.get(manifest['start_url']), 'app.html')
 
         icons = manifest['icons']
         self.assertTrue({('192x192', 'any'), ('512x512', 'any'), ('512x512', 'maskable')}

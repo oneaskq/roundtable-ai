@@ -44,6 +44,7 @@
   <script src="{% static 'guest-home.js' %}?v=0.38.0" defer></script>
   <script src="{% static 'chat-organization.js' %}?v=0.38.0" defer></script>
   <script src="{% static 'app.js' %}?v=0.38.1" defer></script>
+  {% if request.is_secure and request.get_host == 'yuanzhuo-ai.com' %}<link rel="stylesheet" href="/__icp/footer.css?v=1">{% endif %}
 </head>
 <body>
   <div class="csrf-holder" hidden>{% csrf_token %}</div>
@@ -63,7 +64,7 @@
     <button type="button" id="guest-back" class="text-button" hidden>
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12H4m7-7-7 7 7 7"/></svg>返回提问
     </button>
-    <a class="brand auth-brand" href="/"><span class="roundtable-logo" aria-hidden="true"></span>圆桌 AI</a>
+    <a class="brand auth-brand" href="{% url 'about' %}"><span class="roundtable-logo" aria-hidden="true"></span>圆桌 AI</a>
     <section class="auth-panel">
       <div class="auth-card">
         <h1 id="auth-heading">欢迎回来</h1><p id="auth-description" class="muted">继续你的想法与项目。</p>
@@ -520,5 +521,6 @@
   <section class="picker-layer" aria-label="回答方式与模型">
     <div id="mode-menu" class="mode-menu" role="menu" hidden></div>
   </section>
+  {% include 'site_filing.html' %}
 </body>
 </html>

@@ -16,7 +16,7 @@
   <header>
     <div class="wrap">
       <a class="brand" href="{% url 'about' %}"><span aria-hidden="true"></span>圆桌<span lang="en">Roundtable</span></a>
-      <a class="open" href="{% url 'home' %}">打开圆桌<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19 19 5M5 5h14v14"/></svg></a>
+      <a class="open" href="{% url 'home' %}">进入网页版<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19 19 5M5 5h14v14"/></svg></a>
     </div>
   </header>
   <main class="wrap{% if not official %} single{% endif %}">
@@ -67,5 +67,6 @@
     </div>
     {% endif %}
   </main>
+  {% include 'site_filing.html' %}
 </body>
 </html>

@@ -326,7 +326,7 @@ def serve(directory):
             return {'calls':calls, 'runs':list(runs.values('status', 'max_calls', 'calls_used', 'error')),
                     'scopes':scopes, 'notes':Memory.objects.count()}
         path = request['path']
-        if not (path == '/' or path.startswith('/api/')):
+        if not (path.partition('?')[0] in ('/', '/app/', '/download/') or path.startswith('/api/')):
             raise ValueError('Unexpected path in test client')
         headers = request.get('headers', {})
         response = client.generic(request['method'], path, secure=True, HTTP_HOST=HOST,
@@ -334,7 +334,7 @@ def serve(directory):
                                   content_type=headers.get('content-type', 'application/octet-stream'),
                                   HTTP_X_CSRFTOKEN=headers.get('x-csrftoken',''),
                                   HTTP_ORIGIN=headers.get('origin','https://' + HOST),
-                                  HTTP_REFERER='https://' + HOST + '/')
+                                  HTTP_REFERER='https://' + HOST + '/app/')
         # Preserve the real queued response and let the UI get worker results
         # on its ordinary status poll. No worker is started outside this test.
         if response.status_code == 202 and TeamRun.objects.filter(status='queued').exists():

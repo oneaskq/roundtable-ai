@@ -11,18 +11,18 @@ import webbrowser
 
 from operations.local_lock import lock_is_held
 from operations.local_supervisor import (
-    SUPERVISOR_LOCK_PATH, WORKER_LOCK_PATH, detached_options, server_is_healthy,
+    HEALTH_URL, SUPERVISOR_LOCK_PATH, WORKER_LOCK_PATH, detached_options, server_is_healthy,
 )
 from operations.version import APP_VERSION
 
 ROOT = Path(__file__).resolve().parent
-URL = 'http://127.0.0.1:8910/'
+URL = 'http://127.0.0.1:8910/app/'
 
 
 def running_server_version():
     try:
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        with opener.open(URL + 'health/', timeout=1) as response:
+        with opener.open(HEALTH_URL, timeout=1) as response:
             data = json.loads(response.read(2049))
         return data.get('version') if isinstance(data, dict) and data.get('application') == 'roundtable-internal' else None
     except (urllib.error.URLError, OSError, ValueError, AttributeError):

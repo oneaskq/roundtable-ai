@@ -314,7 +314,7 @@ class AccountTests(TestCase):
         self.assertEqual(response.json(), unknown.json())
         send.assert_called_once()
         self.assertIn("reset_token=", send.call_args.args[1])
-        self.assertIn("/#reset_uid=", send.call_args.args[1])
+        self.assertIn("https://roundtable.example.com/app/#reset_uid=", send.call_args.args[1])
         self.assertNotIn(PASSWORD, send.call_args.args[1])
 
     @override_settings(EMAIL_DELIVERY_ENABLED=True, EMAIL_BACKEND="django.core.mail.backends.smtp.EmailBackend",

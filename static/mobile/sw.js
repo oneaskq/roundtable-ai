@@ -1,6 +1,6 @@
 // A failed launch gets a self-contained retry screen. No pages, credentials,
 // conversations or attachments are ever written to Cache Storage.
-const pages = new Set(["/", "/about/", "/download/"]);
+const pages = new Set(["/", "/app/", "/about/", "/download/"]);
 
 self.addEventListener("activate", event => {
   event.waitUntil(self.clients.claim());

@@ -8,7 +8,6 @@ from django.views.decorators.http import require_safe
 
 @require_safe
 def manifest(request):
-    home = reverse('home')
     # The opaque artwork also fits entirely inside Android's maskable safe zone.
     icons = [
         {
@@ -20,9 +19,10 @@ def manifest(request):
         for size, purpose in ((192, 'any'), (512, 'any'), (512, 'maskable'))
     ]
     return JsonResponse({
-        'id': home,
-        'start_url': home,
-        'scope': home,
+        # Keep the original install identity and scope when moving the workspace.
+        'id': '/',
+        'start_url': reverse('home'),
+        'scope': '/',
         'name': '圆桌 AI',
         'short_name': '圆桌',
         'lang': 'zh-CN',
@@ -37,7 +37,7 @@ def manifest(request):
 
 @require_safe
 def service_worker(request):
-    # Serve at the root so the worker can control launches of "/" on any host.
+    # The root scope covers both the original and current launch URLs.
     script = settings.BASE_DIR / 'static' / 'mobile' / 'sw.js'
     return FileResponse(script.open('rb'), content_type='text/javascript; charset=utf-8',
                         headers={'Cache-Control': 'no-cache'})

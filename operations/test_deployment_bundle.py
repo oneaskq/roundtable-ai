@@ -28,14 +28,14 @@ def _parse_env_file(path):
 class DeploymentBundleTests(SimpleTestCase):
     def test_public_login_label_and_local_preview_are_distinct(self):
         with self.settings(ENVIRONMENT='production'):
-            page = self.client.get('/')
+            page = self.client.get('/app/')
             self.assertContains(page, '圆桌 · 内测版')
             self.assertNotContains(page, '本地内测')
             self.assertNotContains(page, 'site-filing')  # Supplied by the site's proxy.
         with self.settings(ENVIRONMENT='development'):
-            self.assertContains(self.client.get('/'), '圆桌 · 本地内测')
+            self.assertContains(self.client.get('/app/'), '圆桌 · 本地内测')
         with self.settings(ENVIRONMENT='production', REGISTRATION_MODE='open', UNLIMITED_HOURLY=True):
-            page = self.client.get('/')
+            page = self.client.get('/app/')
             self.assertContains(page, '圆桌 · 公开试用')
             self.assertContains(page, 'data-open-trial="true"')
             self.assertContains(page, '不限次数，无需个人密钥')
@@ -88,12 +88,12 @@ class DeploymentBundleTests(SimpleTestCase):
         self.assertIn('.env.*', gitignore)
         self.assertIn('/deployment/certs/', gitignore)
 
-    def test_home_assets_are_in_the_static_build_allowlist(self):
+    def test_app_assets_are_in_the_static_build_allowlist(self):
         # Check the project's simple include globs. The image smoke test also
         # checks the resulting files after Docker applies its own ignore rules.
         patterns = [line[1:] for line in (BASE_DIR / '.dockerignore').read_text('utf-8').splitlines()
                     if line.startswith('!static/')]
-        page = self.client.get('/').content.decode()
+        page = self.client.get('/app/').content.decode()
         assets = set(re.findall(r'"(/static/[^"?]+)', page))
         self.assertIn('/static/mode-picker.js', assets)
         for logo in ('deepseek.png', 'kimi.svg', 'qwen.png'):

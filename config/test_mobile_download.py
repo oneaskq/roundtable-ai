@@ -8,7 +8,7 @@ class MobileDownloadTests(SimpleTestCase):
 
     def test_visitors_and_signed_in_users_can_find_installation(self):
         self.assertEqual(reverse('download'), '/download/')
-        for path, count in [('/', 2), ('/about/', 1)]:
+        for path, count in [('/', 1), ('/app/', 2)]:
             with self.subTest(path=path):
                 page = self.client.get(path)
                 self.assertContains(page, 'href="/download/"', count=count)
@@ -17,7 +17,8 @@ class MobileDownloadTests(SimpleTestCase):
     def test_official_install_page_is_public_and_web_only(self):
         page = self.client.get('/download/?next=outside.invalid', secure=True, HTTP_HOST=self.host)
         for text in ('添加到主屏幕', 'Safari', 'Chrome', '/static/mobile/download.svg',
-                     'yuanzhuo-ai.com/download/', 'href="/"', '网页 App'):
+                     'yuanzhuo-ai.com/download/', 'class="brand" href="/"',
+                     'class="open" href="/app/">进入网页版', '网页 App'):
             self.assertContains(page, text)
         for text in ('outside.invalid', '.apk', '/api/', 'app.js', 'itunes.apple.com'):
             self.assertNotContains(page, text)

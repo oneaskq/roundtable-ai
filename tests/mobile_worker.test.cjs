@@ -28,20 +28,24 @@ test("the worker never handles API calls, uploads, downloads, assets or external
                      "https://elsewhere.invalid/"]) {
     assert.equal(dispatch(url), undefined);
   }
-  assert.equal(dispatch("/", {method: "POST"}), undefined);
-  assert.equal(dispatch("/", {mode: "cors"}), undefined);
+  for (const url of ["/", "/app/"]) {
+    assert.equal(dispatch(url, {method: "POST"}), undefined);
+    assert.equal(dispatch(url, {mode: "cors"}), undefined);
+  }
 });
 
 test("successful and error responses pass through unchanged", async () => {
   for (const status of [200, 403, 503]) {
     const network = new Response("network", {status});
-    assert.equal(await worker(async () => network)("/"), network);
+    for (const url of ["/", "/app/"]) {
+      assert.equal(await worker(async () => network)(url), network);
+    }
   }
 });
 
 test("failed navigation returns a private, self-contained retry screen", async () => {
   const dispatch = worker(async () => { throw new TypeError("offline"); });
-  for (const url of ["/", "/download/", "/about/"]) {
+  for (const url of ["/", "/app/", "/download/", "/about/"]) {
     const page = await dispatch(url + "?private=123");
     assert.equal(page.status, 503);
     assert.equal(page.headers.get("Cache-Control"), "no-store");

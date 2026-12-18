@@ -22,7 +22,8 @@ class ReplayAssets(HTMLParser):
 class OfflineExampleTests(SimpleTestCase):
     def test_offline_replay_remains_available_without_a_home_shortcut(self):
         entry = 'examples/internship.html'
-        self.assertNotContains(self.client.get('/'), f'href="{static(entry)}"')
+        for path in ('/', '/app/'):
+            self.assertNotContains(self.client.get(path), f'href="{static(entry)}"')
         page = Path(finders.find(entry))
         assets = ReplayAssets()
         assets.feed(page.read_text(encoding='utf-8'))

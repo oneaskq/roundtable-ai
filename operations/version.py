@@ -1,1 +1,1 @@
-APP_VERSION = '0.39.0-internal'
+APP_VERSION = '0.39.1-internal'

@@ -5,6 +5,7 @@ const {chromium, firefox, webkit} = require("playwright-core");
 
 const root = path.resolve(__dirname, "../..");
 const origin = "https://roundtable.invalid";
+const appPath = "/app/";
 const members = [
   {id: "a", provider: "deepseek", model: "deepseek-flash", ready: true},
   {id: "b", provider: "kimi", model: "kimi-k3.1-pro", ready: true},
@@ -65,7 +66,7 @@ async function isolatedPage(browser, errors, mobile, roster = members, options =
       }
     }
     if (url.origin === origin && req.method() === "GET") {
-      if (key === "/") return route.fulfill({body, contentType: "text/html; charset=utf-8"});
+      if (key === appPath) return route.fulfill({body, contentType: "text/html; charset=utf-8"});
       if (options.guest && key === "/api/auth/me") {
         return route.fulfill({json:{authenticated:false, registration_mode:"open"}});
       }
@@ -81,7 +82,7 @@ async function isolatedPage(browser, errors, mobile, roster = members, options =
     return route.abort();
   });
   if (options.clock) await page.clock.install({time:options.clock});
-  await page.goto(origin);
+  await page.goto(origin + appPath);
   if (options.guest) {
     await page.locator("#auth-screen").waitFor();
   } else {
@@ -102,4 +103,4 @@ function launch() {
   return chromium.launch({channel: process.platform === "win32" ? "msedge" : "chromium"});
 }
 
-module.exports = {root, origin, members, isolatedPage, launch};
+module.exports = {root, origin, appPath, members, isolatedPage, launch};

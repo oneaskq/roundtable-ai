@@ -8,29 +8,47 @@ from django.urls import reverse
 
 
 class AboutPageTests(SimpleTestCase):
-    def test_guest_can_visit_about_contact_and_return_to_the_app(self):
-        self.assertEqual(reverse('about'), '/about/')
-        self.assertContains(self.client.get('/'), 'href="/about/"')
-
-        page = self.client.get('/about/')
-        self.assertContains(page, '圆桌')
-        self.assertContains(page, 'href="/"')
+    def test_root_introduces_roundtable_before_offering_web_and_mobile(self):
+        self.assertEqual(reverse('about'), '/')
+        page = self.client.get('/')
+        self.assertTemplateUsed(page, 'about.html')
+        self.assertTemplateNotUsed(page, 'app.html')
+        self.assertContains(page, '同一张圆桌。')
+        self.assertContains(page, 'class="header-app" href="/app/">进入网页版')
+        self.assertContains(page, 'class="action primary" href="/app/">进入网页版')
+        self.assertContains(page, 'class="action secondary" href="/download/"')
+        self.assertContains(page, 'href="#example">查看讨论示例')
         self.assertRegex(page.content.decode(), r'href="mailto:oneaskq@gmail\.com(?:\?[^"]*)?"')
         self.assertNotContains(page, '/api/')
         self.assertNotContains(page, '/static/app.js')
 
+    def test_web_app_has_its_own_url_and_can_return_to_the_site(self):
+        self.assertEqual(reverse('home'), '/app/')
+        self.assertEqual(settings.LOGIN_URL, reverse('home'))
+        page = self.client.get('/app/')
+        self.assertTemplateUsed(page, 'app.html')
+        self.assertTemplateNotUsed(page, 'about.html')
+        self.assertContains(page, 'id="guest-question"')
+        self.assertContains(page, 'class="guest-about" href="/"')
+        self.assertIn(settings.CSRF_COOKIE_NAME, page.cookies)
+
+    def test_old_about_links_keep_the_query_and_let_the_browser_inherit_the_fragment(self):
+        self.assertRedirects(self.client.get('/about/'), '/', status_code=302)
+        self.assertRedirects(self.client.get('/about/?from=share&next=outside.invalid'),
+                             '/?from=share&next=outside.invalid', status_code=302)
+
     def test_public_copy_does_not_promise_a_fixed_model_roster(self):
-        page = self.client.get('/about/')
+        page = self.client.get('/')
         self.assertContains(page, '当前可用的 AI')
         self.assertNotContains(page, '/static/icons/')
         self.assertNotRegex(page.content.decode(), r'(?i)deepseek|kimi|qwen|千问|两到三个 AI')
 
     def test_product_and_public_page_share_the_walkthrough_and_circle(self):
-        for url in ('/', '/about/'):
+        for url in ('/', '/app/'):
             with self.subTest(url=url):
                 page = self.client.get(url)
                 self.assertTemplateUsed(page, 'conversion_example.html')
-                self.assertContains(page, 'class="roundtable-logo"', count=3 if url == '/about/' else None)
+                self.assertContains(page, 'class="roundtable-logo"', count=3 if url == '/' else None)
                 self.assertContains(page, 'favicon.svg?v=4')
                 self.assertContains(page, 'discussion-example.css')
                 self.assertContains(page, 'discussion-example.js')
@@ -41,7 +59,7 @@ class AboutPageTests(SimpleTestCase):
                 self.assertNotContains(page, 'href="#mark"')
 
     def test_about_assets_are_available_and_included_in_docker(self):
-        html = self.client.get('/about/').content.decode()
+        html = self.client.get('/').content.decode()
         assets = set(re.findall(r'(?:href|src)="/static/([^"?#]+)', html))
         self.assertIn('about/roundtable.webp', assets)
         self.assertTrue(any(asset.endswith('.css') for asset in assets))

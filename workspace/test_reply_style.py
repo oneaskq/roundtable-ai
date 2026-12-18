@@ -19,8 +19,9 @@ class ReplyStyleTests(TestCase):
 
     def test_only_standalone_commands_match_the_shared_composer_pattern(self):
         from .reply_style import COMMAND_PATTERN
-        self.assertContains(self.client.get('/'), 'data-reply-style=')
-        self.assertEqual(self.client.get('/').context['reply_style_pattern'], COMMAND_PATTERN)
+        page = self.client.get('/app/')
+        self.assertContains(page, 'data-reply-style=')
+        self.assertEqual(page.context['reply_style_pattern'], COMMAND_PATTERN)
         self.assertEqual(parse_style('请用中文回答，回答短一点。'), {'language': 'zh', 'length': 'brief'})
         for text in ('后面都用中文，短一点就好。', '以后都说中文，短点就行。',
                      '请以后用中文回答，简单点就好', '麻烦你接下来回复简洁一点，也用中文讲，谢谢。'):
