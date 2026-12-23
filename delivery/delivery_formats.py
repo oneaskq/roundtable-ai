@@ -19,17 +19,22 @@ _TARGET = re.compile(r'(?<![a-z0-9])(?:' + '|'.join(f'(?P<{name}>{pattern})'
 _ACTION = re.compile(r'生成|制作|创建|导出|输出|交付|转为|转换为|转成|改为|改成|保存为|写成|写入|整理成|整理为|'
                      r'做(?:成)?|写一|写(?=个|份|套)|给我|发我|需要|想要|'
                      r'\b(?:create|make|build|generate|export|deliver|provide|convert|turn|save|write|give me|send me)\b', re.I)
-_AFTER_TARGET = re.compile(r'^\s*(?:文件|文档|表格|格式|附件|形式)?\s*(?:导出(?!为|成)|交付|输出|提供|发给我|给我下载)')
+_AFTER_TARGET = re.compile(r'\s*(?:(?:文件|文档|表格|格式|附件|形式)\s*)?(?:导出(?!为|成)|交付|输出|提供|发给我|给我下载)')
 _INPUT = re.compile(r'分析|核对|读取|查看|阅读|总结|提取|解析|支持|导入|上传|解读|根据|基于|参考|检查|'
                     r'\b(?:from|input|uploaded|attached|based on|about|read|parse|import|'
                     r'(?:summary|highlights|contents|analysis) of)\b', re.I)
 _ABOUT = re.compile(r'如何|怎么|为什么|怎样|\b(?:how (?:to|do|can)|why)\b', re.I)
-_NEGATIVE = re.compile(r'(?:不要|不用|无需|无须|不必|不需要|别|不|do not|don[’\']t)\s*(?:再|额外|专门)?\s*$', re.I)
-_SUBJECT = re.compile(r'^\s*(?:(?:文件|文档|表格|格式|附件)?\s*的\s*(?:摘要|内容|分析|教程|用法|说明|脚本|代码)|'
+_NEGATIVE = re.compile(r'(?:不要|不用|无需|无须|不必|不需要|别|不|do not|don[’\']t)\s*(?:(?:再|额外|专门)\s*)?$', re.I)
+_SUBJECT = re.compile(r'\s*(?:(?:(?:文件|文档|表格|格式|附件)\s*)?的\s*(?:摘要|内容|分析|教程|用法|说明|脚本|代码)|'
                       r'(?:文件|文档)?[里中内](?:的|面)|解析器|转换器|生成器|阅读器|公式|函数|'
                       r'(?:converter|generator|reader|parser|count|cloud|formula|function)\b)', re.I)
-_INPUT_CONVERSION = re.compile(r'^\s*(?:(?:file|document|workbook|slides?)\s+)?(?:to|into|as)\s+|'
-                              r'^\s*(?:文件|材料|文档|表格)?\s*(?:转(?:换)?[成为]|导出[成为]|生成|制作)', re.I)
+_INPUT_CONVERSION = re.compile(r'\s*(?:(?:file|document|workbook|slides?)\s+)?(?:to|into|as)\s+|'
+                              r'\s*(?:(?:文件|材料|文档|表格)\s*)?(?:转(?:换)?[成为]|导出[成为]|生成|制作)', re.I)
+_DESTINATION = re.compile(r'\b(?:to|as|into)\s+', re.I)
+_EXISTING = re.compile(r'原|已有|现有|指定|这[个份张]|之前|上次')
+_EXPLAIN = re.compile(r'\s*(?:简单|详细)?(?:解释|说明|介绍|对比|比较)')
+_DECK_TOPIC = re.compile(r'(?:分析|总结|检查)\s*$')
+_APPROXIMATE = re.compile(r'\s*(?:左右|上下|以内|以上|以下)')
 # A deck can be the subject of a request, e.g. "给我逐页点评这份 PPT".
 # Match this occurrence only so a later export still requires confirmation.
 _REVIEW_SLIDES = re.compile(
@@ -38,19 +43,21 @@ _REVIEW_SLIDES = re.compile(
     r'(?:一下|一遍)?(?:\s*(?:(?:这|那|此|该|整|每|各)(?:份|个|套|页)?|我?上传的?|所选的?|已有的?|当前的?)){0,3}\s*$'
     r'|\b(?:review|critique|check|feedback on)(?:\s+(?:of|the|this|my|these|attached|uploaded)){0,3}\s*$', re.I)
 _SLIDE_COMMENTARY = re.compile(
-    r'^\s*(?:(?:文件|文档|附件)\s*)?(?:(?:的|里|中)\s*)?(?:(?:逐页|按页|每页|各页|第[一二三四五六七八九十\d]+页)的?)?'
+    r'\s*(?:(?:文件|文档|附件)\s*)?(?:(?:的|里|中)\s*)?(?:(?:逐页|按页|每页|各页|第[一二三四五六七八九十\d]+页)的?)?'
     r'(?:进行|做(?:一次|一个|一下)?)?'
     r'(?:审查|审阅|审核|评审|复核|点评|检查|核对|核查|校对|评估|评价|解读|反馈|问题|'
     r'(?:分析|总结|内容)(?=\s*(?:$|报告|要点|意见|建议|反馈|结果|清单|和|并|然后|再))|'
     r'(?:修改|改进|优化|调整)?(?:意见|建议)|文案|文字|讲稿|演讲稿|提纲|大纲|摘要)')
 _CLAUSE = re.compile(r'[^，,。！？!?；;\n]+')
 _FORMAT_NAMES = '(?:' + '|'.join(pattern for _, _, pattern in FORMATS) + ')'
-_LIST_COMMA = re.compile(rf'(?<![a-z0-9])({_FORMAT_NAMES})\s*,\s*(?=(?:和|及|以及|and\s+)?\s*'
+_LIST_COMMA = re.compile(rf'(?<![a-z0-9])({_FORMAT_NAMES})\s*,\s*(?=(?:(?:和|及|以及)\s*|and\s+)?'
                          rf'{_FORMAT_NAMES}(?![a-z0-9]))', re.I)
 _QUOTE = re.compile(r'^[ \t]*`{3}[^\n]*\n[\s\S]*?(?:^[ \t]*`{3}[^\n]*|\Z)|^[ \t]*>[^\n]*', re.M)
 _SHORT_REQUEST = re.compile(r'\s*(?:请|再|给我|帮我){0,2}来一?[个份]\s*')
-_ADD_OUTPUT = re.compile(r'\s*(?:并且?|另外?|再|顺便|同时|也|请|帮我){0,3}附(?:上|带)?\s*'
+_SHORT_END = re.compile(r'\s*+(?:文件|附件|文档)?[吧呀呗]?\s*')
+_ADD_OUTPUT = re.compile(r'\s*(?:并且?|另外?|再|顺便|同时|也|请|帮我){0,3}附(?:上|带)?\s*+'
                          r'(?:一[份个张])?(?:配套的?)?\s*')
+_REFERENCE = re.compile(r'供|用作|作为|给你|参考|原件|核对|阅读|读取|检查|分析')
 _DIGITS = '零一二三四五六七八九'
 _SLIDE_COUNTS = {str(n): n for n in range(1, 61)}
 _SLIDE_COUNTS.update({_DIGITS[n]: n for n in range(1, 10)})
@@ -59,29 +66,30 @@ for _n in range(10, 61):
     _SLIDE_COUNTS[('' if _n < 20 else _DIGITS[_n // 10]) + '十' + (_DIGITS[_n % 10] if _n % 10 else '')] = _n
 _PAGES = r'([0-9一二两三四五六七八九十]{1,3})\s*页'
 _BEFORE_SLIDES = re.compile(
-    r'\s*(?:[一1]?[份个套])?\s*(?:共|总共|正好|严格)?\s*'
+    r'\s*(?:[一1]?[份个套]\s*)?(?:(?:共|总共|正好|严格)\s*)?'
     + _PAGES.replace('页', '[页张]') +
-    r'\s*(?:的\s*(?!(?:.*(?:左右|以上|以下|以内|上下|至|[0-9一二两三四五六七八九十]页|'
-    + _FORMAT_NAMES + r')))[^，,。；;？！!?\n]{0,36})?\s*', re.I)
-_AFTER_SLIDES = re.compile(r'^\s*(?:文件|演示稿)?\s*[,，:]?\s*(?:含封面[,，]?\s*)?'
-                           r'(?:整个文档|全文|全稿)?\s*(?:共|总共|一共|总计|总页数为?|分成|做成|正好|要求(?:为|共)?|需要)?\s*' + _PAGES +
+    r'\s*(?:的\s*+(?!.*(?:左右|以上|以下|以内|上下|至|[0-9一二两三四五六七八九十]页|'
+    + _FORMAT_NAMES + r'))[^，,。；;？！!?\n]{0,36}\s*)?', re.I)
+_AFTER_SLIDES = re.compile(r'\s*(?:(?:文件|演示稿)\s*)?(?:[,，:]\s*)?(?:含封面[,，]?\s*)?'
+                           r'(?:(?:整个文档|全文|全稿)\s*)?(?:(?:共|总共|一共|总计|总页数为?|分成|做成|正好|要求(?:为|共)?|需要)\s*)?' + _PAGES +
                            r'(?=\s*(?:$|[,，。；;！？!?、（(]|含封面|包括封面))')
 _SHORT_CONVERSION = re.compile(
     rf'(?<![a-z0-9])({_FORMAT_NAMES})\s*转(?=\s*{_FORMAT_NAMES}(?![a-z0-9])'
-    r'\s*(?:文件|文档|格式)?\s*(?:$|[,，。;；!！]))', re.I)
+    r'\s*(?:(?:文件|文档|格式)\s*)?(?:$|[,，。;；!！]))', re.I)
 _ASSIGNMENT = re.compile(
-    r'^\s*(?:老师|课程|作业)要求(?:做|制作|交)?\s*(?:一份)?\s*([0-9一二两三四五六七八九十]{1,3}\s*页'
-    r'\s*(?:的)?\s*(?:PPTX?|幻灯片|演示文稿))\s*[,，。]\s*(?:主题(?:是|为)[^，,。!?！？\n]{1,40}[,，。]\s*)?'
+    r'^\s*(?:老师|课程|作业)要求(?:做|制作|交)?\s*(?:一份\s*)?([0-9一二两三四五六七八九十]{1,3}\s*页'
+    r'\s*(?:的\s*)?(?:PPTX?|幻灯片|演示文稿))\s*[,，。]\s*(?:主题(?:是|为)[^，,。!?！？\n]{1,40}[,，。]\s*)?'
     r'(?:请)?帮我(?:做|制作|生成)(?:一下|一份|出来)?[吧。!！]?\s*$', re.I)
 _RETURN_COPY = re.compile(
     rf'^\s*(?:请|帮我|麻烦){{0,2}}(?:把|将)?(?:这|那|我上传的|选中的)(?:份|个|张)?\s*({_FORMAT_NAMES})\s*'
-    r'(?:文件|文档|表格)?\s*(?:改好|修改好|修订好|改完|修改完)(?:后|之后)?(?:再)?(?:发给我|发我|给我下载)[吧。!！]?\s*$', re.I)
+    r'(?:(?:文件|文档|表格)\s*)?(?:改好|修改好|修订好|改完|修改完)(?:后|之后)?(?:再)?(?:发给我|发我|给我下载)[吧。!！]?\s*$', re.I)
 _EXCLUDES_COVER = re.compile(r'(?:不含|不包括|不计|不算|另加|除去|加上|不包含)\s*(?:封面|目录|封底|标题页)|'
                              r'(?:封面|目录|封底|标题页).{0,6}(?:另算|另计|不计|不算|除外)')
 _TEXT_ONLY = re.compile(r'(?:只要|只需|只用|直接用|仅需|改用|改成)(?:在对话中|在这里)?(?:文字|文本|口头)(?!文件|附件|文档)|'
                         r'(?:纯?(?:文字|文本)|原文)就(?:好|行)|'
-                        r'(?:不需要|不必|不用|不要|无需|无须|别|不)\s*(?:再|专门|额外)?\s*'
-                        r'(?:生成|制作|创建|下载|输出|导出|提供|交付|打包|做成?|弄成?)?\s*(?:任何|可下载的?|新的?|单独的?)?\s*'
+                        r'(?:不需要|不必|不用|不要|无需|无须|别|不)\s*(?:(?:再|专门|额外)\s*)?'
+                        r'(?:(?:生成|制作|创建|下载|输出|导出|提供|交付|打包|做成?|弄成?)\s*)?'
+                        r'(?:(?:任何|可下载的?|新的?|单独的?)\s*)?'
                         r'(?:文件|文档|附件|(?:下载|导出)\s*$)|\b(?:text only|no (?:files?|attachments?))\b', re.I)
 _OPEN = re.compile(r'[“「『‘"]')
 _CLOSE = dict(zip('“「『‘"', '”」』’"'))
@@ -147,6 +155,75 @@ def _outer_request(text):
     return outer
 
 
+def _last_match(pattern, text):
+    last = None
+    for match in pattern.finditer(text):
+        last = match
+    return last
+
+
+def _outputs(part, has_outputs):
+    """Yield each output and the adjacent text that may specify its size."""
+    verb = None
+    blocked = input_seen = False
+    left = 0
+    for target in _TARGET.finditer(part):
+        # A format name cannot be an action or an input cue. Keep the
+        # neighboring names for word boundaries, but visit each gap once.
+        end = target.end()
+        span = part[left:end]
+        left = target.start()
+        width = len(target[0])
+        before = span[:-width]
+        if _ABOUT.search(span):
+            return
+
+        action = _last_match(_ACTION, span)
+        obj = span
+        if action:
+            verb = action[0].lower()
+            obj = span[action.end():]
+            input_seen = False
+            blocked = bool(_NEGATIVE.search(span, 0, action.start()))
+            if verb in ('给我', '需要', '想要') and _EXPLAIN.match(obj):
+                blocked = True
+        if verb == '写入' and _EXISTING.search(obj):
+            blocked = True
+        if verb in ('convert', 'turn', 'save', 'export'):
+            if destination := _last_match(_DESTINATION, obj):
+                input_seen = False
+                obj = obj[destination.end():]
+
+        # Carry input cues even across skipped targets. Include the actual
+        # next word in this check, then check the current object on its own.
+        prior_input = input_seen
+        input_seen = input_seen or bool(_INPUT.search(obj))
+        slides = target.lastgroup in ('PPT', 'PPTX')
+        if (blocked or _ABOUT.search(before) or _SUBJECT.match(part, end)
+                or _INPUT_CONVERSION.match(part, end)
+                or target[0].lower() == 'word' and re.search(r'\d[ -]$', before)):
+            continue
+        if slides and (_REVIEW_SLIDES.search(before) or _SLIDE_COMMENTARY.match(part, end)):
+            continue
+
+        if verb:
+            topic = obj[:-width]
+            # In "制作年度总结 PPT" the summary names only this deck's topic.
+            if slides:
+                topic = _DECK_TOPIC.sub('', topic)
+            if prior_input or _INPUT.search(topic):
+                continue
+        else:
+            short = _SHORT_REQUEST.fullmatch(before) and _SHORT_END.fullmatch(part, end)
+            extra = has_outputs and _ADD_OUTPUT.fullmatch(before) and not _REFERENCE.search(part, end)
+            if not short and not extra and (
+                    not _AFTER_TARGET.match(part, end) or prior_input or _INPUT.search(before)
+                    or _NEGATIVE.search(before)):
+                continue
+        has_outputs = True
+        yield target, before[action.end():] if action else before
+
+
 def delivery_format_offer(content):
     # Only inspect the request outside code and quoted examples.
     visible = _QUOTE.sub(lambda m: ' ' * len(m[0]), content)
@@ -178,43 +255,13 @@ def delivery_format_offer(content):
             requested.clear()
             slide_counts.clear()
             continue
-        actions = list(_ACTION.finditer(part))
-        for target in _TARGET.finditer(part):
-            before, after = part[:target.start()], part[target.end():]
-            if target.lastgroup in ('PPT', 'PPTX') and (
-                    _REVIEW_SLIDES.search(before) or _SLIDE_COMMENTARY.match(after)):
-                continue
-            action = next((item for item in reversed(actions) if item.end() <= target.start()), None)
-            if (_SUBJECT.search(after) or _ABOUT.search(before) or _INPUT_CONVERSION.search(after)
-                    or target[0].lower() == 'word' and re.search(r'\d[ -]$', before)):
-                continue
-            if action:
-                object_text = part[action.end():target.start()]
-                if action[0] == '写入' and re.search(r'原|已有|现有|指定|这[个份张]|之前|上次', object_text):
-                    continue
-                if action[0] in ('给我', '需要', '想要') and re.match(r'\s*(?:简单|详细)?(?:解释|说明|介绍|对比|比较)', object_text):
-                    continue
-                if action[0].lower() in ('convert', 'turn', 'save', 'export'):
-                    object_text = re.split(r'\b(?:to|as|into)\s+', object_text, flags=re.I)[-1]
-                # In "制作年度总结 PPT" the summary names the deck's topic.
-                if target.lastgroup in ('PPT', 'PPTX'):
-                    object_text = re.sub(r'(?:分析|总结|检查)\s*$', '', object_text)
-                if _NEGATIVE.search(part[:action.start()]) or _INPUT.search(object_text):
-                    continue
-            else:
-                short = _SHORT_REQUEST.fullmatch(before) and re.fullmatch(r'\s*(?:文件|附件|文档)?[吧呀呗]?\s*', after)
-                extra = (requested and _ADD_OUTPUT.fullmatch(before) and
-                         not re.search(r'供|用作|作为|给你|参考|原件|核对|阅读|读取|检查|分析', after))
-                if not short and not extra and (
-                        not _AFTER_TARGET.search(after) or _INPUT.search(before) or _NEGATIVE.search(before)):
-                    continue
+        for target, adjacent in _outputs(part, bool(requested)):
             requested[target.lastgroup] = _ALTERNATIVES[target.lastgroup]
             # Bind only unambiguous counts beside a confirmed output. Input
             # page references, ranges and rough targets are not acceptance tests.
-            if target.lastgroup in ('PPT', 'PPTX') and not re.match(r'\s*(?:左右|上下|以内|以上|以下)', after):
-                adjacent = before[action.end():] if action else before
+            if target.lastgroup in ('PPT', 'PPTX') and not _APPROXIMATE.match(part, target.end()):
                 for match in (_BEFORE_SLIDES.fullmatch(adjacent),
-                              _AFTER_SLIDES.match(visible[clause.start() + target.end():])):
+                              _AFTER_SLIDES.match(visible, clause.start() + target.end())):
                     if match:
                         slide_counts.add(_SLIDE_COUNTS.get(match[1]))
     if not requested:
